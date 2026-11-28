@@ -6544,7 +6544,8 @@ describe('the render cache', () => {
       expect(anotherDraft.headers.get('x-render-cache')).toBe('hit')
       expect(await anotherDraft.text()).toBe(freshBody)
 
-      const ordinaryDraft = await fetch(`${base}/?project=none&draft=invalid`)
+      const ordinaryDraft = await harness.server.fetch(new Request(`${base}/?project=none&draft=invalid`))
+      expect(ordinaryDraft.status).toBe(200)
       expect(ordinaryDraft.headers.get('x-render-cache')).toBe('miss')
       expect(await ordinaryDraft.text()).not.toMatch(/aria-label="Message"\s+autofocus/u)
     }
