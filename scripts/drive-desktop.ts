@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/index'
@@ -108,11 +108,19 @@ try {
   run(helper, ['toggle-terminal', owner])
   await Bun.sleep(1500)
   run(helper, ['foreground', owner])
-  execFileSync('/usr/bin/osascript', { input: 'tell application "System Events" to keystroke "echo dt-$((40+5)) > desktop-terminal-proof.txt"', timeout: 15_000 })
+  execFileSync('/usr/bin/osascript', {
+    input: 'tell application "System Events" to keystroke "echo dt-$((40+5)) \\"$SHELL\\" > desktop-terminal-proof.txt"',
+    timeout: 15_000,
+  })
   run(helper, ['enter', owner])
-  await waitFor(() => existsSync(marker) && readFileSync(marker, 'utf8').trim() === 'dt-45', 'the terminal command output')
+  const executablePath = await waitFor(() => {
+    if (!existsSync(marker)) return ''
+    const proof = /^dt-45 (.+)$/u.exec(readFileSync(marker, 'utf8').trim())
+    return proof?.[1] ?? ''
+  }, 'the terminal command output')
+  if (shell === 'den' && basename(executablePath) !== 'den') throw new Error('The terminal command ran under ' + executablePath)
   capture(windowId, 'craft-terminal.png')
-  console.log(`DESKTOP DRIVE: PASS (${shell} shell, Ctrl+backtick, marker dt-45)`)
+  console.log(`DESKTOP DRIVE: PASS (${shell} shell ${executablePath}, Ctrl+backtick, marker dt-45)`)
 }
 finally {
   if (pid && Number.isSafeInteger(pid) && pid > 1) {
