@@ -50,7 +50,9 @@ export default function (cli: CLI) {
     })
   cli.command('harness:workflow:list <profile>', 'List workflow definitions and recent runs')
     .option('--port [port]', 'Local Harness port')
-    .action((profile: string, options: Options) => call(profile, '', options))
+    .option('--include-skipped', 'Include skipped runs')
+    .action((profile: string, options: Options & { includeSkipped?: boolean }) =>
+      call(profile, '', options, options.includeSkipped ? { skipped: '1' } : {}))
   cli.command('harness:workflow:hooks <profile>', 'List secret webhook paths on the local Harness host')
     .option('--port [port]', 'Local Harness port')
     .action((profile: string, options: Options) => call(profile, '/hooks', options))
@@ -79,9 +81,12 @@ export default function (cli: CLI) {
   cli.command('harness:workflow:show <profile> <run>', 'Show a workflow run and its steps')
     .option('--port [port]', 'Local Harness port')
     .action((profile: string, id: string, options: Options) => call(profile, '/run', options, { id }))
-  for (const action of ['resume', 'cancel'] as const) {
-    cli.command('harness:workflow:' + action + ' <profile> <run>', action === 'resume' ? 'Resume a paused workflow' : 'Cancel a workflow')
-      .option('--port [port]', 'Local Harness port')
-      .action((profile: string, id: string, options: Options) => call(profile, '/' + action, options, {}, { id }))
-  }
+  cli.command('harness:workflow:resume <profile> <run>', 'Resume a paused workflow')
+    .option('--port [port]', 'Local Harness port')
+    .action((profile: string, id: string, options: Options) => call(profile, '/resume', options, {}, { id }))
+  cli.command('harness:workflow:cancel <profile> <run>', 'Cancel a workflow')
+    .option('--port [port]', 'Local Harness port')
+    .option('--reason [reason]', 'Reason to record on the cancelled run')
+    .action((profile: string, id: string, options: Options & { reason?: string }) =>
+      call(profile, '/cancel', options, {}, { id, reason: options.reason }))
 }

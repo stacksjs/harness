@@ -17,7 +17,7 @@ export async function respondWorkflows(runner: WorkflowRunner | null, profile: n
   if (url.pathname === '/workflows/hooks') return allowWebhooks
     ? json({ hooks: runner.listWebhooks(profile) })
     : json({ error: 'blocked_by_policy' }, 403)
-  if (url.pathname === '/workflows') return json(runner.list(profile))
+  if (url.pathname === '/workflows') return json(runner.list(profile, url.searchParams.get('skipped') === '1'))
   if (url.pathname === '/workflows/questions') return json({ questions: runner.questions(profile) })
   if (url.pathname === '/workflows/run') {
     const id = url.searchParams.get('id')
@@ -43,6 +43,8 @@ export async function respondWorkflows(runner: WorkflowRunner | null, profile: n
     return json(result, status)
   }
   if (typeof input.id !== 'string' || !workflowRunId.test(input.id)) return json({ error: 'invalid' }, 400)
-  const result = url.pathname === '/workflows/resume' ? runner.resume(profile, input.id) : runner.cancel(profile, input.id)
-  return json(result, 'error' in result ? result.error === 'missing' ? 404 : 409 : 200)
+  const reason = url.pathname === '/workflows/cancel' ? input.reason : undefined
+  if (reason !== undefined && typeof reason !== 'string') return json({ error: 'invalid' }, 400)
+  const result = url.pathname === '/workflows/resume' ? runner.resume(profile, input.id) : runner.cancel(profile, input.id, reason)
+  return json(result, 'error' in result ? result.error === 'missing' ? 404 : result.error === 'invalid' ? 400 : 409 : 200)
 }

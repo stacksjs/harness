@@ -1,5 +1,7 @@
 import type { Database } from 'bun:sqlite'
+import type { WorkflowInvocationOutcome } from './definitions'
 import type { QuestionRequest, SignalAddress, WaitOutcome } from './signals'
+import type { WorkflowStatus } from './store'
 import { signalValidator } from './signal-schema'
 import { validAnswer, workflowSignalTtl } from './signals'
 
@@ -70,6 +72,16 @@ export class WorkflowWaitStore {
       WHERE id = ? AND status = 'waiting'`).run(now, row.run_id)
   }
 
+  openChild(id: string, name: string, profile: number, now: number) {
+    this.db.query('INSERT INTO harness_workflow_waits (run_id, name, opened_at) VALUES (?, ?, ?)').run(id, name, now)
+    this.db.query(`UPDATE harness_workflow_signals SET state = 'discarded'
+      WHERE profile = ? AND target = ? AND name = ? AND run = 1 AND state = 'buffered'`).run(profile, id, name)
+  }
+
+  settleChild(id: string, name: string, value: WorkflowInvocationOutcome, now: number) {
+    this.wake({ run_id: id, name }, { expired: false, value }, now)
+  }
+
   open(profile: number, workflow: string, id: string, owner: string, name: string,
     options: { channel?: string, request?: string, timeoutMs?: number, schema?: string }, now: number,
   ) {
@@ -118,8 +130,11 @@ export class WorkflowWaitStore {
         SELECT count(*) AS total FROM harness_workflow_waits
         WHERE run_id = ? AND name IN (SELECT value FROM json_each(?)) AND outcome IS NULL`).get(id, JSON.stringify(names))
       if (unresolved?.total !== names.length) return 'ready'
-      this.db.query(`UPDATE harness_workflow_runs SET status = 'waiting', updated_at = ?, owner = NULL, lease_until = NULL
-        WHERE id = ?`).run(now, id)
+      const invocation = names.length === 1 && this.db.query<{ wait_name: string }, [string, string]>(
+        'SELECT wait_name FROM harness_workflow_children WHERE parent_run_id = ? AND wait_name = ?',
+      ).get(id, names[0]!)
+      this.db.query(`UPDATE harness_workflow_runs SET status = 'waiting', updated_at = ?, detail = ?, owner = NULL, lease_until = NULL
+        WHERE id = ?`).run(now, invocation ? invocation.wait_name : null, id)
       return 'parked'
     }).immediate()
   }
@@ -138,6 +153,8 @@ export class WorkflowWaitStore {
       if (direct) {
         const run = this.db.query<{ status: string }, [string, number]>('SELECT status FROM harness_workflow_runs WHERE id = ? AND profile = ?').get(target, profile)
         if (!run) return { error: 'missing' }
+        if (this.db.query('SELECT 1 FROM harness_workflow_children WHERE parent_run_id = ? AND wait_name = ?').get(target, name))
+          return { error: 'conflict' }
         const candidate = this.lookup(target, name)
         wait = ['running', 'waiting', 'paused'].includes(run.status) && candidate && !candidate.outcome
           && (candidate.deadline === null || candidate.deadline > now) ? candidate : null
@@ -191,17 +208,32 @@ export class WorkflowWaitStore {
   }
 
   history(run: string) {
-    return this.db.query<WaitRow & { run_status: string, run_ended_at: number | null }, [string]>(`
-      SELECT w.*, r.status AS run_status, r.ended_at AS run_ended_at FROM harness_workflow_waits w
-      JOIN harness_workflow_runs r ON r.id = w.run_id WHERE run_id = ? ORDER BY w.opened_at, w.rowid`).all(run)
+    return this.db.query<WaitRow & {
+      run_status: string
+      run_ended_at: number | null
+      child_run_id: string | null
+      child_title: string
+      child_workflow: string
+      child_status: WorkflowStatus
+    }, [string]>(`
+      SELECT w.*, r.status AS run_status, r.ended_at AS run_ended_at, c.child_run_id,
+        child.title AS child_title, child.name AS child_workflow, child.status AS child_status FROM harness_workflow_waits w
+      JOIN harness_workflow_runs r ON r.id = w.run_id
+      LEFT JOIN harness_workflow_children c ON c.parent_run_id = w.run_id AND c.wait_name = w.name
+      LEFT JOIN harness_workflow_runs child ON child.id = c.child_run_id
+      WHERE w.run_id = ? ORDER BY w.opened_at, w.rowid`).all(run)
       .map(row => {
         const outcome = row.outcome ? JSON.parse(row.outcome) as WaitOutcome : null
-        const cancelled = row.run_status === 'cancelled' && !outcome
-        const ended = row.resolved_at ?? (cancelled ? row.run_ended_at : null)
+        const unfinished = !outcome && row.run_ended_at !== null
+        const ended = row.resolved_at ?? (unfinished ? row.run_ended_at : null)
         return {
-          name: row.name, kind: row.request ? 'ask' as const : 'wait' as const,
-          status: outcome ? 'completed' as const : cancelled ? 'failed' as const : 'running' as const, attempts: 1,
-          detail: cancelled ? 'Run cancelled.' : outcome?.expired ? 'Timed out.' : row.request ? null : row.channel ? 'Channel ' + row.channel : null,
+          name: row.name, kind: row.child_run_id ? 'invoke' as const : row.request ? 'ask' as const : 'wait' as const,
+          ...(row.child_run_id && {
+            childRunId: row.child_run_id,
+            childRun: { title: row.child_title, workflow: row.child_workflow, status: row.child_status },
+          }),
+          status: outcome ? 'completed' as const : unfinished ? 'failed' as const : 'running' as const, attempts: 1,
+          detail: unfinished ? 'Run ' + row.run_status + '.' : outcome?.expired ? 'Timed out.' : row.request ? null : row.channel ? 'Channel ' + row.channel : null,
           result: outcome && !outcome.expired ? outcome.value : null,
           startedAt: new Date(row.opened_at).toISOString(),
           endedAt: ended === null ? null : new Date(ended).toISOString(),

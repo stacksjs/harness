@@ -1,4 +1,5 @@
-import type { LoadedWorkflow, WorkflowIssue } from './definitions'
+import type { LoadedWorkflow, WorkflowInvocationOutcome, WorkflowIssue } from './definitions'
+import type { WorkflowJson } from './signals'
 import type { WorkflowSchedule } from './schedules'
 import type { WorkflowTrackerItem, WorkflowTrackerTrigger } from './tracker-triggers'
 import { Database } from 'bun:sqlite'
@@ -6,7 +7,7 @@ import { hashToken, mintToken } from '../access'
 import { nextScheduleAt, shouldFireSchedule } from './schedules'
 import { WorkflowWaitStore } from './wait-store'
 
-export type WorkflowStatus = 'running' | 'waiting' | 'paused' | 'completed' | 'cancelled'
+export type WorkflowStatus = 'running' | 'waiting' | 'paused' | 'completed' | 'cancelled' | 'stopped' | 'skipped'
 
 type RunRow = {
   id: string
@@ -23,6 +24,7 @@ type RunRow = {
   started_at: number
   updated_at: number
   ended_at: number | null
+  parent_run_id?: string | null
 }
 
 type StepRow = {
@@ -52,6 +54,7 @@ export function presentRun(row: RunRow) {
     ...(tracker && { tracker: { id: tracker[1]!, ...trackerReference(JSON.parse(row.payload)) } }),
     ...(schedule && { schedule: { id: schedule[1]!, ...(JSON.parse(row.payload) as { scheduledAt: string }) } }),
     ...(webhook && { webhook: { name: webhook[1]! } }),
+    ...(row.parent_run_id && { parentRunId: row.parent_run_id }),
     runId: row.id, workflow: row.name, version: row.version, title: row.title, status: row.status, detail: row.detail,
     result: row.result === null ? null : JSON.parse(row.result) as unknown,
     startedAt: new Date(row.started_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
@@ -80,6 +83,10 @@ export class WorkflowStore {
         UNIQUE (profile, name, start_key)
       );
       CREATE INDEX IF NOT EXISTS harness_workflow_run_status ON harness_workflow_runs (status, lease_until);
+      CREATE TABLE IF NOT EXISTS harness_workflow_children (
+        parent_run_id TEXT NOT NULL, wait_name TEXT NOT NULL, child_run_id TEXT NOT NULL UNIQUE, project_id INTEGER,
+        PRIMARY KEY (parent_run_id, wait_name)
+      );
       CREATE TABLE IF NOT EXISTS harness_workflow_schedule_cursors (
         key TEXT PRIMARY KEY, name TEXT NOT NULL, due_at INTEGER NOT NULL
       );
@@ -129,6 +136,25 @@ export class WorkflowStore {
       if (existing) return { row: existing, replayed: true }
       const id = this.insertRun(profile, definition, key, payload, now)
       return { row: this.run(profile, id)!, replayed: false }
+    }).immediate()
+  }
+
+  startChild(parent: { id: string, profile: number, owner: string, projectId?: number },
+    name: string, definition: RunDefinition | undefined, key: string, payload: string, now: number,
+  ) {
+    return this.db.transaction(() => {
+      if (!this.owns(parent.id, parent.owner, now)) return 'lost'
+      const prior = this.db.query(`SELECT 1 FROM harness_workflow_children
+        WHERE parent_run_id = ? AND wait_name = ?`).get(parent.id, name)
+      if (prior) return 'started'
+      if (!definition) return 'unavailable'
+      const startKey = '\nchild:' + parent.id + ':' + key
+      if (this.findStart(parent.profile, definition.name, startKey)) return 'conflict'
+      const childId = this.insertRun(parent.profile, definition, startKey, payload, now)
+      this.db.query(`INSERT INTO harness_workflow_children (parent_run_id, wait_name, child_run_id, project_id)
+        VALUES (?, ?, ?, ?)`).run(parent.id, name, childId, parent.projectId ?? null)
+      this.waits.openChild(parent.id, name, parent.profile, now)
+      return 'started'
     }).immediate()
   }
 
@@ -234,12 +260,15 @@ export class WorkflowStore {
   }
 
   run(profile: number, id: string) {
-    return this.db.query<RunRow, [number, string]>('SELECT * FROM harness_workflow_runs WHERE profile = ? AND id = ?').get(profile, id)
+    return this.db.query<RunRow, [number, string]>(`SELECT r.*, c.parent_run_id FROM harness_workflow_runs r
+      LEFT JOIN harness_workflow_children c ON c.child_run_id = r.id WHERE r.profile = ? AND r.id = ?`).get(profile, id)
   }
 
-  list(profile: number) {
-    return this.db.query<RunRow, [number]>(`SELECT * FROM harness_workflow_runs
-      WHERE profile = ? ORDER BY started_at DESC, rowid DESC LIMIT 100`).all(profile)
+  list(profile: number, includeSkipped: boolean) {
+    return this.db.query<RunRow, [number, number]>(`SELECT r.*, c.parent_run_id FROM harness_workflow_runs r
+      LEFT JOIN harness_workflow_children c ON c.child_run_id = r.id
+      WHERE r.profile = ? AND (? OR r.status != 'skipped')
+      ORDER BY r.started_at DESC, r.rowid DESC LIMIT 100`).all(profile, Number(includeSkipped))
   }
 
   steps(id: string) {
@@ -253,8 +282,10 @@ export class WorkflowStore {
   }
 
   eligible(now: number, limit: number) {
-    return this.db.query<RunRow, [number, number]>(`SELECT * FROM harness_workflow_runs
-      WHERE status = 'running' AND (lease_until IS NULL OR lease_until <= ?) ORDER BY started_at, rowid LIMIT ?`).all(now, limit)
+    return this.db.query<RunRow & { project_id: number | null }, [number, number]>(`SELECT r.*, c.project_id
+      FROM harness_workflow_runs r LEFT JOIN harness_workflow_children c ON c.child_run_id = r.id
+      WHERE r.status = 'running' AND (r.lease_until IS NULL OR r.lease_until <= ?)
+      ORDER BY r.started_at, r.rowid LIMIT ?`).all(now, limit)
   }
 
   claim(id: string, owner: string, now: number, leaseUntil: number) {
@@ -276,14 +307,23 @@ export class WorkflowStore {
     this.db.query('UPDATE harness_workflow_runs SET owner = NULL, lease_until = NULL WHERE owner = ?').run(owner)
   }
 
-  cancel(profile: number, id: string, now: number) {
+  cancel(profile: number, id: string, now: number, reason: string) {
     return this.db.transaction(() => {
-      const changed = this.db.query(`UPDATE harness_workflow_runs
-        SET status = 'cancelled', detail = 'Cancelled by the host user.', updated_at = ?, ended_at = ?, owner = NULL, lease_until = NULL
-        WHERE profile = ? AND id = ? AND status IN ('running', 'waiting', 'paused')`).run(now, now, profile, id).changes
-      if (changed) this.db.query(`UPDATE harness_workflow_steps
-        SET status = 'failed', detail = 'Run cancelled.', ended_at = ? WHERE run_id = ? AND status = 'running'`).run(now, id)
-      return this.run(profile, id)
+      const cancelled = this.db.query<{ id: string }, [number, string, string, number, number, number]>(`
+        WITH RECURSIVE descendants(id) AS (
+          SELECT id FROM harness_workflow_runs WHERE profile = ? AND id = ? AND ended_at IS NULL
+          UNION ALL
+          SELECT c.child_run_id FROM harness_workflow_children c JOIN descendants d ON d.id = c.parent_run_id
+        )
+        UPDATE harness_workflow_runs SET status = 'cancelled', detail = ?, updated_at = ?, ended_at = ?, owner = NULL, lease_until = NULL
+        WHERE profile = ? AND ended_at IS NULL AND id IN (SELECT id FROM descendants) RETURNING id
+      `).all(profile, id, reason, now, now, profile).map(row => row.id)
+      if (cancelled.length) {
+        this.db.query(`UPDATE harness_workflow_steps SET status = 'failed', detail = 'Run cancelled.', ended_at = ?
+          WHERE status = 'running' AND run_id IN (SELECT value FROM json_each(?))`).run(now, JSON.stringify(cancelled))
+        this.settleParent(id, { outcome: 'cancelled', reason }, now)
+      }
+      return { row: this.run(profile, id), cancelled }
     }).immediate()
   }
 
@@ -293,13 +333,25 @@ export class WorkflowStore {
     return this.run(profile, id)
   }
 
-  finish(id: string, owner: string, status: 'paused' | 'completed', now: number, detail: string | null, result: string | null) {
+  private settleParent(id: string, value: WorkflowInvocationOutcome, now: number) {
+    const parent = this.db.query<{ parent_run_id: string, wait_name: string }, [string]>(`
+      SELECT c.parent_run_id, c.wait_name FROM harness_workflow_children c
+      JOIN harness_workflow_runs r ON r.id = c.parent_run_id
+      WHERE c.child_run_id = ? AND r.ended_at IS NULL`).get(id)
+    if (parent) this.waits.settleChild(parent.parent_run_id, parent.wait_name, value, now)
+  }
+
+  finish(id: string, owner: string, status: 'paused' | 'completed' | 'stopped' | 'skipped', now: number, detail: string | null, result: string | null) {
     this.db.transaction(() => {
       const changed = this.db.query(`UPDATE harness_workflow_runs SET status = ?, detail = ?, result = ?, updated_at = ?,
         ended_at = ?, owner = NULL, lease_until = NULL WHERE id = ? AND owner = ? AND status = 'running' AND lease_until > ?`)
-        .run(status, detail, result, now, status === 'completed' ? now : null, id, owner, now).changes
-      if (changed && status === 'paused') this.db.query(`UPDATE harness_workflow_steps
+        .run(status, detail, result, now, status === 'paused' ? null : now, id, owner, now).changes
+      if (!changed) return
+      if (status !== 'completed') this.db.query(`UPDATE harness_workflow_steps
         SET status = 'failed', detail = ?, ended_at = ? WHERE run_id = ? AND status = 'running'`).run(detail, now, id)
+      if (status !== 'paused') this.settleParent(id, status === 'completed'
+        ? { outcome: status, value: JSON.parse(result!) as WorkflowJson }
+        : { outcome: status, reason: detail! }, now)
     }).immediate()
   }
 

@@ -13,6 +13,8 @@ import { readWebhooks } from './webhooks'
 export const workflowName = /^(?:[a-z\d][a-z\d._-]{0,79})$/iu
 
 export type WorkflowIssue = { key: string, displayKey: string, url: string }
+export type WorkflowInvocationOutcome = { outcome: 'completed', value: WorkflowJson }
+  | { outcome: 'cancelled' | 'stopped' | 'skipped', reason: string }
 
 export interface WorkflowIssueInput {
   project: number | string
@@ -33,6 +35,9 @@ export interface WorkflowContext {
   title: (value: string) => void
   ask: <const Choices extends readonly string[]>(name: string, options: WorkflowQuestionOptions & { choices: Choices }) => Promise<WorkflowAnswer<Choices[number]> | undefined>
   wait: (name: string, options?: WorkflowWaitOptions) => Promise<WorkflowJson | undefined>
+  invoke: (name: string, definition: WorkflowDefinition, payload: unknown, options?: { key?: string }) => Promise<WorkflowInvocationOutcome>
+  stop: (reason: string) => never
+  skip: (reason: string) => never
   step: <T>(name: string, execute: (context: WorkflowStepContext) => T | Promise<T>) => Promise<T>
 }
 

@@ -745,7 +745,7 @@ describe('GitLab issue creation', () => {
 describe('durable workflow signals', () => {
   const profile = derivedId('wait-profile')
   const other = derivedId('wait-other')
-  const endpoint = (path: string, selected = profile) => 'http://127.0.0.1:' + port + '/workflows/' + path + '?profile=' + selected
+  const endpoint = (path: string, selected = profile) => 'http://127.0.0.1:' + port + '/workflows' + (path ? '/' + path : '') + '?profile=' + selected
   const post = (path: string, value: object, selected = profile) => fetch(endpoint(path, selected), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(value),
   })
@@ -963,6 +963,91 @@ describe('durable workflow signals', () => {
     const broken = await status(await start('broken', 'broken'), 'paused')
     expect(broken.run.detail).toBe('The wait needs a valid, synchronous JSON Schema (Draft 2020-12).')
     expect(broken.steps).toEqual([])
+  })
+
+  it('replays one child after restart and gives its result to the original parent', async () => {
+    const file = await setup(`
+      const child = { name: 'child', version: 1, async run(input, { title, ask }) {
+        title('Approve inputs')
+        const answer = await ask('choice', { title: 'Continue?', choices: ['Yes', 'No'] })
+        return { input, choice: answer.choice }
+      } }
+      const newer = { ...child, version: 2, run() { throw new Error('Wrong version') } }
+      const parent = { name: 'parent', version: 1, async run(input, { step, invoke }) {
+        const prepared = await step('Prepare', () => 17)
+        return invoke('review', child, prepared)
+      } }
+      export default [parent, child, newer]
+    `)
+    const parent = await start('parent', 'parent')
+    const waiting = await status(parent, 'waiting')
+    expect(waiting.run.detail).toBe('review')
+    const invocation = waiting.steps.find(step => step.name === 'review')
+    expect(invocation).toMatchObject({ kind: 'invoke', attempts: 1, status: 'running' })
+    const child = invocation.childRunId as string
+    await status(child, 'waiting')
+    expect((await details(child)).run).toMatchObject({ parentRunId: parent, version: 1 })
+    expect((await post('signal', { runId: parent, wait: 'review', value: { outcome: 'completed', value: 'wrong' } })).status).toBe(409)
+    expect((await post('cancel', { id: child }, other)).status).toBe(404)
+    await restart(file)
+    const replay = await post('start', { workflow: 'parent', key: 'parent' })
+    expect(replay.status).toBe(200)
+    expect((await replay.json()).run.runId).toBe(parent)
+    expect((await post('signal', { runId: child, wait: 'choice', value: { choice: 'Yes' } })).status).toBe(200)
+    const done = await status(parent, 'completed')
+    expect(done.run.result).toEqual({ outcome: 'completed', value: { input: 17, choice: 'Yes' } })
+    expect(done.steps).toEqual([
+      expect.objectContaining({ name: 'Prepare', attempts: 1 }),
+      expect.objectContaining({ name: 'review', attempts: 1, status: 'completed', childRunId: child }),
+    ])
+    const list = await fetch(endpoint('')).then(response => response.json())
+    expect(list.runs.filter(run => run.parentRunId === parent).map(run => run.runId)).toEqual([child])
+  })
+
+  it('reports terminal child outcomes and cancels descendants atomically', async () => {
+    await setup(`
+      const leaf = { name: 'leaf', version: 1, async run(input, { wait, stop, skip }) {
+        if (input === 'stop') return stop('Already done')
+        if (input === 'skip') return skip('Outside this workflow')
+        return wait('halt')
+      } }
+      const child = { name: 'middle', version: 1, run: (input, { invoke }) => invoke('leaf', leaf, input) }
+      const parent = { name: 'root', version: 1, run: (input, { invoke }) => invoke('middle', child, input) }
+      export default [parent, child, leaf]
+    `)
+    const begin = async (key: string, payload: string) => {
+      const response = await post('start', { workflow: 'root', key, payload })
+      expect(response.status).toBe(202)
+      return (await response.json()).run.runId as string
+    }
+    const list = async () => (await fetch(endpoint('')).then(response => response.json())).runs
+    for (const [payload, outcome, reason] of [['stop', 'stopped', 'Already done'], ['skip', 'skipped', 'Outside this workflow']]) {
+      const root = await begin(payload, payload)
+      const done = await status(root, 'completed')
+      expect(done.run.result).toEqual({ outcome: 'completed', value: { outcome, reason } })
+    }
+    expect((await list()).some(run => run.status === 'skipped')).toBe(false)
+    const inclusive = await fetch(endpoint('') + '&skipped=1').then(response => response.json())
+    expect(inclusive.runs.find(run => run.status === 'skipped')?.detail).toBe('Outside this workflow')
+    const descendants = async (root: string) => {
+      const waiting = await status(root, 'waiting')
+      const child = waiting.steps[0].childRunId as string
+      const leaf = (await status(child, 'waiting')).steps[0].childRunId as string
+      await status(leaf, 'waiting')
+      return [child, leaf] as const
+    }
+    const root = await begin('cascade', 'hold')
+    const [child, leaf] = await descendants(root)
+    expect((await post('cancel', { id: root, reason: 'Superseded' })).status).toBe(200)
+    for (const runId of [root, child, leaf]) {
+      expect((await details(runId)).run).toMatchObject({ status: 'cancelled', detail: 'Superseded' })
+    }
+    const surviving = await begin('surviving', 'hold')
+    const [middle, inner] = await descendants(surviving)
+    expect((await post('cancel', { id: middle, reason: 'Skip that branch' })).status).toBe(200)
+    expect((await status(surviving, 'completed')).run.result).toEqual({ outcome: 'cancelled', reason: 'Skip that branch' })
+    expect((await details(inner)).run.status).toBe('cancelled')
+    expect((await list()).filter(run => run.parentRunId === surviving).map(run => run.runId)).toEqual([middle])
   })
 })
 

@@ -1,6 +1,6 @@
 import type { WaitOutcome, WorkflowAnswer, WorkflowJson, WorkflowQuestionOptions, WorkflowWaitOptions } from './signals'
 import type { HarnessState } from '@harness/engine'
-import type { LoadedWorkflow, WorkflowContext, WorkflowIssueInput } from './definitions'
+import type { LoadedWorkflow, WorkflowContext, WorkflowDefinition, WorkflowInvocationOutcome, WorkflowIssueInput } from './definitions'
 import type { WorkflowSchedule } from './schedules'
 import type { WorkflowWebhook, WorkflowWebhookRequest } from './webhooks'
 import type { TrackerStatus, WorkflowTrackerItem, WorkflowTrackerTrigger } from './tracker-triggers'
@@ -44,6 +44,9 @@ type TrackerPoll = {
 type RegisteredHook = { definition: LoadedWorkflow, hook: WorkflowWebhook, token: string, tokenHash: string }
 
 class WorkflowProblem extends Error {}
+class WorkflowEnd extends Error {
+  constructor(readonly status: 'stopped' | 'skipped', reason: string) { super(reason) }
+}
 
 function json(value: unknown) {
   const encoded = JSON.stringify(value ?? null)
@@ -101,7 +104,7 @@ export class WorkflowRunner {
     return [...versions.values()].reduce((latest, definition) => definition.version > latest.version ? definition : latest)
   }
 
-  list(profile: number) {
+  list(profile: number, includeSkipped = false) {
     return {
       workflows: [...this.loaded.definitions.values()].map(versions => {
         const current = this.latest(versions)
@@ -119,7 +122,7 @@ export class WorkflowRunner {
           .map(({ trigger, status }) => ({ id: trigger.id, kind: trigger.kind, status }))
         return { name: current.name, version: current.version, triggers, trackerTriggers }
       }),
-      runs: this.store.list(profile).map(presentRun),
+      runs: this.store.list(profile, includeSkipped).map(presentRun),
       problems: this.loaded.problems,
     }
   }
@@ -199,11 +202,13 @@ export class WorkflowRunner {
     return { run: presentRun(resumed) }
   }
 
-  cancel(profile: number, id: string) {
-    const row = this.store.cancel(profile, id, Date.now())
+  cancel(profile: number, id: string, reason = 'Cancelled by the host user.') {
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 2000) return { error: 'invalid' as const }
+    const { row, cancelled } = this.store.cancel(profile, id, Date.now(), reason.trim())
     if (!row) return { error: 'missing' as const }
     if (row.status !== 'cancelled') return { error: 'conflict' as const }
-    this.active.get(id)?.abort()
+    for (const run of cancelled) this.active.get(run)?.abort()
+    queueMicrotask(() => this.wake())
     return { run: presentRun(row) }
   }
 
@@ -230,7 +235,8 @@ export class WorkflowRunner {
         this.active.set(row.id, controller)
         const registered = this.loaded.definitions.get(row.name)?.get(row.version)
         const definition = registered?.revision === row.revision ? registered : undefined
-        void this.execute(row.id, row.profile, row.payload, definition, controller, row.start_key.startsWith('\ntracker:')).catch(() => {
+        void this.execute(row.id, row.profile, row.payload, definition, controller,
+          row.start_key.startsWith('\ntracker:'), row.project_id ?? undefined).catch(() => {
           // A storage failure leaves the lease to expire. Another attempt reads the saved steps.
           console.warn('[workflows] Could not update a run. Its lease will expire.')
         })
@@ -278,10 +284,9 @@ export class WorkflowRunner {
   }
 
   private async execute(id: string, profile: number, payload: string, definition: LoadedWorkflow | undefined,
-    controller: AbortController, triggeredByTracker: boolean,
+    controller: AbortController, triggeredByTracker: boolean, projectId?: number,
   ) {
     const { signal } = controller
-    let projectId: number | undefined
     const alive = () => {
       signal.throwIfAborted()
       const state = this.state()
@@ -329,6 +334,13 @@ export class WorkflowRunner {
       wakes.clear()
     }, { once: true })
     this.waitChecks.set(id, check)
+    const awaitOutcome = (name: string, saved: WaitOutcome | null) => {
+      if (saved) return Promise.resolve(valueOf(saved))
+      const outcome = Promise.withResolvers<WorkflowJson | undefined>()
+      wakes.set(name, outcome)
+      queueMicrotask(check)
+      return outcome.promise
+    }
     const wait = async (name: string, options: WorkflowWaitOptions & { request?: string }) => {
       alive()
       if (stepExecution.getStore() === id) throw new WorkflowProblem('Call ask or wait from the workflow body, outside code steps.')
@@ -340,11 +352,33 @@ export class WorkflowRunner {
       const opened = this.store.waits.open(profile, definition!.name, id, this.owner, name, { ...options, schema }, Date.now())
       if (!opened) throw new WorkflowProblem('This run lost its lease.')
       if ('error' in opened) throw new WorkflowProblem('The wait needs a valid, synchronous JSON Schema (Draft 2020-12).')
-      if (opened.outcome) return valueOf(opened.outcome)
-      const outcome = Promise.withResolvers<WorkflowJson | undefined>()
-      wakes.set(name, outcome)
-      queueMicrotask(check)
-      return outcome.promise
+      return awaitOutcome(name, opened.outcome)
+    }
+    const invoke = async (name: string, child: WorkflowDefinition, input: unknown, options?: { key?: string }) => {
+      alive()
+      if (stepExecution.getStore() === id) throw new WorkflowProblem('Call invoke from the workflow body, outside code steps.')
+      if (!waitName(name) || used.has(name)) throw new WorkflowProblem('Each workflow invocation needs a unique name in this run.')
+      if (!child || typeof child !== 'object' || typeof child.name !== 'string'
+        || !workflowName.test(child.name) || !Number.isSafeInteger(child.version) || child.version < 1
+        || typeof child.run !== 'function')
+        throw new WorkflowProblem('Invoke takes a workflow definition with its version, not its name.')
+      const key = options?.key ?? name
+      if (!waitName(key)) throw new WorkflowProblem('Choose a valid key for the workflow invocation.')
+      used.add(name)
+      const registered = this.loaded.definitions.get(child.name)?.get(child.version)
+      const started = this.store.startChild({ id, profile, owner: this.owner, projectId }, name, registered, key, json(input), Date.now())
+      if (started === 'lost') throw new WorkflowProblem('This run lost its lease.')
+      if (started === 'unavailable') throw new WorkflowProblem('The child workflow version is unavailable. Restore its definition and resume.')
+      if (started === 'conflict') throw new WorkflowProblem('An invocation already used this key for the same workflow.')
+      const outcome = awaitOutcome(name, this.store.waits.outcome(id, name))
+      queueMicrotask(() => this.wake())
+      return await outcome as WorkflowInvocationOutcome
+    }
+    const end = (status: 'stopped' | 'skipped', reason: string): never => {
+      alive()
+      if (typeof reason !== 'string' || !reason.trim() || reason.length > 2000)
+        throw new WorkflowProblem('Supply a reason of up to 2,000 characters for the workflow outcome.')
+      throw new WorkflowEnd(status, reason.trim())
     }
     const ask = async (name: string, options: WorkflowQuestionOptions) => {
       const question = questionRequest(options)
@@ -364,6 +398,9 @@ export class WorkflowRunner {
       ask: <const Choices extends readonly string[]>(name: string, options: WorkflowQuestionOptions & { choices: Choices }) =>
         observe(ask(name, options)) as Promise<WorkflowAnswer<Choices[number]> | undefined>,
       wait: (name, options = {}) => observe(wait(name, options)),
+      invoke: (name, child, input, options) => observe(invoke(name, child, input, options)),
+      stop: reason => end('stopped', reason),
+      skip: reason => end('skipped', reason),
       step: <T>(name: string, work: Parameters<WorkflowContext['step']>[1]) => {
         activeSteps++
         const operation = stepExecution.run(id, () => this.step(id, profile, name, work, alive, signal, used)).finally(() => {
@@ -390,8 +427,9 @@ export class WorkflowRunner {
     }
     catch (error) {
       if (!signal.aborted) {
-        const reason = error instanceof WorkflowProblem ? error.message : 'A workflow step failed. Review the definition and resume.'
-        this.store.finish(id, this.owner, 'paused', Date.now(), reason, null)
+        const reason = error instanceof WorkflowProblem || error instanceof WorkflowEnd
+          ? error.message : 'A workflow step failed. Review the definition and resume.'
+        this.store.finish(id, this.owner, error instanceof WorkflowEnd ? error.status : 'paused', Date.now(), reason, null)
       }
     }
     finally {
