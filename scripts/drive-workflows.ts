@@ -156,7 +156,16 @@ writeFileSync(definition, `
       return { summary: result.outcome === 'failed' ? 'Continue with the existing draft' : result.value }
     },
   }
-  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup, auto, held, retry]
+  const sleep = {
+    name: 'let-checks-settle', version: 1,
+    async run(input, { title, step, sleep }) {
+      title(input.title)
+      await step('Prepare draft', () => ({ ready: true }))
+      await sleep('Let the checks settle', '5 seconds')
+      return step('Read status', () => ({ settled: true }))
+    },
+  }
+  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup, auto, held, retry, sleep]
 `)
 {
   using db = new Database(databasePath)
@@ -604,6 +613,33 @@ try {
     await page.setViewportSize({ width, height })
     await noOverflow()
     await capture('step-try-handled')
+  }
+
+  fixtureTime += 1000
+  const sleepTitle = 'Let the draft checks settle before reading their result'
+  const sleepId = await start('let-checks-settle', 'draft-sleep', sleepTitle)
+  const sleeping = await wait(sleepId, 'waiting')
+  const sleepStep = page.locator('[data-workflow-step-card]').filter({ hasText: 'Let the checks settle' })
+  await page.goto(base + '/workflows?' + query({ view: 'workspace', run: sleepId }))
+  await sleepStep.getByText('Sleeping', { exact: true }).waitFor()
+  assert.equal(await sleepStep.locator('time').getAttribute('datetime'), sleeping.steps[1].wakesAt)
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    await capture('sleep-pending')
+  }
+  fixtureTime = Date.parse(sleeping.steps[1].wakesAt)
+  const woke = await wait(sleepId, 'completed')
+  assert.equal(woke.steps[1].endedAt, sleeping.steps[1].wakesAt)
+  assert.equal(woke.steps[1].status, 'completed')
+  await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
+  await sleepStep.getByText('Slept', { exact: true }).waitFor()
+  assert.equal(await sleepStep.locator('time').count(), 0)
+  await page.getByLabel('Workflow result').filter({ hasText: '"settled": true' }).waitFor()
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    await capture('sleep-completed')
   }
 
   const writes = JSON.parse(readFileSync(cli.state, 'utf8')).issueCreate.writes

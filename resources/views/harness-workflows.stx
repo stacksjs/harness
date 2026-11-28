@@ -371,6 +371,9 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                       <span :if="entry.retryAt" data-workflow-retry-time>
                         Retry at <time :datetime="entry.retryAt" :text="entry.retryLabel"></time>
                       </span>
+                      <span :if="entry.wakeAt" data-workflow-wake-time>
+                        Wakes at <time :datetime="entry.wakeAt" :text="entry.wakeLabel"></time>
+                      </span>
                     </summary>
                     <div data-workflow-step-body>
                       <p :text="entry.attempts + (entry.attempts === 1 ? ' attempt' : ' attempts')"></p>
@@ -581,7 +584,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
 [data-workflow-step-card], [data-workflow-feed] pre { border: 1px solid var(--flow-border); border-radius: 7px; }
 [data-workflow-step-card] summary { cursor: pointer; padding: 8px 10px; overflow-wrap: anywhere; }
 [data-workflow-step-card] summary [data-workflow-status] { margin-inline-start: 9px; }
-[data-workflow-retry-time] { display: inline-block; margin-inline-start: 9px; color: var(--flow-muted); font-size: 12px; }
+[data-workflow-retry-time], [data-workflow-wake-time] { display: inline-block; margin-inline-start: 9px; color: var(--flow-muted); font-size: 12px; }
 [data-workflow-child-head] { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; }
 [data-workflow-child-head] strong { display: block; overflow-wrap: anywhere; line-height: 1.4; }
 [data-workflow-child-question] { display: block; color: var(--flow-muted); overflow-wrap: anywhere; }
