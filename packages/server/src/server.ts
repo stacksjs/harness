@@ -18,7 +18,7 @@ import { ChatGptCredentialStore, driverKinds, resolveDriver as resolveRegistered
 import type { DoomedWorktree } from './runtime'
 import { CborError, decode, encode, issueReference, issueRepositoryKey, inputResponseValues, questionAllowsAttachments, validInputAnswers } from '@harness/contract'
 import { findDenShell } from './pty'
-import type { HarnessState, SessionState } from '@harness/engine'
+import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
@@ -66,7 +66,8 @@ import { respondWorkspaceEditor } from './workspace-editors'
 import { createWorkspaceFileSearch } from './workspace-file-search'
 import { respondWorkspaceFile } from './workspace-files'
 import { threadSidebarLayout } from './thread-sidebar'
-import { threadAttention } from './thread-attention'
+import type { ThreadAttention, ThreadAttentionBatch } from './thread-attention'
+import { recoverThreadAttention, threadAttention, threadAttentionEventTypes } from './thread-attention'
 import { escapeTranscriptText } from './transcript-markdown'
 import { open as openTunnel } from './tunnel'
 import { parseFreshDraftId, renderHarnessTemplate, renderHarnessView, viewProps } from './views'
@@ -154,7 +155,7 @@ type ClientFrame =
   | { t: 'unsubscribe', sessionId: number }
   | { t: 'watch-pins', profileId: number }
   | { t: 'watch-sidebar', profileId: number }
-  | { t: 'watch-thread-attention', enabled: boolean }
+  | { t: 'watch-thread-attention', enabled: boolean, resume?: EventLogCursor | null, knownSessions?: number[] }
   | { t: 'read-settings', workspaceId?: number }
   | { t: 'ping' }
   | { t: 'term-open', workspaceId: number, sessionId?: number, resumeKey?: string, resumeOnly?: true, cols?: number, rows?: number, projectScriptId?: string }
@@ -1172,6 +1173,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const searchWorkspaceFiles = createWorkspaceFileSearch()
   const sockets = new Set<HarnessSocket>()
   const attentionSockets = new Set<HarnessSocket>()
+  const resumableAttentionSockets = new Map<HarnessSocket, number>()
   const terminals = new WorkspaceTerminals<HarnessSocket>(send, new TerminalHistoryStore(databasePath))
   const previewScans = new Map<string, ReturnType<typeof readPreviewServers>>()
   const terminalScopeExists = (scope: TerminalScope) => engine.current.workspaces.has(scope.workspaceId)
@@ -1289,6 +1291,30 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }
   }
 
+  function attentionNotices(after: number, through: number) {
+    return recoverThreadAttention(store.readEventWindow(after, through, threadAttentionEventTypes), engine.current.sessions)
+  }
+
+  function sendAttentionBatch(socket: HarnessSocket, cursor: EventLogCursor, notices: ThreadAttention[]) {
+    const batch: ThreadAttentionBatch = { t: 'thread-attention-batch', cursor, notices }
+    send(socket, batch)
+    resumableAttentionSockets.set(socket, cursor.position)
+  }
+
+  function publishResumableAttention() {
+    const cursor = store.eventLogCursor()
+    const byPosition = new Map<number, ThreadAttention[]>()
+    for (const [socket, position] of resumableAttentionSockets) {
+      if (position === cursor.position) continue
+      let notices = byPosition.get(position)
+      if (!notices) {
+        notices = attentionNotices(position, cursor.position)
+        byPosition.set(position, notices)
+      }
+      sendAttentionBatch(socket, cursor, notices)
+    }
+  }
+
   /**
    * Rendered pages, keyed by URL and state revision.
    *
@@ -1351,6 +1377,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         for (const socket of sockets) {
           if (socket.data.deviceId !== revoked) continue
           attentionSockets.delete(socket)
+          resumableAttentionSockets.delete(socket)
           // 4001: application-defined. The client treats it as terminal rather
           // than reconnecting into a rejection loop.
           try {
@@ -1423,6 +1450,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }
       }
     }
+    if (resumableAttentionSockets.size && events.some(event => threadAttentionEventTypes.includes(event.payload.type)))
+      publishResumableAttention()
     if (reschedule) scheduleThreadMaintenance()
     for (const profileId of changedProfiles) {
       let pins: ReturnType<typeof sidebarSnapshot> | undefined
@@ -1803,11 +1832,32 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         return
       }
 
-      case 'watch-thread-attention':
-        if (frame.enabled === true) attentionSockets.add(socket)
-        else attentionSockets.delete(socket)
-        send(socket, { t: 'watching-thread-attention', enabled: attentionSockets.has(socket) })
+      case 'watch-thread-attention': {
+        attentionSockets.delete(socket)
+        resumableAttentionSockets.delete(socket)
+        const enabled = frame.enabled === true
+        if (enabled && 'resume' in frame) {
+          const cursor = store.eventLogCursor()
+          const requested = frame.resume
+          const previous = requested && Number.isSafeInteger(requested.position) && requested.position >= 0
+            && requested.position <= cursor.position ? store.eventLogCursor(requested.position) : undefined
+          const cursorMatches = previous && previous.stamp === requested?.stamp
+          const notices = cursorMatches ? attentionNotices(previous.position, cursor.position) : []
+          if (Array.isArray(frame.knownSessions)) {
+            for (const sessionId of new Set(frame.knownSessions.slice(0, 128))) {
+              if (!Number.isSafeInteger(sessionId) || sessionId <= 0) continue
+              const session = engine.current.sessions.get(sessionId)
+              const clear = (requested && !cursorMatches) || !session || session.navigation?.archivedAt || session.navigation?.snoozedUntil
+              if (clear && !notices.some(notice => notice.sessionId === sessionId))
+                notices.push({ t: 'thread-attention', kind: 'clear', sessionId, seq: 0 })
+            }
+          }
+          sendAttentionBatch(socket, cursor, notices)
+        }
+        else if (enabled) attentionSockets.add(socket)
+        send(socket, { t: 'watching-thread-attention', enabled })
         return
+      }
 
       case 'term-open': {
         // A terminal is arbitrary execution with no approval step in front of
@@ -2856,6 +2906,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       close(socket) {
         sockets.delete(socket)
         attentionSockets.delete(socket)
+        resumableAttentionSockets.delete(socket)
         terminals.disconnect(socket)
       },
       message(socket, message) {

@@ -8544,7 +8544,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
         if (profileId) connection.send({ t: 'watch-sidebar', profileId })
       }
       watchThreadAttention = enabled => {
-        if (attention) connection.send({ t: 'watch-thread-attention', enabled })
+        if (attention) connection.send(attention.watchRequest(enabled))
       }
     }
     if (!sessionId) {

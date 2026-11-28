@@ -1,4 +1,5 @@
-import type { ThreadAttention } from './thread-attention'
+import type { EventLogCursor } from '@harness/engine'
+import type { ThreadAttention, ThreadAttentionBatch } from './thread-attention'
 import { createSessionSocket } from './browser-session-socket'
 
 export const threadAttentionLabels = {
@@ -38,6 +39,7 @@ interface ThreadAttentionOptions {
 const noticeId = (id: number) => 'harness-thread-' + id
 const nativeNoticeKey = 'harness.native-thread-notices'
 const presentedKey = 'harness.presented-thread-notices'
+const cursorKey = 'harness.thread-attention-cursor'
 
 function stored<T>(storage: Storage, key: string, fallback: T): T {
   try { return JSON.parse(storage.getItem(key) ?? 'null') ?? fallback }
@@ -210,22 +212,46 @@ export function createThreadAttention(options: ThreadAttentionOptions) {
   }, { signal: events.signal })
   refreshDesktop()
 
+  function receiveNotice(frame: ThreadAttention) {
+    if (frame.kind === 'clear') {
+      dismiss(frame.sessionId)
+      return
+    }
+    live.delete(frame.sessionId)
+    if (live.size >= 128) live.delete(live.keys().next().value!)
+    live.set(frame.sessionId, frame.seq)
+    if (!focused() || options.sessionId !== frame.sessionId) {
+      const label = threadAttentionLabels[frame.kind]
+      if (focused() && options.inApp()) options.show({ sessionId: frame.sessionId, title: frame.title, label })
+      deliver(frame, label)
+    }
+    else if (hasSound()) deliver(frame, threadAttentionLabels[frame.kind])
+  }
+
   return {
-    receive(frame: ThreadAttention | null) {
-      if (frame?.t !== 'thread-attention') return false
-      if (frame.kind === 'clear') {
-        dismiss(frame.sessionId)
+    watchRequest(enabled: boolean) {
+      if (!enabled) {
+        try { sessionStorage.removeItem(cursorKey) }
+        catch {}
+      }
+      return {
+        t: 'watch-thread-attention',
+        enabled,
+        resume: enabled ? stored<EventLogCursor | null>(sessionStorage, cursorKey, null) : null,
+        knownSessions: [...new Set([...native, ...live.keys()])].slice(-128),
+      }
+    },
+    receive(frame: ThreadAttention | ThreadAttentionBatch | null) {
+      if (frame?.t === 'thread-attention-batch') {
+        if (options.inApp() || hasSound() || hasDesktop()) {
+          for (const notice of frame.notices) receiveNotice(notice)
+          try { sessionStorage.setItem(cursorKey, JSON.stringify(frame.cursor)) }
+          catch {}
+        }
         return true
       }
-      live.delete(frame.sessionId)
-      if (live.size >= 128) live.delete(live.keys().next().value!)
-      live.set(frame.sessionId, frame.seq)
-      if (!focused() || options.sessionId !== frame.sessionId) {
-        const label = threadAttentionLabels[frame.kind]
-        if (focused() && options.inApp()) options.show({ sessionId: frame.sessionId, title: frame.title, label })
-        deliver(frame, label)
-      }
-      else if (hasSound()) deliver(frame, threadAttentionLabels[frame.kind])
+      if (frame?.t !== 'thread-attention') return false
+      receiveNotice(frame)
       return true
     },
     preferencesChanged() {
@@ -255,11 +281,11 @@ export function createRouteThreadAttention(options: Omit<ThreadAttentionOptions,
   const url = new URL('/ws', window.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   const enabled = () => options.inApp() || options.mode() !== 'off'
-  const watch = () => connection.send({ t: 'watch-thread-attention', enabled: enabled() })
+  const watch = () => connection.send(attention.watchRequest(enabled()))
   const connection = createSessionSocket({
     url: url.href, sessionId: null, cursor: () => 0, onSocket: () => {},
     onOnline(online) { if (online) watch() },
-    onFrame(frame) { attention.receive(frame as ThreadAttention | null) },
+    onFrame(frame) { attention.receive(frame as ThreadAttention | ThreadAttentionBatch | null) },
   })
   return {
     update() {

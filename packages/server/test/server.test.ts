@@ -1,3 +1,4 @@
+import type { CommandEnvelope } from '@harness/contract'
 import type { ProviderEvent } from '@harness/drivers'
 import type { HarnessServer } from '../src/server'
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
@@ -6008,6 +6009,75 @@ describe('harness serve — protocol errors', () => {
 })
 
 describe('harness serve — broadcast and resume', () => {
+  it('recovers current thread alerts from a saved cursor, including across a host restart', async () => {
+    let index = 0
+    const commit = async (command: CommandEnvelope['command']) => {
+      const id = 'attention-fixture-' + (++index)
+      await harness.engine.dispatchInternal({ id, at: Date.now(), command })
+      return derivedId(id)
+    }
+    const workspaceId = await commit({ type: 'workspace.register', path: dir, trusted: true })
+    const thread = () => commit({ type: 'session.create', workspaceId, driverKind: 'codex' })
+    const start = (sessionId: number, text: string) => commit({ type: 'session.turn.start', sessionId, text })
+    const complete = (sessionId: number, turnId = 1) =>
+      commit({ type: 'thread.turn.complete', sessionId, turnId, tokensIn: 1, tokensOut: 1, cost: 0 })
+    const old = await thread()
+    await start(old, 'Previous fixture turn')
+    await complete(old)
+
+    const first = await TestClient.connect(url())
+    first.send({ t: 'watch-thread-attention', enabled: true, resume: null })
+    const baseline = await first.until('thread-attention-batch')
+    expect(baseline).toMatchObject({ notices: [] })
+    expect(await first.until('watching-thread-attention')).toMatchObject({ enabled: true })
+    first.close()
+
+    const finished = await thread()
+    await start(finished, 'Completed while away')
+    await commit({
+      type: 'thread.approval.request', sessionId: finished, turnId: 1, requestId: 'temporary-approval',
+      toolName: 'Read', args: { query: 'Private fixture arguments' }, detail: 'Private fixture detail',
+    })
+    await complete(finished)
+    const interrupted = await thread()
+    await start(interrupted, 'Interrupted while away')
+    await commit({ type: 'thread.turn.interrupt', sessionId: interrupted, turnId: 1 })
+    const snoozed = await thread()
+    await start(snoozed, 'Completed before the thread was woken')
+    await commit({ type: 'session.organize', sessionId: snoozed, action: 'snooze', until: Date.now() + 60_000 })
+    await complete(snoozed)
+    await commit({ type: 'session.organize', sessionId: snoozed, action: 'wake' })
+    const waiting = await thread()
+    await start(waiting, 'Request still pending')
+    await commit({
+      type: 'thread.approval.request', sessionId: waiting, turnId: 1, requestId: 'pending-approval',
+      toolName: 'Read', args: {}, detail: 'Private fixture detail',
+    })
+
+    const second = await TestClient.connect(url())
+    second.send({ t: 'watch-thread-attention', enabled: true, resume: baseline.cursor })
+    const recovered = await second.until('thread-attention-batch')
+    expect(recovered.notices.filter((notice: { kind: string }) => notice.kind !== 'clear')).toEqual([
+      { t: 'thread-attention', sessionId: finished, seq: expect.any(Number), kind: 'complete', title: 'Completed while away' },
+      { t: 'thread-attention', sessionId: waiting, seq: expect.any(Number), kind: 'approval', title: 'Request still pending' },
+    ])
+    expect(recovered.notices).toContainEqual(expect.objectContaining({ sessionId: interrupted, kind: 'clear' }))
+    expect(JSON.stringify(recovered)).not.toContain('Private fixture')
+    second.close()
+
+    harness.stop()
+    harness = await serve({ port: 0, databasePath: join(dir, 'test.sqlite') })
+    port = harness.server.port
+    const third = await TestClient.connect(url())
+    third.send({ t: 'watch-thread-attention', enabled: true, resume: baseline.cursor })
+    expect((await third.until('thread-attention-batch')).notices)
+      .toContainEqual(expect.objectContaining({ sessionId: finished, kind: 'complete' }))
+    third.send({ t: 'watch-thread-attention', enabled: true, resume: { ...recovered.cursor, stamp: 'another database' }, knownSessions: [finished] })
+    expect((await third.until('thread-attention-batch')).notices)
+      .toEqual([{ t: 'thread-attention', sessionId: finished, seq: 0, kind: 'clear' }])
+    third.close()
+  })
+
   it('pushes global events to every connected client', async () => {
     const a = await TestClient.connect(url())
     const b = await TestClient.connect(url())

@@ -111,6 +111,16 @@ try {
   await warmup.body?.cancel()
 
   const page = await browser.newPage({ colorScheme: scheme, reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } })
+  let offline = false
+  let disconnect = async () => {}
+  await page.routeWebSocket('**/ws', async (route) => {
+    if (offline) {
+      await route.close({ code: 1001 })
+      return
+    }
+    route.connectToServer()
+    disconnect = () => route.close({ code: 1001 })
+  })
   page.setDefaultTimeout(20_000)
   page.setDefaultNavigationTimeout(45_000)
   const isCatalog = (url: string) => new URL(url).pathname === '/drivers'
@@ -295,9 +305,11 @@ try {
       await capture(route, width, height)
     }
     if (route === 'workflows') {
+      const openedCatalog = page.waitForResponse(response => isCatalog(response.url()) && response.ok())
       await action.click()
       await page.waitForURL(base + '/s/' + foreground)
       await page.getByText('Complete while browsing Workflows', { exact: true }).waitFor()
+      await openedCatalog
     }
     else {
       const dismiss = card.getByRole('button', { name: 'Dismiss thread notification' })
@@ -307,6 +319,35 @@ try {
       assert.equal(await page.getByRole('link', { name: 'Workspace', exact: true }).evaluate(element => element === document.activeElement), true)
     }
   }
+
+  const recoverTitle = 'Recover a completion across an offline page change'
+  await dispatch({ type: 'session.organize', sessionId: foreground, action: 'rename', title: recoverTitle })
+  const observedCompletion = Promise.withResolvers<void>()
+  const receipt = (event: MessageEvent) => {
+    const frame = decode(new Uint8Array(event.data as ArrayBuffer)) as { t: string, sessionId?: number, event?: { sessionId: number, payload: { type: string } } }
+    if (frame.t === 'event' && frame.event?.sessionId === foreground && frame.event.payload.type === 'turn.completed')
+      observedCompletion.resolve()
+  }
+  actor.addEventListener('message', receipt)
+  actor.send(encode({ t: 'subscribe', sessionId: foreground, sinceSeq: host.engine.current.sessions.get(foreground)?.lastSeq ?? 0 }))
+  offline = true
+  await disconnect()
+  await dispatch({ type: 'session.turn.start', sessionId: foreground, text: recoverTitle })
+  await wait(observedCompletion.promise, 'a completed turn while the browser is offline')
+  actor.removeEventListener('message', receipt)
+  const issues = base + '/issues?profile=' + workspaceId
+  await page.goto(issues, { waitUntil: 'domcontentloaded' })
+  assert.equal(await card.isVisible(), false)
+  watching = Promise.withResolvers<void>()
+  offline = false
+  await wait(watching.promise, 'the resumed feed after navigating offline')
+  await card.getByText(recoverTitle, { exact: true }).waitFor()
+  assert.equal(await card.getByRole('link', { name: 'Open thread' }).getAttribute('href'), '/s/' + foreground)
+  await capture('recovered-on-issues', 360, 800)
+  watching = Promise.withResolvers<void>()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await wait(watching.promise, 'the feed after opening the same page again')
+  assert.equal(await card.isVisible(), false)
   assert.deepEqual(errors, [])
   console.log('PASS thread notifications', browserKind.name(), scheme)
 }
