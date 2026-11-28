@@ -11,7 +11,9 @@ import { serve } from '../packages/server/src/server'
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'harness-notification-drive-')))
 const databasePath = join(dir, 'fixture.sqlite')
+const projectDirectory = join(dir, 'Notification comparison')
 const workflowDirectory = join(dir, 'workflows')
+mkdirSync(projectDirectory)
 mkdirSync(workflowDirectory)
 {
   using db = new Database(databasePath)
@@ -96,7 +98,7 @@ try {
     })
   }
 
-  await host.engine.dispatch({ id: 'fixture-project', at: Date.now(), command: { type: 'workspace.register', path: dir, trusted: true } })
+  await host.engine.dispatch({ id: 'fixture-project', at: Date.now(), command: { type: 'workspace.register', path: projectDirectory, trusted: true } })
   const workspaceId = derivedId('fixture-project')
   for (const id of ['observed-thread', 'background-thread']) {
     await host.engine.dispatch({ id, at: Date.now(), command: { type: 'session.create', workspaceId, driverKind: 'codex' } })
