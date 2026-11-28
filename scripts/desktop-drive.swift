@@ -1,0 +1,88 @@
+import AppKit
+import CoreGraphics
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+guard arguments.count >= 2 else { exit(1) }
+
+if arguments[0] == "launch" {
+    let bundle = URL(fileURLWithPath: arguments[1])
+    let options = NSWorkspace.OpenConfiguration()
+    options.arguments = Array(arguments.dropFirst(2))
+    options.createsNewApplicationInstance = true
+    NSWorkspace.shared.openApplication(at: bundle, configuration: options) { app, error in
+        if let app {
+            print(app.processIdentifier)
+            exit(0)
+        }
+        FileHandle.standardError.write(Data("\(error?.localizedDescription ?? "Craft did not launch")\n".utf8))
+        exit(1)
+    }
+    RunLoop.main.run()
+    exit(1)
+}
+
+if arguments[0] == "check-capture" {
+    guard let data = FileManager.default.contents(atPath: arguments[1]),
+          let image = NSBitmapImageRep(data: data), image.pixelsWide > 300, image.pixelsHigh > 200 else { exit(1) }
+    var colors = Set<Int>()
+    // Ignore the window frame and controls so a black webview cannot pass.
+    for y in stride(from: image.pixelsHigh / 8, to: image.pixelsHigh * 9 / 10, by: image.pixelsHigh / 60) {
+        for x in stride(from: image.pixelsWide / 12, to: image.pixelsWide * 11 / 12, by: image.pixelsWide / 60) {
+            guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                  color.alphaComponent >= 0.9 else { continue }
+            let red = Int(color.redComponent * 31)
+            let green = Int(color.greenComponent * 31)
+            let blue = Int(color.blueComponent * 31)
+            colors.insert((red * 32 + green) * 32 + blue)
+        }
+    }
+    exit(colors.count >= 4 ? 0 : 1)
+}
+
+guard let pid = Int32(arguments[1]), let application = NSRunningApplication(processIdentifier: pid) else { exit(1) }
+func isForeground() -> Bool {
+    return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+}
+
+func window() -> (id: Int, bounds: CGRect)? {
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    for info in windows where info[kCGWindowOwnerPID as String] as? Int32 == pid && info[kCGWindowLayer as String] as? Int == 0 {
+        guard let id = info[kCGWindowNumber as String] as? Int,
+              let dictionary = info[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: dictionary),
+              bounds.width >= 400, bounds.height >= 300 else { continue }
+        return (id, bounds)
+    }
+    return nil
+}
+
+switch arguments[0] {
+case "window":
+    guard let window = window() else { exit(1) }
+    print(window.id)
+case "foreground":
+    if !isForeground() {
+        _ = application.activate()
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+    guard isForeground() else { exit(1) }
+case "focus-page":
+    guard isForeground(), CGPreflightPostEventAccess(), let bounds = window()?.bounds else { exit(1) }
+    let point = CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.35)
+    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        guard isForeground(), let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { exit(1) }
+        event.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+case "toggle-terminal", "enter":
+    guard isForeground(), CGPreflightPostEventAccess() else { exit(1) }
+    for down in [true, false] {
+        let toggle = arguments[0] == "toggle-terminal"
+        guard isForeground(), let event = CGEvent(keyboardEventSource: nil, virtualKey: toggle ? 50 : 36, keyDown: down) else { exit(1) }
+        if toggle { event.flags = .maskControl }
+        event.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+default:
+    exit(1)
+}

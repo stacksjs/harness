@@ -1,123 +1,124 @@
 /**
- * Desktop drive: the terminal in a real Craft window (M6's last open piece).
- *
- * Spawns the actual Zig-built craft binary on a live session page and drives
- * it with OS-level keystrokes (System Events, so this needs a GUI session and
- * Accessibility permission — it is a dev-machine check, not a CI job). The
- * proof is a side effect: Ctrl+` opens the terminal, a command typed through
- * the window writes a computed marker to disk, and the file appearing proves
- * the whole chain — WKWebView -> island -> socket -> PTY -> shell.
- *
- * Run from the repo root: bun --config=/dev/null scripts/drive-desktop.ts
+ * Drive the terminal in a real macOS Craft window with native keyboard input.
+ * From the repo root: bun --config=/dev/null scripts/drive-desktop.ts
+ * CRAFT_BIN selects a compiled Craft executable. HARNESS_DESKTOP_SHELL=den
+ * tests an installed Den shell. HARNESS_SCREENSHOT_DIR keeps the captures in
+ * a chosen directory. Run in a GUI session with Accessibility permissions.
  */
-import { execSync, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { encode } from '../packages/contract/src/index'
+import { Database } from 'bun:sqlite'
+import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/index'
 
-const CRAFT = [
+if (process.platform !== 'darwin') throw new Error('This drive requires a macOS GUI session.')
+
+const craft = [
   process.env.CRAFT_BIN,
   Bun.which('craft'),
   join(homedir(), 'Code/Tools/craft/packages/zig/zig-out/bin/craft'),
-].filter((c): c is string => Boolean(c)).find(c => existsSync(c))
+].find((candidate): candidate is string => Boolean(candidate && existsSync(candidate)))
+if (!craft) throw new Error('Set CRAFT_BIN to a compiled Craft executable.')
+const shell = process.env.HARNESS_DESKTOP_SHELL ?? 'system'
+if (shell !== 'system' && shell !== 'den') throw new Error('HARNESS_DESKTOP_SHELL must be system or den.')
 
-if (!CRAFT) {
-  console.error('No craft binary; set CRAFT_BIN or build the zig checkout.')
-  process.exit(1)
+const dir = realpathSync(mkdtempSync(join(tmpdir(), 'harness-desktop-drive-')))
+const output = process.env.HARNESS_SCREENSHOT_DIR ?? mkdtempSync(join(tmpdir(), 'harness-desktop-evidence-'))
+const databasePath = join(dir, 'fixture.sqlite')
+const projectDir = join(dir, 'fixture-project')
+const helper = join(dir, 'desktop-drive')
+const app = join(dir, 'Harness Desktop Drive.app')
+const title = 'Harness Desktop Drive'
+const executable = join(app, 'Contents/MacOS/craft')
+const marker = join(projectDir, 'desktop-terminal-proof.txt')
+let host: Awaited<ReturnType<typeof serve>> | undefined
+let pid: number | undefined
+
+function run(command: string, args: string[]) {
+  return execFileSync(command, args, { encoding: 'utf8', timeout: 30_000 }).trim()
 }
 
-function osascript(script: string): string {
-  return execSync('osascript', { input: script, encoding: 'utf8' }).trim()
+async function waitFor<T>(observe: () => T | Promise<T>, label: string, timeout = 20_000): Promise<NonNullable<T>> {
+  const deadline = performance.now() + timeout
+  while (performance.now() < deadline) {
+    const value = await observe()
+    if (value) return value
+    await Bun.sleep(200)
+  }
+  throw new Error(`Timed out waiting for ${label}.`)
 }
 
-// --- workspace + db, the page drive's seeding
-const dir = mkdtempSync(join(tmpdir(), 'harness-desktop-drive-'))
-execSync('git init -q', { cwd: dir })
-const { Database } = await import('bun:sqlite')
-const db = new Database(join(dir, 'h.sqlite'))
-db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
-db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
-db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
-db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
-db.close()
-
-const port = 3981
-const harness = await serve({ port, databasePath: join(dir, 'h.sqlite') })
-const ws = new WebSocket(`ws://localhost:${port}/ws`)
-ws.binaryType = 'arraybuffer'
-await new Promise(r => (ws.onopen = r))
-const cmd = (id: string, command: unknown) => ws.send(encode({ t: 'dispatch', envelope: { id, at: Date.now(), command } }))
-cmd('p', { type: 'profile.create', name: 'Desk' }); await Bun.sleep(150)
-const profileId = [...harness.engine.current.profiles.keys()][0]
-cmd('w', { type: 'workspace.add', profileId, path: dir }); await Bun.sleep(150)
-const workspaceId = [...harness.engine.current.workspaces.keys()][0]
-cmd('t', { type: 'workspace.trust', workspaceId, trusted: true }); await Bun.sleep(150)
-cmd('s', { type: 'session.create', workspaceId, driverKind: 'claude' }); await Bun.sleep(300)
-const sessionId = [...harness.engine.current.sessions.keys()][0]
-
-// --- the window
-const marker = join(dir, 'desktop-terminal-proof.txt')
-const child = spawn(CRAFT, [
-  '--url', `http://127.0.0.1:${port}/s/${sessionId}`,
-  '--title', 'Harness Desktop Drive',
-  '--app-name', 'Harness Desktop Drive',
-  '--width', '1100',
-  '--height', '760',
-], { stdio: 'ignore', detached: true })
-
-const checks: Array<[string, boolean]> = []
-function check(name: string, ok: boolean): void {
-  checks.push([name, ok])
-  console.log(`${ok ? '✓' : '✗'} ${name}`)
+function capture(windowId: string, name: string) {
+  const path = join(output, name)
+  run('/usr/sbin/screencapture', ['-x', '-l', windowId, path])
+  run(helper, ['check-capture', path])
+  console.log(`Captured ${path}`)
 }
 
 try {
-  // Target this launch by PID. The user may have other Craft apps open.
-  const application = `first application process whose unix id is ${child.pid}`
-  let appeared = false
-  for (let i = 0; i < 40 && !appeared; i++) {
-    await Bun.sleep(250)
-    try {
-      appeared = osascript(`tell application "System Events" to (count of windows of (${application})) > 0`) === 'true'
-    }
-    catch { /* process not there yet */ }
+  mkdirSync(output, { recursive: true })
+  mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
+  copyFileSync(craft, executable)
+  writeFileSync(join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>craft</string>
+  <key>CFBundleIdentifier</key><string>com.stacksjs.harness.desktop-drive</string>
+  <key>CFBundleName</key><string>Harness Desktop Drive</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>`)
+  run('/usr/bin/codesign', ['--force', '--sign', '-', app])
+  run('/usr/bin/xcrun', ['swiftc', join(import.meta.dir, 'desktop-drive.swift'), '-o', helper])
+  mkdirSync(projectDir)
+  run('git', ['-C', projectDir, 'init', '-q'])
+  {
+    using db = new Database(databasePath)
+    db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+    db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+    db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+    db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
   }
-  check('craft window appeared', appeared)
-
-  if (appeared) {
-    osascript(`tell application "System Events" to set frontmost of (${application}) to true`)
-    // The page needs a moment past window-creation to hydrate the island.
-    await Bun.sleep(2500)
-    const frontmost = osascript(`tell application "System Events" to get frontmost of (${application})`) === 'true'
-    check('the test window is frontmost before sending keys', frontmost)
-    if (!frontmost) throw new Error('Cannot safely drive a window that is not frontmost')
-
-    // Ctrl+` — key code 50 is the backtick key.
-    osascript('tell application "System Events" to key code 50 using control down')
-    await Bun.sleep(1200)
-
-    // Typed into the focused terminal host; the value is computed by the
-    // shell, so the file proves execution, not echo.
-    osascript(`tell application "System Events" to keystroke "echo dt-$((40+5)) > ${marker}"`)
-    await Bun.sleep(300)
-    osascript('tell application "System Events" to key code 36') // Return
-
-    let proven = false
-    for (let i = 0; i < 40 && !proven; i++) {
-      await Bun.sleep(250)
-      proven = existsSync(marker) && readFileSync(marker, 'utf8').includes('dt-45')
-    }
-    check('terminal in the craft window executed through the PTY', proven)
-  }
+  host = await serve({ port: 0, databasePath })
+  const workspaceId = derivedId('desktop-workspace')
+  const sessionId = derivedId('desktop-session')
+  await host.engine.dispatch({ id: 'desktop-workspace', at: Date.now(), command: { type: 'workspace.register', path: projectDir, trusted: true } })
+  await host.engine.dispatch({ id: 'desktop-session', at: Date.now(), command: { type: 'session.create', workspaceId, driverKind: 'codex' } })
+  if (shell === 'den') await host.engine.dispatch({ id: 'desktop-shell', at: Date.now(), command: { type: 'settings.update', changes: { terminalShell: shell } } })
+  const base = 'http://127.0.0.1:' + host.server.port
+  host.markWindowSpawned()
+  const launched = run(helper, ['launch', app, '--url', base + '/s/' + sessionId, '--title', title, '--app-name', title,
+    '--width', '1100', '--height', '760', '--web-sidebar-material', '--web-sidebar-width', '280'])
+  pid = Number(launched)
+  if (!/^\d+$/u.test(launched) || !Number.isSafeInteger(pid) || pid <= 1) throw new Error('Launch Services did not return the Craft process ID.')
+  const owner = String(pid)
+  const windowId = await waitFor(() => {
+    try { return run(helper, ['window', owner]) }
+    catch { return '' }
+  }, 'the Craft fixture window')
+  await waitFor(async () => {
+    const result = await fetch(base + '/native-probe').then(response => response.json()) as { craft?: boolean, phase?: string }
+    return result.craft && result.phase === 'mounted'
+  }, 'the Craft workspace to mount', 45_000)
+  capture(windowId, 'craft-workspace.png')
+  run(helper, ['foreground', owner])
+  run(helper, ['focus-page', owner])
+  run(helper, ['toggle-terminal', owner])
+  await Bun.sleep(1500)
+  run(helper, ['foreground', owner])
+  execFileSync('/usr/bin/osascript', { input: 'tell application "System Events" to keystroke "echo dt-$((40+5)) > desktop-terminal-proof.txt"', timeout: 15_000 })
+  run(helper, ['enter', owner])
+  await waitFor(() => existsSync(marker) && readFileSync(marker, 'utf8').trim() === 'dt-45', 'the terminal command output')
+  capture(windowId, 'craft-terminal.png')
+  console.log(`DESKTOP DRIVE: PASS (${shell} shell, Ctrl+backtick, marker dt-45)`)
 }
 finally {
-  try { process.kill(-child.pid!, 'SIGKILL') }
-  catch { try { child.kill('SIGKILL') } catch {} }
-  harness.stop()
+  if (pid && Number.isSafeInteger(pid) && pid > 1) {
+    try { process.kill(pid, 'SIGTERM') }
+    catch {}
+  }
+  host?.stop()
+  rmSync(dir, { recursive: true, force: true })
 }
-
-const failed = checks.filter(([, ok]) => !ok)
-console.log(failed.length === 0 ? 'DESKTOP DRIVE: PASS' : `DESKTOP DRIVE: FAIL (${failed.length})`)
-process.exit(failed.length === 0 ? 0 : 1)
