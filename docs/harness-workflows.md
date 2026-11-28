@@ -162,6 +162,44 @@ Send a signal to one run and wait name, or to a workflow channel within the prof
 
 Early signals stay available for seven days. When a wait opens, it takes the first compatible early signal. It discards incompatible signals addressed directly to it and preserves incompatible channel signals for other runs. Pass a stable `--key` when retrying a submission so it cannot deliver twice.
 
+## Invoke and inspect a child workflow
+
+Pass a registered definition to `invoke` from the workflow body. The child uses the version in that definition and runs in the same profile. The parent saves its place and releases its worker slot while waiting for the child.
+
+```ts
+const checkDraft = {
+  name: 'check-draft',
+  version: 1,
+  async run(input, { ask }) {
+    return await ask('ready', { title: 'Is the draft ready?', choices: ['Ready', 'Hold'], data: input })
+  },
+}
+
+export default [
+  checkDraft,
+  {
+    name: 'publish-draft',
+    version: 1,
+    async run(input, { invoke }) {
+      const result = await invoke('Check draft', checkDraft, input)
+      if (result.outcome === 'completed') return result.value
+      return { outcome: result.outcome, reason: result.reason }
+    },
+  },
+]
+```
+
+Give each invocation a unique step name. Pass `{ key: 'draft-check' }` to supply an explicit key scoped to the parent run. Restarting the host reuses the saved child. Resume a paused child from its own run. The parent resumes when that child reaches a terminal outcome.
+
+**Open run** in the parent’s steps takes you to the child. Use **Parent run** to go back. The parent appears under **Needs you** while a child needs an answer or a resume. Cancelling a run cancels its active descendants. Cancelling a child directly delivers a `cancelled` outcome to its waiting parent.
+
+Call `stop(reason)` to end a run with its reason, or `skip(reason)` when the input lies outside the workflow’s scope. Use **Show skipped** in the **All** list or pass `--include-skipped` to Buddy to find skipped runs.
+
+```sh
+./buddy harness:workflow:list 123 --include-skipped
+./buddy harness:workflow:cancel 123 "$run_id" --reason "Superseded by a new draft"
+```
+
 ## Save step results and file issues
 
 Give each step a unique name. Completed steps return their saved JSON results when the body replays. Keep the workflow body focused on coordination and put actions inside steps. Use the step's `signal` in asynchronous code so that cancellation or shutdown can interrupt it.
