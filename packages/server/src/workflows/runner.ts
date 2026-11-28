@@ -430,10 +430,16 @@ export class WorkflowRunner {
       skip: reason => end('skipped', reason),
       step: <T>(name: string, work: Parameters<WorkflowContext['step']>[1]) => {
         activeSteps++
-        const operation = stepExecution.run(id, () => this.step(id, profile, name, work, alive, signal, used)).finally(() => {
-          activeSteps--
-          queueMicrotask(check)
-        })
+        const operation = stepExecution.run(id, () => this.step(id, profile, name, work, alive, signal, used))
+          .catch((error) => {
+            // Publish the failure before the step's finalizer can park its still-waiting siblings.
+            barrier.reject(error)
+            throw error
+          })
+          .finally(() => {
+            activeSteps--
+            queueMicrotask(check)
+          })
         return observe(operation) as Promise<T>
       },
     }

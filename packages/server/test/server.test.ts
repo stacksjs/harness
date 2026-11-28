@@ -1505,6 +1505,45 @@ describe('automatic workflow recovery', () => {
     }
     finally { clock.mockRestore() }
   }, 16000)
+
+  it('keeps a signal for the scheduled retry without resuming the failed step early', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const gate = join(dir, 'available')
+      await setup(`
+        import { existsSync } from 'node:fs'
+        export default [
+          { name: 'combine', version: 1, resumeAfterMs: [1000], async run(input, { step, wait }) {
+            const [signal, value] = await Promise.all([
+              wait('data'),
+              step('Check', () => {
+                if (!existsSync(${JSON.stringify(gate)})) throw new Error('Unavailable')
+                return 17
+              }),
+            ])
+            return { signal, value }
+          } },
+          { name: 'tick', version: 1, run() { return null } },
+        ]
+      `)
+      const id = await start('combine', 'combine')
+      const original = await until(id, view => view.run.status === 'paused')
+      writeFileSync(gate, '')
+      expect((await post('signal', { runId: id, wait: 'data', key: 'arrived', value: 'kept' })).status).toBe(200)
+      let readBack = await read(id)
+      expect(readBack.run.resumesAt).toBe(original.run.resumesAt)
+      expect(readBack.run.status).toBe('paused')
+      expect(readBack.steps.find(step => step.name === 'Check').attempts).toBe(1)
+      expect(readBack.steps.find(step => step.name === 'data')).toMatchObject({ status: 'completed', attempts: 1, result: 'kept' })
+      now += 1000
+      await start('tick', 'time')
+      readBack = await until(id, view => view.run.status === 'completed')
+      expect(readBack.run.result).toEqual({ signal: 'kept', value: 17 })
+      expect(readBack.steps.find(step => step.name === 'Check').attempts).toBe(2)
+    }
+    finally { clock.mockRestore() }
+  })
 })
 
 describe('manual workflows', () => {
