@@ -6570,6 +6570,14 @@ describe('the render cache', () => {
       const factoryPath = (html: string) => /data-stx-page-factory src="([^"]+)"/u.exec(html)?.[1]
       const sharedFactory = factoryPath(body)
       expect(sharedFactory).toMatch(/^\/_stx\/modules\.[0-9a-f]{16}\.js$/u)
+      const probePath = /<script stx-inline data-stx-scoped data-stx-run="always" src="(\/_stx\/native-probe\.[0-9a-f]{16}\.js)"><\/script>/u.exec(body)?.[1]
+      expect(probePath).toBeDefined()
+      const probe = await fetch(`${base}${probePath}`)
+      expect(probe.status).toBe(200)
+      expect(probe.headers.get('cache-control')).toContain('immutable')
+      const probeCode = await probe.text()
+      expect(probeCode).toContain('/native-probe')
+      expect(probeCode).not.toContain('initialHasTurns')
       const assets = [...new Set(Array.from(
         body.matchAll(/(?:src|href)="(\/_stx\/(?:runtime|router|modules|css)\.[0-9a-f]{16}\.(?:js|css))"/gu),
         match => match[1]!,

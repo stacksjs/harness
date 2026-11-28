@@ -60,6 +60,19 @@ export { createQuestionForm, paintQuestionFiles } from './packages/server/src/br
 
 let cached: ExternalizedAsset | null = null
 
+/** Build the classic script that instruments Craft before the workspace mounts. */
+export async function buildNativeProbe(): Promise<ExternalizedAsset | null> {
+  const source = Bun.file(join(import.meta.dir, '../../../resources/client/native-probe.ts'))
+  if (!await source.exists()) return null
+
+  const contents = new Bun.Transpiler({ loader: 'ts', target: 'browser' }).transformSync(await source.text())
+  return {
+    filename: `native-probe.${Bun.hash(contents).toString(16).padStart(16, '0')}.js`,
+    contents,
+    contentType: 'text/javascript; charset=utf-8',
+  }
+}
+
 /**
  * Build the codec bundle, or null when the contract source cannot be found.
  *

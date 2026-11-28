@@ -97,6 +97,8 @@ export interface ViewProps {
   serverUrl: string
   /** URL of the browser CBOR bundle, or '' when it could not be built. */
   codecUrl: string
+  /** Browser-only Craft startup probe, served as a classic script. */
+  nativeProbeUrl: string
   /**
    * The last sequence this render already contains.
    *
@@ -137,6 +139,7 @@ export function viewProps(state: HarnessState, options: {
   promptLinkProfile?: number
   serverUrl: string
   codecUrl?: string
+  nativeProbeUrl?: string
   remoteEnabled?: boolean
   canLaunchWorkspaceEditor?: boolean
   workflowsEnabled?: boolean
@@ -342,6 +345,7 @@ export function viewProps(state: HarnessState, options: {
       : null,
     serverUrl: options.serverUrl,
     codecUrl: options.codecUrl ?? '',
+    nativeProbeUrl: options.nativeProbeUrl ?? '',
     sinceSeq: active?.lastSeq ?? 0,
   }
 }

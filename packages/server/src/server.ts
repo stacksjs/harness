@@ -36,7 +36,7 @@ import { issueThreadUpdate, issueWorkspace, renderIssueMarkdown } from './issue-
 import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { trustedIssueRepositories } from './issue-repositories'
 import { ComposerAttachments } from './composer-attachments'
-import { buildClientCodec } from './client-bundle'
+import { buildClientCodec, buildNativeProbe } from './client-bundle'
 import { readPreviewServers } from './preview-servers'
 import { ProjectClones } from './project-clones'
 import type { ProjectScript } from './project-scripts'
@@ -1181,11 +1181,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   terminals.prune(terminalScopeExists)
   projectSetup.prune(terminalScopeExists)
   const assetCache = new AssetCache()
-  // Built once, before listening: the page references it by URL, so it must be
-  // servable by the time the first render can hand that URL out.
-  const codec = await buildClientCodec()
+  // Build browser assets before listening so the first render can link to them.
+  const [codec, probeScript] = await Promise.all([buildClientCodec(), buildNativeProbe()])
   if (codec) assetCache.remember([codec])
+  if (probeScript) assetCache.remember([probeScript])
   const codecUrl = codec ? `${ASSET_PREFIX}/${codec.filename}` : ''
+  const nativeProbeUrl = probeScript ? `${ASSET_PREFIX}/${probeScript.filename}` : ''
   // Set by a host that launches a native window, so cold start can be reported
   // against the budget in PLAN.md §11 rather than estimated from outside.
   let windowSpawnedAt: number | null = null
@@ -2808,6 +2809,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           settingsSection: settings ?? undefined,
           serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
           codecUrl,
+          nativeProbeUrl,
           remoteEnabled: access !== null,
           canLaunchWorkspaceEditor,
           workflowsEnabled: canLaunchWorkspaceEditor && workflows !== null,
