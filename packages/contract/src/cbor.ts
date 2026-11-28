@@ -86,7 +86,7 @@ class Writer {
     }
   }
 
-  finish(): Uint8Array {
+  finish(): Uint8Array<ArrayBuffer> {
     const out = new Uint8Array(this.length)
     let offset = 0
     for (const chunk of this.chunks) {
@@ -164,7 +164,7 @@ function encodeValue(writer: Writer, value: unknown): void {
   throw new CborError(`cannot encode ${typeof value}`)
 }
 
-export function encode(value: unknown): Uint8Array {
+export function encode(value: unknown): Uint8Array<ArrayBuffer> {
   const writer = new Writer()
   encodeValue(writer, value)
   return writer.finish()
