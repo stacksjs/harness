@@ -1,3 +1,4 @@
+import type { WorkflowDuration } from './duration'
 import type { WaitOutcome, WorkflowAnswer, WorkflowJson, WorkflowQuestionOptions, WorkflowWaitOptions } from './signals'
 import type { HarnessState } from '@harness/engine'
 import type { LoadedWorkflow, WorkflowContext, WorkflowDefinition, WorkflowInvocationOutcome, WorkflowIssueInput, WorkflowOutcome, WorkflowStepAttempt, WorkflowStepOptions, WorkflowStepWork } from './definitions'
@@ -10,14 +11,16 @@ import { createIssue, issueCreationScope } from '../issue-create'
 import { trustedIssueProjects } from '../issue-repositories'
 import { PullRequestReplyReceipts } from '../pull-request-reply-receipts'
 import { cleanupStep, loadWorkflowDefinitions, workflowName } from './definitions'
+import { sleepDuration } from './duration'
 import { scheduleKey } from './schedules'
 import { questionRequest, signalAddress, validWaitTimeout, waitName } from './signals'
 import { presentRun, WorkflowStore } from './store'
 import { openTrackerFeed, readTrackerBatch, trackerKey, trackerRepository, workflowProject } from './tracker-triggers'
-import { stepRetryWait } from './wait-store'
+import { sleepWait, stepRetryWait } from './wait-store'
 import { webhookDeliveryKey, workflowHookId, workflowHookPrefix } from './webhooks'
 
 const leaseMs = 30_000
+const scanInterval = 2_000
 const concurrency = 4
 const trackerInterval = 60_000
 const trackerConcurrency = 4
@@ -93,6 +96,8 @@ export class WorkflowRunner {
   private readonly schedules: { key: string, definition: LoadedWorkflow, schedule: WorkflowSchedule }[]
   private readonly zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   private readonly timer: ReturnType<typeof setInterval>
+  private deadlineTimer?: ReturnType<typeof setTimeout>
+  private nextDeadline?: number
   private stopped = false
 
   private constructor(databasePath: string, private readonly state: () => HarnessState,
@@ -119,7 +124,7 @@ export class WorkflowRunner {
       }
     }
     this.receipts = new PullRequestReplyReceipts(databasePath)
-    this.timer = setInterval(() => this.wake(), 2_000)
+    this.timer = setInterval(() => this.wake(), scanInterval)
     this.timer.unref()
   }
 
@@ -257,6 +262,7 @@ export class WorkflowRunner {
     try {
       const now = Date.now()
       this.store.waits.sweep(now)
+      this.armDeadline(now)
       for (const [id, task] of this.active) {
         const status = this.store.renew(id, this.owner, now, now + leaseMs)
         if (!status || (status === 'cancelled' && task.cleanup !== 'cancelled')) task.controller.abort()
@@ -300,6 +306,20 @@ export class WorkflowRunner {
       }
     }
     catch { console.warn('[workflows] Could not scan for runnable workflows. Retrying.') }
+  }
+
+  private armDeadline(now: number) {
+    const next = this.store.waits.nextDeadline()
+    const deadline = next !== undefined && next - now < scanInterval ? next : undefined
+    if (deadline === this.nextDeadline) return
+    clearTimeout(this.deadlineTimer)
+    this.nextDeadline = deadline
+    if (deadline === undefined) return
+    this.deadlineTimer = setTimeout(() => {
+      this.nextDeadline = undefined
+      if (Date.now() >= deadline) this.wake()
+    }, Math.max(0, deadline - now))
+    this.deadlineTimer.unref()
   }
 
   private scanTrackers(now: number) {
@@ -372,7 +392,11 @@ export class WorkflowRunner {
           outcome.resolve(valueOf(result))
           delivered = true
         }
-        if (delivered || activeSteps > 0 || !wakes.size) return
+        if (delivered) {
+          queueMicrotask(check)
+          return
+        }
+        if (activeSteps > 0 || !wakes.size) return
         // Recheck on the next turn so sibling promise failures can pause the run before it parks.
         if (!readyToPark) {
           parking ??= setTimeout(() => {
@@ -414,6 +438,20 @@ export class WorkflowRunner {
       if ('error' in opened) throw new WorkflowProblem('The wait needs a valid, synchronous JSON Schema (Draft 2020-12).')
       return awaitOutcome(name, opened.outcome)
     }
+    const sleep = async (name: string, duration: WorkflowDuration) => {
+      alive()
+      if (stepExecution.getStore() === id) throw new WorkflowProblem('Call sleep from the workflow body, outside code steps.')
+      if (!waitName(name) || used.has(name)) throw new WorkflowProblem('Each sleep needs a unique name in this run.')
+      const now = Date.now()
+      const delay = sleepDuration(duration, now)
+      if (delay === null) throw new WorkflowProblem('Supply a finite, nonnegative sleep duration, such as 5000 or "5 seconds".')
+      used.add(name)
+      const key = sleepWait(name)
+      const opened = this.store.waits.openSleep(id, this.owner, key, now, delay)
+      if (!opened) throw new WorkflowProblem('This run lost its lease.')
+      if (!opened.outcome) this.armDeadline(now)
+      await awaitOutcome(key, opened.outcome)
+    }
     const invoke = async (name: string, child: WorkflowDefinition, input: unknown, options?: { key?: string }) => {
       alive()
       if (stepExecution.getStore() === id) throw new WorkflowProblem('Call invoke from the workflow body, outside code steps.')
@@ -449,7 +487,10 @@ export class WorkflowRunner {
     }
     const awaitRetry = async (name: string) => {
       activeSteps--
-      try { await awaitOutcome(stepRetryWait(name), null) }
+      try {
+        this.armDeadline(Date.now())
+        await awaitOutcome(stepRetryWait(name), null)
+      }
       finally { activeSteps++ }
     }
     const startStep = <T>(name: string, options: WorkflowStepOptions | WorkflowStepWork<T>, work: WorkflowStepWork<T> | undefined, settle: boolean) => {
@@ -476,6 +517,7 @@ export class WorkflowRunner {
       },
       ask: <const Choices extends readonly string[]>(name: string, options: WorkflowQuestionOptions & { choices: Choices }) =>
         observe(ask(name, options)) as Promise<WorkflowAnswer<Choices[number]> | undefined>,
+      sleep: (name, duration) => observe(sleep(name, duration)),
       wait: (name, options = {}) => observe(wait(name, options)),
       invoke: (name, child, input, options) => observe(invoke(name, child, input, options)),
       stop: reason => end('stopped', reason),
@@ -678,6 +720,7 @@ export class WorkflowRunner {
     if (this.stopped) return
     this.stopped = true
     clearInterval(this.timer)
+    clearTimeout(this.deadlineTimer)
     this.trackerAbort.abort()
     for (const task of this.active.values()) task.controller.abort()
     if (!this.active.size) this.store.close()

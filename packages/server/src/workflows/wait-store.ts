@@ -29,7 +29,13 @@ type SignalRow = {
 type SignalResult = { status: 'buffered' | 'delivered', replayed: boolean }
   | { error: 'missing' | 'conflict' | 'invalid', detail?: string }
 
+// Public names reject control characters, so these addresses cannot receive signals.
 const stepRetryPrefix = '\nretry:'
+const sleepPrefix = '\nsleep:'
+
+export function sleepWait(name: string) {
+  return sleepPrefix + name
+}
 
 export function stepRetryWait(name: string) {
   return stepRetryPrefix + name
@@ -93,6 +99,19 @@ export class WorkflowWaitStore {
   clearRunStepRetries(ids: string[]) {
     this.db.query(`DELETE FROM harness_workflow_waits WHERE run_id IN (SELECT value FROM json_each(?))
       AND substr(name, 1, ?) = ?`).run(JSON.stringify(ids), stepRetryPrefix.length, stepRetryPrefix)
+  }
+
+  openSleep(id: string, owner: string, name: string, now: number, delay: number) {
+    return this.db.transaction(() => {
+      if (!this.owns(id, owner, now)) return null
+      this.db.query(`INSERT INTO harness_workflow_waits (run_id, name, opened_at, deadline)
+        VALUES (?, ?, ?, ?) ON CONFLICT (run_id, name) DO NOTHING`).run(id, name, now, now + delay)
+      const timer = this.lookup(id, name)!
+      if (timer.outcome) return { outcome: expired }
+      if (timer.deadline! > now) return { outcome: null }
+      this.wake(timer, expired, now)
+      return { outcome: expired }
+    }).immediate()
   }
 
   openChild(id: string, name: string, profile: number, now: number) {
@@ -176,7 +195,7 @@ export class WorkflowWaitStore {
       if (direct) {
         const run = this.db.query<{ status: string }, [string, number]>('SELECT status FROM harness_workflow_runs WHERE id = ? AND profile = ?').get(target, profile)
         if (!run) return { error: 'missing' }
-        if (this.db.query('SELECT 1 FROM harness_workflow_children WHERE parent_run_id = ? AND wait_name = ?').get(target, name))
+        if (this.lookup(target, sleepWait(name)) || this.db.query('SELECT 1 FROM harness_workflow_children WHERE parent_run_id = ? AND wait_name = ?').get(target, name))
           return { error: 'conflict' }
         const candidate = this.lookup(target, name)
         wait = ['running', 'waiting', 'paused'].includes(run.status) && candidate && !candidate.outcome
@@ -207,16 +226,19 @@ export class WorkflowWaitStore {
     const due = this.db.query<WaitRow, [number]>(`SELECT w.* FROM harness_workflow_waits w
       JOIN harness_workflow_runs r ON r.id = w.run_id
       WHERE w.outcome IS NULL AND w.deadline <= ? AND r.status IN ('running', 'waiting', 'paused')
-      ORDER BY w.deadline LIMIT 100`).all(now)
-    if (due.length) this.db.transaction(() => {
-      for (const row of due) {
-        const pending = this.lookup(row.run_id, row.name)
-        if (pending && !pending.outcome && pending.deadline !== null && pending.deadline <= now)
-          this.wake(row, expired, now)
-      }
+      ORDER BY w.deadline LIMIT 100`)
+    if (due.get(now)) this.db.transaction(() => {
+      for (const row of due.all(now)) this.wake(row, expired, now)
     }).immediate()
     this.db.query(`DELETE FROM harness_workflow_signals WHERE rowid IN
       (SELECT rowid FROM harness_workflow_signals WHERE expires_at <= ? LIMIT 100)`).run(now)
+  }
+
+  nextDeadline() {
+    return this.db.query<{ deadline: number }, []>(`SELECT w.deadline FROM harness_workflow_waits w
+      JOIN harness_workflow_runs r ON r.id = w.run_id
+      WHERE w.outcome IS NULL AND w.deadline IS NOT NULL AND r.status IN ('running', 'waiting', 'paused')
+      ORDER BY w.deadline LIMIT 1`).get()?.deadline
   }
 
   questions(profile: number, now: number, run?: string) {
@@ -238,25 +260,28 @@ export class WorkflowWaitStore {
       child_title: string
       child_workflow: string
       child_status: WorkflowStatus
-    }, [string]>(`
+    }, [string, number, string]>(`
       SELECT w.*, r.status AS run_status, r.ended_at AS run_ended_at, c.child_run_id,
         child.title AS child_title, child.name AS child_workflow, child.status AS child_status FROM harness_workflow_waits w
       JOIN harness_workflow_runs r ON r.id = w.run_id
       LEFT JOIN harness_workflow_children c ON c.parent_run_id = w.run_id AND c.wait_name = w.name
       LEFT JOIN harness_workflow_runs child ON child.id = c.child_run_id
-      WHERE w.run_id = ? AND instr(w.name, char(10)) = 0 ORDER BY w.opened_at, w.rowid`).all(run)
+      WHERE w.run_id = ? AND substr(w.name, 1, ?) != ? ORDER BY w.opened_at, w.rowid`).all(run, stepRetryPrefix.length, stepRetryPrefix)
       .map(row => {
+        const sleep = row.name.startsWith(sleepPrefix)
         const outcome = row.outcome ? JSON.parse(row.outcome) as WaitOutcome : null
         const unfinished = !outcome && row.run_ended_at !== null
         const ended = row.resolved_at ?? (unfinished ? row.run_ended_at : null)
         return {
-          name: row.name, kind: row.child_run_id ? 'invoke' as const : row.request ? 'ask' as const : 'wait' as const,
+          name: sleep ? row.name.slice(sleepPrefix.length) : row.name,
+          kind: sleep ? 'sleep' as const : row.child_run_id ? 'invoke' as const : row.request ? 'ask' as const : 'wait' as const,
           ...(row.child_run_id && {
             childRunId: row.child_run_id,
             childRun: { title: row.child_title, workflow: row.child_workflow, status: row.child_status },
           }),
           status: outcome ? 'completed' as const : unfinished ? 'failed' as const : 'running' as const, attempts: 1,
-          detail: unfinished ? 'Run ' + row.run_status + '.' : outcome?.expired ? 'Timed out.' : row.request ? null : row.channel ? 'Channel ' + row.channel : null,
+          ...(sleep && { wakesAt: new Date(row.deadline!).toISOString() }),
+          detail: unfinished ? 'Run ' + row.run_status + '.' : sleep ? null : outcome?.expired ? 'Timed out.' : row.request ? null : row.channel ? 'Channel ' + row.channel : null,
           result: outcome && !outcome.expired ? outcome.value : null,
           startedAt: new Date(row.opened_at).toISOString(),
           endedAt: ended === null ? null : new Date(ended).toISOString(),

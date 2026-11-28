@@ -1,3 +1,4 @@
+import type { WorkflowDuration } from './duration'
 import type { WorkflowAnswer, WorkflowJson, WorkflowQuestionOptions, WorkflowWaitOptions } from './signals'
 import type { WorkflowSchedule } from './schedules'
 import type { WorkflowTrackerTrigger } from './tracker-triggers'
@@ -53,6 +54,7 @@ export interface WorkflowContext {
   signal: AbortSignal
   title: (value: string) => void
   ask: <const Choices extends readonly string[]>(name: string, options: WorkflowQuestionOptions & { choices: Choices }) => Promise<WorkflowAnswer<Choices[number]> | undefined>
+  sleep: (name: string, duration: WorkflowDuration) => Promise<void>
   wait: (name: string, options?: WorkflowWaitOptions) => Promise<WorkflowJson | undefined>
   invoke: (name: string, definition: WorkflowDefinition, payload: unknown, options?: { key?: string }) => Promise<WorkflowInvocationOutcome>
   stop: (reason: string) => never

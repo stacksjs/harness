@@ -1377,6 +1377,120 @@ describe('automatic workflow recovery', () => {
     throw new Error('Workflow did not reach the expected recovery state.')
   }
 
+  it('wakes durable sleeps in order across restart without accepting signals', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const log = join(dir, 'sleep-progress')
+      const file = await setup(`
+        import { appendFileSync } from 'node:fs'
+        export default [
+          { name: 'nap', version: 1, async run(input, { step, sleep, wait }) {
+            await step('Prepare', () => appendFileSync(${JSON.stringify(log)}, 'prepared'))
+            await sleep('Now', 0)
+            const [, , received] = await Promise.all([
+              sleep('Early', [1, 0]).then(() => step('After early', () => appendFileSync(${JSON.stringify(log)}, '-early'))),
+              sleep('Late', { seconds: 5 }),
+              wait('Answer'),
+            ])
+            return { received }
+          } },
+          { name: 'tick', version: 1, run() { return 1 } },
+        ]
+      `)
+      const id = await start('nap', 'first')
+      const waiting = await until(id, view => view.run.status === 'waiting')
+      const earlyAt = now + 1_000
+      const lateAt = now + 5_000
+      expect(waiting.steps.find(step => step.name === 'Now')).toMatchObject({ kind: 'sleep', status: 'completed', detail: null })
+      expect(waiting.steps.find(step => step.name === 'Early')).toMatchObject({ kind: 'sleep', status: 'running', wakesAt: new Date(earlyAt).toISOString() })
+      expect(waiting.steps.find(step => step.name === 'Late')).toMatchObject({ kind: 'sleep', status: 'running', wakesAt: new Date(lateAt).toISOString() })
+      const signal = (wait: string) => post('signal', { runId: id, wait, value: 'ready' })
+      expect((await signal('Late')).status).toBe(409)
+      expect((await signal('\n' + 'sleep:Late')).status).toBe(400)
+      expect((await signal('Answer')).status).toBe(200)
+      await until(id, view => view.run.status === 'waiting' && view.steps.find(step => step.name === 'Answer')?.status === 'completed')
+      now = earlyAt - 1
+      await restart(file)
+      const beforeWake = await read(id)
+      expect(beforeWake.steps.find(step => step.name === 'Early')).toMatchObject({ kind: 'sleep', status: 'running', wakesAt: new Date(earlyAt).toISOString() })
+      expect(readFileSync(log, 'utf8')).toBe('prepared')
+      now++
+      await start('tick', 'early-clock')
+      const firstWake = await until(id, view => view.run.status === 'waiting' && view.steps.some(step => step.name === 'After early'))
+      expect(firstWake.steps.find(step => step.name === 'Early')).toMatchObject({ status: 'completed', detail: null, endedAt: new Date(earlyAt).toISOString() })
+      expect(firstWake.steps.find(step => step.name === 'Late')?.status).toBe('running')
+      now = lateAt
+      await start('tick', 'late-clock')
+      const done = await until(id, view => view.run.status === 'completed')
+      expect(done.run).toMatchObject({ result: { received: 'ready' }, pauses: 0 })
+      expect(done.steps.find(step => step.name === 'Late')).toMatchObject({ status: 'completed', detail: null, endedAt: new Date(lateAt).toISOString() })
+      expect(readFileSync(log, 'utf8')).toBe('prepared-early')
+    }
+    finally { clock.mockRestore() }
+  }, 14000)
+
+  it('wakes a short sleep before the regular scheduler scan', async () => {
+    await setup(`
+      export default { name: 'short', version: 1, async run(input, { sleep }) {
+        await sleep('Brief pause', '250 millis')
+        return true
+      } }
+    `)
+    const id = await start('short', 'short')
+    const done = await until(id, view => view.run.status === 'completed')
+    const step = done.steps[0]
+    expect(step).toMatchObject({ kind: 'sleep', status: 'completed', detail: null })
+    expect(Date.parse(step.wakesAt) - Date.parse(step.startedAt)).toBe(250)
+    expect(Date.parse(step.endedAt) - Date.parse(step.wakesAt)).toBeGreaterThanOrEqual(0)
+    expect(Date.parse(step.endedAt) - Date.parse(step.wakesAt)).toBeLessThan(1200)
+  }, 5000)
+
+  it('cancels sleeping runs and rejects duplicate, nested, or invalid sleeps', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      await setup(`
+        export default [
+          { name: 'long-nap', version: 1, async run(input, { sleep, step }) {
+            await sleep('Settle', '2 minutes')
+            return step('Must not run', () => false)
+          } },
+          { name: 'duplicate-nap', version: 1, resumeAfterMs: [], async run(input, { sleep, wait }) {
+            return Promise.all([sleep('Shared', '2 minutes'), wait('Shared')])
+          } },
+          { name: 'nested-nap', version: 1, resumeAfterMs: [], async run(input, { sleep, step }) {
+            return step('Run', () => sleep('Nested', 10n))
+          } },
+          { name: 'invalid-nap', version: 1, resumeAfterMs: [], async run(input, { sleep }) {
+            return sleep('Wait', { weeks: Infinity })
+          } },
+          { name: 'tick', version: 1, run() { return null } },
+        ]
+      `)
+      const id = await start('long-nap', 'cancel')
+      await until(id, view => view.run.status === 'waiting')
+      expect((await post('cancel', { id })).ok).toBe(true)
+      now += 125_000
+      await start('tick', 'after-cancel')
+      const cancelled = await read(id)
+      expect(cancelled.run.status).toBe('cancelled')
+      expect(cancelled.steps).toHaveLength(1)
+      expect(cancelled.steps[0]).toMatchObject({ kind: 'sleep', status: 'failed', detail: 'Run cancelled.' })
+      for (const [workflow, problem] of [
+        ['invalid-nap', 'finite, nonnegative sleep duration'],
+        ['nested-nap', 'outside code steps'],
+        ['duplicate-nap', 'unique name'],
+      ]) {
+        const rejected = await start(workflow, 'rejected')
+        const paused = await until(rejected, view => view.run.status === 'paused')
+        expect(paused.run.detail).toContain(problem)
+        expect(paused.run.resumesAt).toBeNull()
+      }
+    }
+    finally { clock.mockRestore() }
+  }, 14000)
+
   it('parks step retries across restart without losing the budget or occupying a worker slot', async () => {
     let now = Date.parse('2026-11-28T12:00:00Z')
     const clock = spyOn(Date, 'now').mockImplementation(() => now)
