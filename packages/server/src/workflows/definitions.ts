@@ -33,6 +33,22 @@ export interface WorkflowStepContext {
   issues: { create: (input: WorkflowIssueInput) => Promise<WorkflowIssue> }
 }
 
+export interface WorkflowStepOptions {
+  retry?: { times: number, delayMs?: number | readonly number[] }
+}
+
+export type WorkflowStepAttempt<T> = { outcome: 'done', value: T } | { outcome: 'failed', reason: string }
+export type WorkflowStepWork<T = unknown> = (context: WorkflowStepContext) => T | Promise<T>
+
+export interface WorkflowSteps {
+  <T>(name: string, work: WorkflowStepWork<T>): Promise<T>
+  <T>(name: string, options: WorkflowStepOptions, work: WorkflowStepWork<T>): Promise<T>
+  try: {
+    <T>(name: string, work: WorkflowStepWork<T>): Promise<WorkflowStepAttempt<T>>
+    <T>(name: string, options: WorkflowStepOptions, work: WorkflowStepWork<T>): Promise<WorkflowStepAttempt<T>>
+  }
+}
+
 export interface WorkflowContext {
   signal: AbortSignal
   title: (value: string) => void
@@ -41,7 +57,7 @@ export interface WorkflowContext {
   invoke: (name: string, definition: WorkflowDefinition, payload: unknown, options?: { key?: string }) => Promise<WorkflowInvocationOutcome>
   stop: (reason: string) => never
   skip: (reason: string) => never
-  step: <T>(name: string, execute: (context: WorkflowStepContext) => T | Promise<T>) => Promise<T>
+  step: WorkflowSteps
 }
 
 export interface WorkflowDefinition {

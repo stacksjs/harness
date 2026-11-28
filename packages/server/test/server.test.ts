@@ -1377,6 +1377,119 @@ describe('automatic workflow recovery', () => {
     throw new Error('Workflow did not reach the expected recovery state.')
   }
 
+  it('parks step retries across restart without losing the budget or occupying a worker slot', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const prepare = join(dir, 'prepared')
+      const file = await setup(`
+        import { appendFileSync } from 'node:fs'
+        export default [
+          { name: 'retry', version: 1, resumeAfterMs: [], async run(input, { step }) {
+            await step('Prepare', () => appendFileSync(${JSON.stringify(prepare)}, 'once'))
+            return step('Fetch', { retry: { times: 2, delayMs: [1000, 5000] } }, () => {
+              throw new Error('Dependency is unavailable.')
+            })
+          } },
+          { name: 'tick', version: 1, run() { return 'ready' } },
+        ]
+      `)
+      const id = await start('retry', 'durable')
+      const first = await until(id, view => view.run.status === 'waiting')
+      expect(first.run).toMatchObject({ pauses: 0, resumesAt: null })
+      expect(first.steps).toHaveLength(2)
+      expect(first.steps[1]).toMatchObject({ status: 'running', attempts: 1, retryAt: new Date(now + 1000).toISOString() })
+      const neighbors = await Promise.all([1, 2, 3].map(index => start('retry', 'neighbor-' + index)))
+      await Promise.all(neighbors.map(neighbor => until(neighbor, view => view.run.status === 'waiting')))
+      const freeWorker = await start('tick', 'free-worker')
+      await until(freeWorker, view => view.run.status === 'completed')
+      for (const neighbor of neighbors) expect((await post('cancel', { id: neighbor })).status).toBe(200)
+      now += 999
+      await restart(file)
+      expect((await read(id)).steps[1]).toMatchObject({ attempts: 1, retryAt: first.steps[1].retryAt })
+      const early = await start('tick', 'early')
+      await until(early, view => view.run.status === 'completed')
+      now++
+      await start('tick', 'first-due')
+      const second = await until(id, view => view.run.status === 'waiting' && view.steps[1]?.attempts === 2)
+      expect(second.steps[1].retryAt).toBe(new Date(now + 5000).toISOString())
+      now += 5000
+      await start('tick', 'second-due')
+      const exhausted = await until(id, view => view.run.status === 'paused')
+      expect(exhausted.run).toMatchObject({ detail: 'Dependency is unavailable.', pauses: 1, resumesAt: null })
+      expect(exhausted.steps[1]).toMatchObject({ status: 'failed', attempts: 3, retryAt: null })
+      expect((await post('resume', { id })).status).toBe(200)
+      const fresh = await until(id, view => view.run.status === 'waiting' && view.steps[1]?.attempts === 4)
+      expect(fresh.steps[1].retryAt).toBe(new Date(now + 1000).toISOString())
+      expect(fresh.steps[0].attempts).toBe(1)
+      expect(readFileSync(prepare, 'utf8')).toBe('once'.repeat(4))
+      expect((await post('cancel', { id })).status).toBe(200)
+      now += 60_000
+      await start('tick', 'cancelled')
+      const cancelled = await read(id)
+      expect(cancelled.run.status).toBe('cancelled')
+      expect(cancelled.steps[1]).toMatchObject({ status: 'failed', attempts: 4, retryAt: null })
+    }
+    finally { clock.mockRestore() }
+  }, 16000)
+
+  it('journals step.try outcomes and retains a sibling signal during retries', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const log = join(dir, 'attempts')
+      const gate = join(dir, 'ready')
+      const file = await setup(`
+        import { appendFileSync, existsSync } from 'node:fs'
+        export default [
+          { name: 'decide', version: 1, async run(input, { step, wait }) {
+            const first = await step.try('Default', () => { throw new Error('Default stopped.') })
+            const [second, answer] = await Promise.all([
+              step.try('Probe', { retry: { times: 1, delayMs: 2000 } }, () => {
+                appendFileSync(${JSON.stringify(log)}, 'probe')
+                throw new Error('Probe unavailable.')
+              }),
+              wait('answer'),
+            ])
+            await wait('finish')
+            return { first, second, answer, successful: await step.try('Fallback', { retry: { times: 1 } }, () => {
+              if (!existsSync(${JSON.stringify(gate)})) {
+                appendFileSync(${JSON.stringify(gate)}, '')
+                throw new Error('Fallback warming up.')
+              }
+              return 7
+            }) }
+          } },
+          { name: 'tick', version: 1, run() { return null } },
+        ]
+      `)
+      const id = await start('decide', 'one')
+      await until(id, view => view.run.status === 'waiting' && view.steps.length === 3)
+      const signal = (wait: string, value: unknown) => post('signal', { runId: id, wait, value })
+      expect((await signal('answer', 'yes')).ok).toBe(true)
+      const pending = await until(id, view => view.run.status === 'waiting' && view.steps.some(step => step.name === 'answer' && step.status === 'completed'))
+      expect(pending.steps.find(step => step.name === 'Probe')?.attempts).toBe(1)
+      now += 2000
+      await start('tick', 'due')
+      const stored = await until(id, view => view.run.status === 'waiting' && view.steps.some(step => step.name === 'finish'))
+      expect(stored.steps.find(step => step.name === 'Default')).toMatchObject({ status: 'completed', attempts: 1,
+        result: { outcome: 'failed', reason: 'Default stopped.' } })
+      expect(stored.steps.find(step => step.name === 'Probe')).toMatchObject({ status: 'completed', attempts: 2, retryAt: null,
+        result: { outcome: 'failed', reason: 'Probe unavailable.' } })
+      await restart(file)
+      expect((await signal('finish', true)).ok).toBe(true)
+      const done = await until(id, view => view.run.status === 'completed')
+      expect(done.run).toMatchObject({ pauses: 0, result: {
+        first: { outcome: 'failed', reason: 'Default stopped.' },
+        second: { outcome: 'failed', reason: 'Probe unavailable.' },
+        answer: 'yes', successful: { outcome: 'done', value: 7 },
+      } })
+      expect(done.steps.find(step => step.name === 'Fallback')).toMatchObject({ attempts: 2, status: 'completed' })
+      expect(readFileSync(log, 'utf8')).toBe('probeprobe')
+    }
+    finally { clock.mockRestore() }
+  }, 14000)
+
   it('persists the default backoff through restart and exhausts it without replaying completed steps', async () => {
     let now = Date.parse('2026-11-28T12:00:00Z')
     const clock = spyOn(Date, 'now').mockImplementation(() => now)

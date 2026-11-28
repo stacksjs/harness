@@ -29,6 +29,12 @@ type SignalRow = {
 type SignalResult = { status: 'buffered' | 'delivered', replayed: boolean }
   | { error: 'missing' | 'conflict' | 'invalid', detail?: string }
 
+const stepRetryPrefix = '\nretry:'
+
+export function stepRetryWait(name: string) {
+  return stepRetryPrefix + name
+}
+
 const expired: WaitOutcome = { expired: true }
 
 export class WorkflowWaitStore {
@@ -70,7 +76,23 @@ export class WorkflowWaitStore {
       .run(JSON.stringify(outcome), now, row.run_id, row.name).changes
     if (!resolved) return
     this.db.query(`UPDATE harness_workflow_runs SET status = 'running', detail = CASE WHEN status = 'waiting' THEN NULL ELSE detail END,
-      updated_at = ?, pauses = 0 WHERE id = ? AND status IN ('waiting', 'running')`).run(now, row.run_id)
+      updated_at = ?, pauses = CASE WHEN ? THEN pauses ELSE 0 END WHERE id = ? AND status IN ('waiting', 'running')`)
+      .run(now, row.name.startsWith(stepRetryPrefix), row.run_id)
+  }
+
+  scheduleStepRetry(id: string, step: string, now: number, deadline: number) {
+    this.db.query(`INSERT INTO harness_workflow_waits (run_id, name, opened_at, deadline) VALUES (?, ?, ?, ?)
+      ON CONFLICT (run_id, name) DO UPDATE SET deadline = excluded.deadline, outcome = NULL, resolved_at = NULL`)
+      .run(id, stepRetryWait(step), now, deadline)
+  }
+
+  clearStepRetry(id: string, step: string) {
+    this.db.query('DELETE FROM harness_workflow_waits WHERE run_id = ? AND name = ?').run(id, stepRetryWait(step))
+  }
+
+  clearRunStepRetries(ids: string[]) {
+    this.db.query(`DELETE FROM harness_workflow_waits WHERE run_id IN (SELECT value FROM json_each(?))
+      AND substr(name, 1, ?) = ?`).run(JSON.stringify(ids), stepRetryPrefix.length, stepRetryPrefix)
   }
 
   openChild(id: string, name: string, profile: number, now: number) {
@@ -222,7 +244,7 @@ export class WorkflowWaitStore {
       JOIN harness_workflow_runs r ON r.id = w.run_id
       LEFT JOIN harness_workflow_children c ON c.parent_run_id = w.run_id AND c.wait_name = w.name
       LEFT JOIN harness_workflow_runs child ON child.id = c.child_run_id
-      WHERE w.run_id = ? ORDER BY w.opened_at, w.rowid`).all(run)
+      WHERE w.run_id = ? AND instr(w.name, char(10)) = 0 ORDER BY w.opened_at, w.rowid`).all(run)
       .map(row => {
         const outcome = row.outcome ? JSON.parse(row.outcome) as WaitOutcome : null
         const unfinished = !outcome && row.run_ended_at !== null

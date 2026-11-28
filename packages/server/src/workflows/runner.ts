@@ -1,6 +1,6 @@
 import type { WaitOutcome, WorkflowAnswer, WorkflowJson, WorkflowQuestionOptions, WorkflowWaitOptions } from './signals'
 import type { HarnessState } from '@harness/engine'
-import type { LoadedWorkflow, WorkflowContext, WorkflowDefinition, WorkflowInvocationOutcome, WorkflowIssueInput, WorkflowOutcome } from './definitions'
+import type { LoadedWorkflow, WorkflowContext, WorkflowDefinition, WorkflowInvocationOutcome, WorkflowIssueInput, WorkflowOutcome, WorkflowStepAttempt, WorkflowStepOptions, WorkflowStepWork } from './definitions'
 import type { WorkflowSchedule } from './schedules'
 import type { WorkflowWebhook, WorkflowWebhookRequest } from './webhooks'
 import type { TrackerStatus, WorkflowTrackerItem, WorkflowTrackerTrigger } from './tracker-triggers'
@@ -14,6 +14,7 @@ import { scheduleKey } from './schedules'
 import { questionRequest, signalAddress, validWaitTimeout, waitName } from './signals'
 import { presentRun, WorkflowStore } from './store'
 import { openTrackerFeed, readTrackerBatch, trackerKey, trackerRepository, workflowProject } from './tracker-triggers'
+import { stepRetryWait } from './wait-store'
 import { webhookDeliveryKey, workflowHookId, workflowHookPrefix } from './webhooks'
 
 const leaseMs = 30_000
@@ -53,6 +54,29 @@ function json(value: unknown) {
   if (typeof encoded !== 'string' || Buffer.byteLength(encoded) > contentsLimit)
     throw new WorkflowProblem('Workflow data needs to be JSON under 450 KB.')
   return encoded
+}
+
+function readStepRetry(options: WorkflowStepOptions) {
+  if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => key !== 'retry'))
+    throw new WorkflowProblem('Step options only accept retry.')
+  const retry = options.retry === undefined ? { times: 0 } : options.retry
+  if (!retry || typeof retry !== 'object' || Array.isArray(retry))
+    throw new WorkflowProblem('Step retries need a count and optional delays.')
+  const delay = retry.delayMs === undefined ? 0 : retry.delayMs
+  const delays = typeof delay === 'number' ? [delay] : delay
+  if (!Number.isSafeInteger(retry.times) || retry.times < 0
+    || Object.keys(retry).some(key => key !== 'times' && key !== 'delayMs')
+    || !Array.isArray(delays) || !delays.length || [...delays].some(value =>
+      !Number.isSafeInteger(value) || value < 0 || !Number.isFinite(new Date(Date.now() + value).getTime())))
+    throw new WorkflowProblem('Step retries need a nonnegative count and valid millisecond delays.')
+  return { times: retry.times, delays: [...delays] as number[] }
+}
+
+const genericStepFailure = 'A workflow step failed. Review the definition and resume.'
+
+function stepFailureReason(error: unknown) {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return message.replace(/\p{Cc}/gu, ' ').trim().slice(0, 2000) || genericStepFailure
 }
 
 export class WorkflowRunner {
@@ -423,6 +447,25 @@ export class WorkflowRunner {
       if (Buffer.byteLength(request) > 32_000) throw new WorkflowProblem('Question data needs to be under 32 KB.')
       return await wait(name, { request, timeoutMs: options.timeoutMs }) as WorkflowAnswer | undefined
     }
+    const awaitRetry = async (name: string) => {
+      activeSteps--
+      try { await awaitOutcome(stepRetryWait(name), null) }
+      finally { activeSteps++ }
+    }
+    const startStep = <T>(name: string, options: WorkflowStepOptions | WorkflowStepWork<T>, work: WorkflowStepWork<T> | undefined, settle: boolean) => {
+      activeSteps++
+      const operation = stepExecution.run(id, () => this.step(id, profile, name, options, work, settle, alive, signal, used, awaitRetry)).finally(() => {
+        activeSteps--
+        queueMicrotask(check)
+      })
+      return observe(operation)
+    }
+    const steps: WorkflowContext['step'] = Object.assign(
+      <T>(name: string, options: WorkflowStepOptions | WorkflowStepWork<T>, work?: WorkflowStepWork<T>) =>
+        startStep(name, options, work, false) as Promise<T>,
+      { try: <T>(name: string, options: WorkflowStepOptions | WorkflowStepWork<T>, work?: WorkflowStepWork<T>) =>
+        startStep(name, options, work, true) as Promise<WorkflowStepAttempt<T>> },
+    )
     const context: WorkflowContext = {
       signal,
       title: (title) => {
@@ -437,14 +480,7 @@ export class WorkflowRunner {
       invoke: (name, child, input, options) => observe(invoke(name, child, input, options)),
       stop: reason => end('stopped', reason),
       skip: reason => end('skipped', reason),
-      step: <T>(name: string, work: Parameters<WorkflowContext['step']>[1]) => {
-        activeSteps++
-        const operation = stepExecution.run(id, () => this.step(id, profile, name, work, alive, signal, used)).finally(() => {
-          activeSteps--
-          queueMicrotask(check)
-        })
-        return observe(operation) as Promise<T>
-      },
+      step: steps,
     }
     try {
       const input = JSON.parse(payload) as unknown
@@ -464,7 +500,7 @@ export class WorkflowRunner {
     catch (error) {
       if (!signal.aborted) {
         const reason = error instanceof WorkflowProblem || error instanceof WorkflowEnd
-          ? error.message : 'A workflow step failed. Review the definition and resume.'
+          ? error.message : genericStepFailure
         this.store.finish(id, this.owner, error instanceof WorkflowEnd ? error.status : 'paused', Date.now(), reason, null, definition?.resumeAfterMs)
       }
     }
@@ -520,25 +556,62 @@ export class WorkflowRunner {
     }
   }
 
-  private async step(id: string, profile: number, name: string, work: Parameters<WorkflowContext['step']>[1],
-    alive: () => void, signal: AbortSignal, used: Set<string>,
+  private async step(id: string, profile: number, name: string, options: WorkflowStepOptions | WorkflowStepWork,
+    work: WorkflowStepWork | undefined, settle: boolean, alive: () => void, signal: AbortSignal, used: Set<string>,
+    awaitRetry: (name: string) => Promise<void>,
   ) {
     alive()
     if (!waitName(name) || used.has(name))
       throw new WorkflowProblem('Each step needs a unique name in this run.')
+    const execute = typeof options === 'function' ? options : work
+    if (!execute || typeof execute !== 'function') throw new WorkflowProblem('A step needs a function.')
+    const { times, delays } = readStepRetry(typeof options === 'function' ? {} : options)
     used.add(name)
-    const row = this.store.beginStep(id, this.owner, name, Date.now())
-    if (!row) throw new WorkflowProblem('This run lost its lease.')
-    if (row.saved !== null) return JSON.parse(row.saved) as unknown
-    const result = await this.withStepContext(id, profile, name, work, alive, signal)
+    let result: unknown
+    while (true) {
+      alive()
+      const row = this.store.beginStep(id, this.owner, name, Date.now())
+      if (!row) throw new WorkflowProblem('This run lost its lease.')
+      if (row.kind === 'saved') return JSON.parse(row.result) as unknown
+      if (row.kind === 'exhausted') throw new WorkflowProblem(row.reason)
+      if (row.kind === 'wait') {
+        await awaitRetry(name)
+        continue
+      }
+      try {
+        const value = await this.withStepContext(id, profile, name, execute, alive, signal)
+        result = settle ? { outcome: 'done', value: value ?? null } : value
+      }
+      catch (error) {
+        alive()
+        if (error instanceof WorkflowEnd) throw error
+        const reason = settle || times > 0 || error instanceof WorkflowProblem ? stepFailureReason(error) : genericStepFailure
+        const now = Date.now()
+        if (row.retries < times) {
+          const retryAt = now + delays[Math.min(row.retries, delays.length - 1)]!
+          if (!this.store.failStepAttempt(id, this.owner, name, now, reason, retryAt))
+            throw new WorkflowProblem('This run lost its lease.')
+          continue
+        }
+        if (settle) result = { outcome: 'failed', reason }
+        else {
+          if (!this.store.failStepAttempt(id, this.owner, name, now, reason, null))
+            throw new WorkflowProblem('This run lost its lease.')
+          throw new WorkflowProblem(reason)
+        }
+      }
+      break
+    }
     alive()
-    const serialized = json(result)
+    let serialized: string
+    try { serialized = json(result) }
+    catch { throw new WorkflowProblem('The result of ' + name + ' needs to be JSON under 450 KB.') }
     if (!this.store.completeStep(id, this.owner, name, Date.now(), serialized))
       throw new WorkflowProblem('This run lost its lease.')
     return JSON.parse(serialized) as unknown
   }
 
-  private async withStepContext(id: string, profile: number, name: string, work: Parameters<WorkflowContext['step']>[1],
+  private async withStepContext(id: string, profile: number, name: string, work: WorkflowStepWork,
     alive: () => void, signal: AbortSignal, cleanup?: WorkflowOutcome,
   ) {
     let position = 0
