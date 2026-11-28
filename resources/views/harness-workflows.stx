@@ -84,6 +84,16 @@ function refreshWorkflowView(event) {
   void readWorkflowView()
 }
 
+function leaveWorkflowView(event) {
+  if (!workflowCanPoll || event.defaultPrevented) return
+  if (event.type === 'click') {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const link = event.target?.closest?.('a[href]')
+    if (!link || (link.target && link.target !== '_self') || link.hasAttribute('download') || link.getAttribute('href')?.startsWith('#')) return
+  }
+  workflowDocument.abort()
+}
+
 function openCancelRun(event) {
   event.currentTarget.focus()
   cancelRunDialog.current?.showModal()
@@ -103,7 +113,7 @@ if (workflowCanPoll) {
 }
 </script>
 
-<main data-harness-shell data-workflows-workspace ref="workflowRoot" class="text-neutral-900 dark:text-neutral-100">
+<main data-harness-shell data-workflows-workspace ref="workflowRoot" @click="leaveWorkflowView" @submit="leaveWorkflowView" class="text-neutral-900 dark:text-neutral-100">
   <header data-workflows-header>
     <a href="{{ workspaceHref }}" data-workflows-back>
       <span class="inline-block size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>Workspace
