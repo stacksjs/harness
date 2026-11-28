@@ -1,3 +1,4 @@
+import type { ProviderEvent } from '@harness/drivers'
 import { strict as assert } from 'node:assert'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { release, tmpdir } from 'node:os'
@@ -28,6 +29,7 @@ const cleanupWork = join(directory, 'cleanup-body')
 const autoGate = join(directory, 'allow-recovery')
 const autoWork = join(directory, 'recovery-work')
 const definition = join(directory, 'review.ts')
+const agentGate = join(directory, 'open-agent-gate')
 const profile = String(derivedId('workflow-ui-profile'))
 mkdirSync(project)
 for (const args of [['init', '-qb', 'main'], ['remote', 'add', 'origin', 'https://github.com/' + repository]]) {
@@ -167,7 +169,18 @@ writeFileSync(definition, `
       return step('Read status', () => ({ settled: true }))
     },
   }
-  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup, auto, held, retry, sleep]
+  const agent = {
+    name: 'check-draft-with-agent', version: 1,
+    async run(input, { title, agent }) {
+      title(input.title)
+      const result = await agent('Inspect draft quality', {
+        brief: 'Inspect the draft fixture.', project: 'workbench', driver: 'codex',
+        returns: { type: 'object', properties: { ready: { const: true } }, required: ['ready'] },
+      })
+      return result.value
+    },
+  }
+  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup, auto, held, retry, sleep, agent]
 `)
 {
   using db = new Database(databasePath)
@@ -176,7 +189,27 @@ writeFileSync(definition, `
   db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
   db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
 }
-const host = await serve({ port: 0, workflowDirectory: definition, databasePath, resolveDriver: () => null })
+const host = await serve({
+  port: 0, workflowDirectory: definition, databasePath,
+  resolveDriver: kind => kind === 'codex' ? {
+    kind,
+    async probe() { return { status: 'ready' } },
+    async create() {
+      let stopped = false
+      return {
+        async *startTurn({ text }): AsyncIterable<ProviderEvent> {
+          while (!existsSync(agentGate) && !stopped) await Bun.sleep(30)
+          if (stopped) return
+          yield { type: 'assistant-delta', text: text.startsWith('Inspect') ? 'The draft is ready.' : '{"ready":true}' }
+          yield { type: 'turn-complete', tokensIn: 2, tokensOut: 2, costMicros: 0 }
+        },
+        async interrupt() { stopped = true },
+        async respondApproval() {},
+        async stop() { stopped = true },
+      }
+    },
+  } : null,
+})
 const base = 'http://127.0.0.1:' + host.server.port
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 try {
@@ -645,6 +678,41 @@ try {
     await page.setViewportSize({ width, height })
     await noOverflow()
     await capture('sleep-completed')
+  }
+
+  fixtureTime += 1000
+  const agentTitle = 'Check the draft through a linked provider thread'
+  const agentId = await start('check-draft-with-agent', 'draft-agent', agentTitle)
+  const workingAgent = await wait(agentId, 'waiting')
+  const agentUrl = base + '/workflows?' + query({ view: 'workspace', run: agentId })
+  await page.goto(agentUrl)
+  const workingStep = page.locator('[data-workflow-step-item]').filter({ hasText: 'Inspect draft quality' })
+  await workingStep.getByText('Agent working', { exact: true }).waitFor()
+  const agentThread = page.getByRole('link', { name: 'Open thread for Inspect draft quality' })
+  assert.equal(await agentThread.getAttribute('href'), '/s/' + workingAgent.steps[0].sessionId + '#turn-1')
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    const button = await agentThread.boundingBox()
+    assert.ok(button && button.x >= 0 && button.x + button.width <= width)
+    await capture('agent-working')
+  }
+  await agentThread.click()
+  await page.getByRole('navigation', { name: 'Workflow origin' }).getByRole('link', { name: 'Workflow run ' + agentTitle }).waitFor()
+  await capture('agent-linked-thread')
+  await page.getByRole('navigation', { name: 'Workflow origin' }).getByRole('link').click()
+  await page.getByRole('heading', { name: agentTitle, exact: true }).waitFor()
+  writeFileSync(agentGate, '')
+  const resolvedAgent = await wait(agentId, 'completed')
+  assert.deepEqual(resolvedAgent.run.result, { ready: true })
+  assert.equal(resolvedAgent.steps[0].attempts, 2)
+  assert.equal(resolvedAgent.steps[0].sessionId, workingAgent.steps[0].sessionId)
+  await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
+  await page.getByLabel('Workflow result').filter({ hasText: '"ready": true' }).waitFor()
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    await capture('agent-completed')
   }
 
   for (const exit of ['pagehide', 'link', 'form'] as const) {
