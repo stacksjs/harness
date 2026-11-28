@@ -269,7 +269,7 @@ defineClientPayload({
           <span class="inline-block size-4 i-hugeicons-command-line" aria-hidden="true"></span>
           Harness
         </a>
-        <button type="button" data-sidebar-close @click="toggleSidebar" aria-label="Close navigation" aria-controls="harness-sidebar" :aria-keyshortcuts="shortcutKeys('sidebar.toggle') || null" class="harness-icon-button">
+        <button type="button" data-sidebar-close ref="sidebarCloseBox" @click="toggleSidebar" aria-label="Close navigation" aria-controls="harness-sidebar" :aria-keyshortcuts="shortcutKeys('sidebar.toggle') || null" class="harness-icon-button">
           <span class="inline-block size-4 i-hugeicons-sidebar-left" aria-hidden="true"></span>
         </button>
       </div>
@@ -2683,6 +2683,7 @@ defineClientPayload({
   let editorTrigger = null
   const workspaceActionsToggle = useRef('workspaceActionsToggleBox')
   const sidebarRef = useRef('sidebarBox')
+  const sidebarCloseRef = useRef('sidebarCloseBox')
   const sidebarToggleRef = useRef('sidebarToggleBox')
   const promptRef = useRef('promptBox')
   const profileNameRef = useRef('profileNameBox')
@@ -3087,7 +3088,7 @@ defineClientPayload({
   function openSidebar() {
     workspaceActionsOpen.set(false)
     sidebarOpen.set(true)
-    void nextTick(() => sidebarRef.current?.focus())
+    void nextTick(() => sidebarCloseRef.current?.focus())
   }
 
   function closeSidebar() {

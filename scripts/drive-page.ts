@@ -616,6 +616,11 @@ check('Escape closes workspace actions and restores focus', await workspaceActio
   && await workspaceActions.evaluate(el => el === document.activeElement))
 await page.locator('[data-sidebar-toggle]').click()
 await page.waitForFunction(() => document.querySelector('[data-harness-sidebar]')?.getAttribute('data-open') === 'true')
+await page.waitForFunction(() => document.activeElement?.matches('[data-sidebar-close]'))
+check('the phone drawer uses the screen width and focuses its close control', await page.locator('[data-harness-sidebar]').evaluate((sidebar) => {
+  const bounds = sidebar.getBoundingClientRect()
+  return bounds.left === 0 && Math.abs(innerWidth - bounds.width - 12) < 1
+}))
 check('phone navigation drawer has search and Settings', await page.locator('[data-nav-search]').isVisible()
   && await page.locator('[data-nav-settings]').isVisible())
 await capture('workspace-navigation-mobile')

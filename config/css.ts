@@ -1597,7 +1597,8 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
   [data-harness-sidebar], [data-sidebar-resize] { display: none; }
   [data-harness-shell] [data-harness-sidebar][data-open="true"] {
     display: flex; position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 65;
-    width: min(250px, 85vw);
+    inline-size: calc(100% - 0.75rem);
+    padding-block-start: env(safe-area-inset-top);
   }
   [data-sidebar-scrim]:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 64; background: rgb(0 0 0 / 45%); }
   [data-workspace-layout]:has([data-compact-thread-undo]:not([hidden]) [data-thread-undo]:not([hidden])) { grid-template-rows: var(--workspace-header-height) auto minmax(0, 1fr); }
