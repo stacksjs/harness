@@ -200,6 +200,32 @@ Call `stop(reason)` to end a run with its reason, or `skip(reason)` when the inp
 ./buddy harness:workflow:cancel 123 "$run_id" --reason "Superseded by a new draft"
 ```
 
+## Clean up when a run ends
+
+Add an optional `onEnd(input, end, context)` to the workflow definition. It receives the original input, the run ID, the final outcome, and the stop, skip, or cancellation reason when supplied. Its step context provides an abort signal and the same scoped issue operations as other steps.
+
+```ts
+import { writeFile } from 'node:fs/promises'
+
+export default {
+  name: 'review-draft',
+  version: 1,
+  async run(input, { step }) {
+    return step('Prepare draft', () => ({ ready: true }))
+  },
+  async onEnd(input, end) {
+    const target = new URL('outcome-' + end.id + '.json', import.meta.url)
+    await writeFile(target, JSON.stringify(end))
+  },
+}
+```
+
+Harness saves the intended outcome before running cleanup. Completion, stop, and skip publish their final outcome after cleanup succeeds. Cancellation takes effect immediately and cleanup waits for the run’s active work to settle. A paused body has yet to reach cleanup.
+
+Failed cleanup after completion, stop, or skip retries after 2, 4, and 8 seconds. Cancellation cleanup retries after 5, 20, and 80 minutes, then after 5 hours. The timeline shows each attempt and its next retry time. If those attempts are exhausted, **Retry cleanup** and `./buddy harness:workflow:resume` retry the saved cleanup. Keep the original definition available until cleanup finishes and register a new version when changing the hook.
+
+A process can stop after a hook performs an action and before it saves success. Use the run ID and outcome as stable keys for external effects. The name `onEnd` is reserved for cleanup on workflows that define this hook.
+
 ## Save step results and file issues
 
 Give each step a unique name. Completed steps return their saved JSON results when the body replays. Keep the workflow body focused on coordination and put actions inside steps. Use the step's `signal` in asynchronous code so that cancellation or shutdown can interrupt it.
