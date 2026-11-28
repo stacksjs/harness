@@ -22,7 +22,10 @@ const approval = Promise.withResolvers<void>()
 const input = Promise.withResolvers<void>()
 const host = await serve({ port: 0, databasePath, resolveDriver: () => ({
   kind: 'codex',
-  async probe() { return { status: 'ready' } },
+  async probe() {
+    await Bun.sleep(200)
+    return { status: 'ready' }
+  },
   async create() {
     return {
       async *startTurn({ text }) {
@@ -108,6 +111,11 @@ try {
   const page = await browser.newPage({ colorScheme: scheme, reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } })
   page.setDefaultTimeout(20_000)
   page.setDefaultNavigationTimeout(45_000)
+  const isCatalog = (url: string) => new URL(url).pathname === '/drivers'
+  let catalogRequests = 0
+  page.on('request', (request) => {
+    if (isCatalog(request.url())) catalogRequests++
+  })
   const errors: string[] = []
   page.on('pageerror', (error) => {
     console.error('Page error', error.message)
@@ -168,6 +176,7 @@ try {
     finally { clearTimeout(timer) }
   }
   await page.clock.setFixedTime(new Date('2026-11-28T20:00:00Z'))
+  const firstCatalog = page.waitForResponse(response => isCatalog(response.url()) && response.ok())
   const settings = await page.goto(settingsAddress(foreground), { waitUntil: 'domcontentloaded' })
   assert.equal(settings?.status(), 200)
   const dialog = page.getByRole('dialog', { name: 'Settings' })
@@ -180,6 +189,8 @@ try {
   }
   assert.equal(await preference.inputValue(), 'off')
   await wait(ready.promise, 'a settings socket')
+  await firstCatalog
+  assert.equal(catalogRequests, 1, 'Settings and the workspace share one pending provider catalog request')
   const capture = (state: string, width: number, height: number) => destination && page.screenshot({
     path: join(destination, `${browserKind.name()}-${scheme}-${state}-${width}x${height}.png`), animations: 'disabled', caret: 'hide',
   })

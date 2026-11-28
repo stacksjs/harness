@@ -3471,7 +3471,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     repositoryCommitRequest?.abort()
     repositorySyncRequest?.abort()
     repositoryPullRequestRequest?.abort()
-    providerCatalogRequest?.abort()
+    providerCatalogRequest?.controller.abort()
     draftWorktreeRequest?.abort()
     shareRepositoryRequest?.abort()
     linkedPromptRequest?.abort()
@@ -4645,16 +4645,20 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   // driver you cannot run should not be one click from a dead session.
   async function annotateDriverPickers() {
     if (workspaceStatusPaused) return
-    providerCatalogRequest?.abort()
-    const request = new AbortController()
-    providerCatalogRequest = request
-    if (!defaultProviders().length) providerCatalog.set('loading')
     const workspace = Number(activeWorkspaceId) || draftProject?.id || 0
     const modelsQuery = canCompose && (!activeSessionId || draftPickerOpen()) ? '&models=1' : ''
+    const url = `/drivers?workspace=${workspace}&profile=${Number(activeProfile) || 0}${modelsQuery}`
+    if (providerCatalogRequest?.url === url && !providerCatalogRequest.controller.signal.aborted) return
+    providerCatalogRequest?.controller.abort()
+    const controller = new AbortController()
+    const request = { url, controller }
+    providerCatalogRequest = request
+    if (!defaultProviders().length) providerCatalog.set('loading')
     const favoritesRevision = modelFavoritesRevision
-    const catalog = await fetch(`/drivers?workspace=${workspace}&profile=${Number(activeProfile) || 0}${modelsQuery}`, { signal: request.signal })
+    const catalog = await fetch(url, { mode: 'same-origin', signal: controller.signal })
       .then(response => response.ok ? response.json() : null).catch(() => null)
-    if (request.signal.aborted) return
+    if (providerCatalogRequest === request) providerCatalogRequest = undefined
+    if (controller.signal.aborted) return
     if (!catalog) {
       if (modelsQuery || !defaultProviders().length) providerCatalog.set('failed')
       return
