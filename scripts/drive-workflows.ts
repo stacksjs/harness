@@ -384,7 +384,7 @@ try {
     await page.setViewportSize({ width, height })
     await card.getByText('Needs you', { exact: true }).waitFor()
     await card.getByText('Is the draft ready?', { exact: true }).waitFor()
-    if (width >= 1180) {
+    if (width >= 1024) {
       const timeline = page.locator('[data-workflow-child-pick]')
       await timeline.press('Enter')
       assert.equal(await timeline.getAttribute('aria-pressed'), 'true')
