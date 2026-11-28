@@ -226,6 +226,24 @@ Failed cleanup after completion, stop, or skip retries after 2, 4, and 8 seconds
 
 A process can stop after a hook performs an action and before it saves success. Use the run ID and outcome as stable keys for external effects. The name `onEnd` is reserved for cleanup on workflows that define this hook.
 
+## Retry one step or handle its failure
+
+A step runs once by default. Give a retry-safe operation a retry budget to try it again before pausing the entire run.
+
+```ts
+const checks = await step('Read checks', { retry: { times: 2, delayMs: [2000, 8000] } }, readChecks)
+
+const summary = await step.try('Read optional summary', { retry: { times: 1, delayMs: 500 } }, readSummary)
+if (summary.outcome === 'failed') {
+  return { checks, summary: null, summaryUnavailable: true }
+}
+return { checks, summary: summary.value }
+```
+
+`times` counts additional attempts. Omit `delayMs` for immediate retries, use a number for a fixed delay, or supply a list whose last delay repeats. Harness saves delayed retries and their remaining budget in SQLite, releases the worker slot when all active work is waiting, and picks up the same deadline after a restart. The step card shows the next attempt time. After a normal step exhausts its attempts, run recovery can start a new step retry budget. Earlier completed steps keep their results.
+
+Use `step.try(name, work)` for one attempt that the workflow can handle, or supply retry options. When those attempts end, `step.try` records and returns either `{ outcome: 'done', value }` or `{ outcome: 'failed', reason }`. Replaying the workflow returns that recorded outcome. Cancellation ends the run, and results still need to be JSON under 450 KB. Error messages can appear in the workflow timeline, so keep credentials out of exceptions.
+
 ## Recover a paused run
 
 When a run pauses after a failure, Harness saves its next resume time. The default delays are 5, 20, and 80 minutes after consecutive pauses. The run waits for manual action when it uses up those delays. Completing a new step resets the consecutive pause count. Completed steps return their saved results during each retry.
