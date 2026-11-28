@@ -3113,6 +3113,85 @@ describe('conversation and file rewind', () => {
 })
 
 describe('queued follow-up delivery', () => {
+  it('keeps terminal excerpts through queue edits, delivery, and replay', async () => {
+    const databasePath = join(dir, 'test.sqlite')
+    const gate = Promise.withResolvers<void>()
+    const prompts: string[] = []
+    const steering: string[] = []
+    const driver: Driver = {
+      kind: 'claude',
+      async probe() { return { status: 'ready' } },
+      async create() {
+        return {
+          async *startTurn(input) {
+            prompts.push(input.text)
+            if (prompts.length === 1) {
+              yield { type: 'assistant-delta', text: 'Waiting' }
+              yield { type: 'steering-ready' }
+              await gate.promise
+            }
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+          async interrupt() { gate.resolve() },
+          async steer(text) {
+            steering.push(text)
+            return 'delivered'
+          },
+          async respondApproval() {},
+          async stop() { gate.resolve() },
+        }
+      },
+    }
+    const start = () => serve({ port, databasePath, resolveDriver: () => driver })
+    harness = await start()
+    const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    const { sessionId } = await bootstrap(client)
+    const excerpt = { id: 'first-excerpt', terminal: 'Terminal 2', lineStart: 8, lineEnd: 9, text: 'console output\n~~~ <script>fixture</script>' }
+    const next = { ...excerpt, id: 'second-excerpt', lineStart: 12, lineEnd: 12, text: 'second output' }
+    const send = (id: string, command: Record<string, unknown>) => {
+      client.events = client.events.filter(frame => frame.id !== id)
+      client.send({ t: 'dispatch', envelope: { id, at: Date.now(), command: { ...command, sessionId } } })
+      return client.waitForDispatch(id)
+    }
+    try {
+      expect(await send('invalid-excerpt', {
+        type: 'session.turn.start', text: '', terminalExcerpts: [{ ...excerpt, lineEnd: 7 }],
+      })).toMatchObject({ t: 'rejected' })
+      expect(await send('start-excerpt', {
+        type: 'session.turn.start', text: 'Inspect output', terminalExcerpts: [excerpt],
+      })).toMatchObject({ t: 'dispatched' })
+      expect(await client.waitFor('assistant.delta')).toMatchObject({ text: 'Waiting' })
+      expect(await client.waitFor('turn.steering-ready')).toMatchObject({ turnId: 1 })
+      expect(await send('steer-excerpt', {
+        type: 'session.turn.steer', turnId: 1, text: 'Also check this', terminalExcerpts: [next],
+      })).toMatchObject({ t: 'dispatched' })
+      expect(await client.waitFor('turn.steer.resolved')).toMatchObject({ outcome: 'delivered', text: 'Also check this', terminalExcerpts: [next] })
+      expect(steering).toEqual(['Also check this\n\nTerminal 2, line 12\n~~~\nsecond output\n~~~'])
+      expect(await send('queue-excerpt', {
+        type: 'session.queue.add', text: '', terminalExcerpts: [excerpt],
+      })).toMatchObject({ t: 'dispatched' })
+      const edit = { type: 'session.queue.edit', id: 'queue-excerpt', text: '', previousText: '', terminalExcerpts: [next] }
+      expect(await send('stale-excerpt', { ...edit, previousTerminalExcerptIds: [] })).toMatchObject({ t: 'rejected' })
+      expect(await send('edit-excerpt', { ...edit, previousTerminalExcerptIds: [excerpt.id] })).toMatchObject({ t: 'dispatched' })
+      gate.resolve()
+      expect(await client.waitFor('turn.completed', 5000, turn => turn.turnId === 2)).toBeTruthy()
+      expect(prompts).toEqual([
+        'Inspect output\n\nTerminal 2, lines 8 to 9\n~~~~\nconsole output\n~~~ <script>fixture</script>\n~~~~',
+        'Terminal 2, line 12\n~~~\nsecond output\n~~~',
+      ])
+      client.close()
+      harness.stop()
+      harness = await start()
+      expect(harness.engine.current.sessions.get(sessionId)?.turns.map(turn => [turn.prompt, turn.terminalExcerpts]))
+        .toEqual([['Inspect output', [excerpt]], ['', [next]]])
+      expect(harness.engine.current.sessions.get(sessionId)?.turns[0]?.steered?.[0]?.terminalExcerpts).toEqual([next])
+    }
+    finally {
+      gate.resolve()
+      client.close()
+    }
+  }, 20_000)
+
   it('shares an editable order across clients and delivers each entry once after completion', async () => {
     const gate = Promise.withResolvers<void>()
     const delivered: string[] = []

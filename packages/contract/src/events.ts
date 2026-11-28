@@ -8,6 +8,7 @@
 
 import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ConnectorApproval, DriverKind, ModelFavorite, ToolApprovalChoice } from './commands'
 import type { ComposerAttachment } from './composer-attachments'
+import type { TerminalExcerpt } from './terminal-excerpts'
 import type { QueuedFollowUp, SteeringOutcome } from './follow-ups'
 import type { InputQuestion, QuestionAttachment } from './input'
 import type { IssueReference } from './issue-reference'
@@ -111,15 +112,15 @@ export type EventPayload =
   | { type: 'turn.rewind-requested', turnId: number, operation: string, point: ConversationRewindPoint, checkpointId?: number }
   | { type: 'turn.rewind-provider-confirmed', operation: string }
   | { type: 'turn.rewind-settled', operation: string, outcome: 'rewound' | 'unchanged' | 'uncertain', message?: string }
-  | { type: 'turn.started', turnId: number, role: 'user' | 'assistant', text?: string, attachments?: ComposerAttachment[], queuedId?: string, codexSelection?: CodexTurnSelection, modelChanged?: boolean, switchedProvider?: DriverKind, compaction?: true, automaticCompaction?: true, freshContext?: true }
+  | { type: 'turn.started', turnId: number, role: 'user' | 'assistant', text?: string, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[], queuedId?: string, codexSelection?: CodexTurnSelection, modelChanged?: boolean, switchedProvider?: DriverKind, compaction?: true, automaticCompaction?: true, freshContext?: true }
   | { type: 'queue.added', entry: QueuedFollowUp }
-  | { type: 'queue.edited', id: string, text: string }
+  | { type: 'queue.edited', id: string, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'queue.removed', id: string }
   | { type: 'queue.moved', id: string, toIndex: number }
   | { type: 'queue.held' }
   | { type: 'turn.steering-ready', turnId: number }
-  | { type: 'turn.steer.requested', turnId: number, id: string, requestId: string, text: string }
-  | { type: 'turn.steer.resolved', turnId: number, id: string, outcome: SteeringOutcome, text: string }
+  | { type: 'turn.steer.requested', turnId: number, id: string, requestId: string, text: string, terminalExcerpts?: TerminalExcerpt[] }
+  | { type: 'turn.steer.resolved', turnId: number, id: string, outcome: SteeringOutcome, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'turn.completed', turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, responseForkable?: true, reviewRepositories?: string[], contextCompacted?: true, contextUsage?: ProviderContextUsage }
   | { type: 'turn.interrupted', turnId: number }
   | { type: 'turn.failed', turnId: number, message: string }

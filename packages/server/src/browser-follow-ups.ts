@@ -1,4 +1,5 @@
-import type { ClientCommand, ComposerUploads, QueuedFollowUp } from '@harness/contract'
+import type { ClientCommand, ComposerUploads, QueuedFollowUp, TerminalExcerpt } from '@harness/contract'
+import { terminalExcerptLabel } from '@harness/contract'
 
 interface LocalFollowUp extends QueuedFollowUp {
   uploads?: ComposerUploads
@@ -33,6 +34,7 @@ interface FollowUpOptions {
 
 export function createFollowUpActions(options: FollowUpOptions) {
   const { sessionId, editing, local, online, sending, pending, send } = options
+  let originalExcerptIds: string[] = []
   let retry: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   let flushing: Promise<Set<string>> | undefined
@@ -41,7 +43,8 @@ export function createFollowUpActions(options: FollowUpOptions) {
     const box = options.editor()
     if (!box || options.inputBlocked()) return
     if (!editing()) options.rememberDraft()
-    editing.set(entry)
+    originalExcerptIds = (entry.terminalExcerpts ?? []).map(excerpt => excerpt.id)
+    editing.set({ ...entry })
     box.value = entry.text
     options.setText(entry.text)
     box.setSelectionRange(entry.text.length, entry.text.length)
@@ -68,7 +71,11 @@ export function createFollowUpActions(options: FollowUpOptions) {
   async function saveEdit(text: string): Promise<void> {
     const entry = editing()
     if (!entry) return
-    await send({ type: 'session.queue.edit', sessionId, id: entry.id, text, previousText: entry.text })
+    const excerpts = entry.terminalExcerpts ?? []
+    const changed = excerpts.length !== originalExcerptIds.length || excerpts.some((excerpt, index) => excerpt.id !== originalExcerptIds[index])
+    await send({ type: 'session.queue.edit', sessionId, id: entry.id, text, previousText: entry.text,
+      ...(changed ? { terminalExcerpts: excerpts, previousTerminalExcerptIds: originalExcerptIds } : {}),
+    })
     endEdit()
   }
 
@@ -100,7 +107,7 @@ export function createFollowUpActions(options: FollowUpOptions) {
     return updateQueue({ type: 'session.queue.send', sessionId, id, confirmResend: true })
   }
 
-  function showDelivery(turnId: number, text: string): void {
+  function showDelivery(turnId: number, text: string, excerpts?: TerminalExcerpt[]): void {
     const history = options.transcript()?.querySelector(`[data-turn="${turnId}"] [data-steering-history]`)
     const template = options.steeringMessage()
     if (!history || !template) return
@@ -108,6 +115,19 @@ export function createFollowUpActions(options: FollowUpOptions) {
     const message = fragment.querySelector('[data-steering-text]')
     if (!message) return
     message.textContent = text
+    const document = history.ownerDocument
+    for (const excerpt of excerpts ?? []) {
+      const details = document.createElement('details')
+      details.dataset.sentTerminalExcerpt = ''
+      const summary = document.createElement('summary')
+      summary.textContent = terminalExcerptLabel(excerpt)
+      const output = document.createElement('pre')
+      output.tabIndex = 0
+      output.setAttribute('aria-label', 'Captured terminal output')
+      output.textContent = excerpt.text
+      details.append(summary, output)
+      message.parentElement?.append(details)
+    }
     history.append(fragment)
   }
 
@@ -117,11 +137,11 @@ export function createFollowUpActions(options: FollowUpOptions) {
     clearTimeout(retry)
     let entry = local()?.[0]
     while (entry && !disposed && online() && (!entry.error || retryFailed)) {
-      const { id, text, codexSelection, freshContext, uploads } = entry
+      const { id, text, codexSelection, freshContext, uploads, terminalExcerpts } = entry
       sending.set(id)
       local.set(local().map(item => item.id === id ? { ...item, attempted: true } : item))
       try {
-        await send({ type: 'session.queue.add', sessionId, text, ...(uploads ? { uploads } : {}), ...(codexSelection ? { codexSelection } : {}), ...(freshContext ? { freshContext } : {}) }, id)
+        await send({ type: 'session.queue.add', sessionId, text, ...(terminalExcerpts?.length ? { terminalExcerpts } : {}), ...(uploads ? { uploads } : {}), ...(codexSelection ? { codexSelection } : {}), ...(freshContext ? { freshContext } : {}) }, id)
         accepted.add(id)
         local.set(local().filter(item => item.id !== id))
       }

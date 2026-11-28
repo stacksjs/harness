@@ -1,4 +1,4 @@
-import type { ComposerAttachment, ComposerUploads } from '@harness/contract'
+import type { ComposerAttachment, ComposerUploads, TerminalExcerpt } from '@harness/contract'
 import type { ComposerDraftFile } from './browser-composer-files'
 
 export const PROMPT_STASH_KEY = 'harness.prompt-stash.v1'
@@ -10,6 +10,7 @@ export interface PromptStashEntry {
   id: string
   text: string
   files: StashedFile[]
+  terminalExcerpts?: TerminalExcerpt[]
 }
 
 function endpoint(id: string, source?: UploadSource, files?: StashedFile[]): string {
@@ -51,11 +52,11 @@ export function createPromptStash(storage: Storage) {
 
   return {
     entries,
-    async save(text: string, files: ComposerDraftFile[], source?: UploadSource): Promise<PromptStashEntry[]> {
+    async save(text: string, files: ComposerDraftFile[], source?: UploadSource, terminalExcerpts?: TerminalExcerpt[]): Promise<PromptStashEntry[]> {
       if (entries().length >= MAX_STASH_ENTRIES) throw new Error('The stash holds 20 prompts. Restore or remove one first.')
       if (files.some(file => file.status !== 'ready' || !file.id) || (files.length && !source))
         throw new Error('Wait for uploads to finish, or remove failed files before stashing.')
-      const entry = { id: newComposerDraftId(), text, files: files as StashedFile[] }
+      const entry = { id: newComposerDraftId(), text, files: files as StashedFile[], ...(terminalExcerpts?.length ? { terminalExcerpts } : {}) }
       if (entry.files.length) await send(endpoint(entry.id, source, entry.files), 'POST')
       try {
         const saved = entries()

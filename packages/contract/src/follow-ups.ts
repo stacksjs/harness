@@ -1,5 +1,6 @@
 import type { CodexTurnSelection } from './commands'
 import type { ComposerAttachment } from './composer-attachments'
+import type { TerminalExcerpt } from './terminal-excerpts'
 import type { EventPayload } from './events'
 
 export type SteeringOutcome = 'delivered' | 'rejected' | 'uncertain'
@@ -8,6 +9,7 @@ export interface QueuedFollowUp {
   id: string
   text: string
   attachments?: ComposerAttachment[]
+  terminalExcerpts?: TerminalExcerpt[]
   codexSelection?: CodexTurnSelection
   freshContext?: true
   steering?: { requestId: string, turnId: number }
@@ -25,7 +27,7 @@ export function applyFollowUpEvent(queue: FollowUpQueue, event: EventPayload): F
     case 'queue.added':
       return { ...queue, entries: [...queue.entries, event.entry] }
     case 'queue.edited':
-      return { ...queue, entries: queue.entries.map(entry => entry.id === event.id ? { ...entry, text: event.text } : entry) }
+      return { ...queue, entries: queue.entries.map(entry => entry.id === event.id ? { ...entry, text: event.text, ...(event.terminalExcerpts !== undefined ? { terminalExcerpts: event.terminalExcerpts } : {}) } : entry) }
     case 'queue.removed':
       return { ...queue, entries: queue.entries.filter(entry => entry.id !== event.id) }
     case 'queue.moved': {
@@ -40,7 +42,9 @@ export function applyFollowUpEvent(queue: FollowUpQueue, event: EventPayload): F
       return {
         ...queue,
         entries: queue.entries.map(entry => entry.id === event.id
-          ? { id: entry.id, text: entry.text, ...(entry.codexSelection ? { codexSelection: entry.codexSelection } : {}), steering: { requestId: event.requestId, turnId: event.turnId } }
+          ? { id: entry.id, text: entry.text, ...(entry.codexSelection ? { codexSelection: entry.codexSelection } : {}),
+              ...(entry.terminalExcerpts?.length ? { terminalExcerpts: entry.terminalExcerpts } : {}),
+              steering: { requestId: event.requestId, turnId: event.turnId } }
           : entry),
       }
     case 'turn.steer.resolved': {
@@ -49,7 +53,8 @@ export function applyFollowUpEvent(queue: FollowUpQueue, event: EventPayload): F
       return {
         held: true,
         entries: queue.entries.map(entry => entry.id === id
-          ? { id, text: entry.text, ...(entry.codexSelection ? { codexSelection: entry.codexSelection } : {}), steeringIssue: outcome }
+          ? { id, text: entry.text, ...(entry.codexSelection ? { codexSelection: entry.codexSelection } : {}),
+              ...(entry.terminalExcerpts?.length ? { terminalExcerpts: entry.terminalExcerpts } : {}), steeringIssue: outcome }
           : entry),
       }
     }

@@ -378,6 +378,37 @@ const RESPONSIVE_SHELL = `
 }
 [data-composer]:focus-within { border-color: color-mix(in srgb, var(--workspace-accent) 60%, var(--workspace-line)); }
 [data-workspace-draft] [data-composer] { margin-block-end: 4px; }
+[data-composer-terminal-excerpts] { display: flex; flex-wrap: wrap; gap: 6px; max-block-size: 92px; overflow: auto; margin: 0; padding: 0; list-style: none; }
+[data-composer-terminal-excerpts][hidden] { display: none; }
+[data-draft-terminal-excerpt] {
+  display: flex; align-items: center; gap: 2px; min-inline-size: 0; max-inline-size: 100%;
+  border: 1px solid var(--workspace-line); border-radius: 8px; background: var(--workspace-hover);
+}
+[data-draft-terminal-excerpt] > button:first-child {
+  display: flex; align-items: center; gap: 6px; min-inline-size: 0; min-block-size: 32px; padding-inline: 7px;
+  font-size: 12px; font-weight: 600; text-align: start;
+}
+[data-draft-terminal-excerpt] > button:first-child > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-draft-terminal-excerpt] > button:last-child { flex: 0 0 auto; }
+[data-sent-terminal-excerpt] {
+  margin-block: 0 8px; margin-inline-start: auto; padding: 4px 8px; inline-size: fit-content;
+  max-inline-size: min(100%, 34rem); border: 1px solid var(--workspace-line); border-radius: 8px; font-size: 12px;
+}
+[data-sent-terminal-excerpt] > summary { cursor: pointer; line-height: 28px; }
+[data-sent-terminal-excerpt] > pre, [data-terminal-excerpt-preview] > pre {
+  margin: 0; max-block-size: min(42vh, 352px); overflow: auto; white-space: pre; padding: 8px; tab-size: 4;
+  font-size: 12px; background: var(--workspace-bg); border-radius: 6px;
+}
+[data-terminal-excerpt-preview] {
+  color: inherit; margin: auto; padding: 12px; inline-size: min(calc(100% - 24px), 40rem);
+  background: var(--workspace-surface); border: 1px solid var(--workspace-line); border-radius: 12px;
+}
+[data-terminal-excerpt-preview]::backdrop { background: rgb(0 0 0 / 45%); }
+[data-terminal-excerpt-heading] { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-block-end: 8px; }
+[data-terminal-excerpt-heading] > h2 { margin: 0; font-size: 15px; font-weight: 650; }
+@media (pointer: coarse) {
+  [data-draft-terminal-excerpt] > button, [data-terminal-excerpt-heading] > button, [data-sent-terminal-excerpt] > summary { min-block-size: 44px; }
+}
 [data-background-thread], [data-model-batch] {
   position: absolute; z-index: 6; inset-block-start: 12px; inset-inline-end: var(--workspace-gutter);
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;

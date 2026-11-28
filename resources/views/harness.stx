@@ -459,6 +459,12 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
           @if(!turn.automaticCompaction)<div class="sr-only">You</div>@endif
           @if(turn.automaticCompaction)<p data-automatic-compaction class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>@endif
           <div data-user-prompt class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5">{{ turn.prompt }}</div>
+          @foreach(turn.terminalExcerpts as excerpt)
+            <details data-sent-terminal-excerpt>
+              <summary>{{ excerpt.label }}</summary>
+              <pre tabindex="0" aria-label="Captured terminal output">{{ excerpt.text }}</pre>
+            </details>
+          @endforeach
           @if(turn.prompt && !turn.automaticCompaction)
             @include('../partials/harness-prompt-link-buttons')
           @endif
@@ -492,6 +498,12 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
             <div data-steered-message class="mb-3 ps-3 border-blue-500/40 border-s-2">
               <div class="mb-1 font-medium text-[12px] text-neutral-600 dark:text-neutral-400">You followed up</div>
               <div data-steering-text class="break-words text-[13px] whitespace-pre-wrap">{{ message.text }}</div>
+              @foreach(message.terminalExcerpts as excerpt)
+                <details data-sent-terminal-excerpt>
+              <summary>{{ excerpt.label }}</summary>
+              <pre tabindex="0" aria-label="Captured terminal output">{{ excerpt.text }}</pre>
+            </details>
+              @endforeach
             </div>
           @endforeach
           {{--
@@ -577,6 +589,12 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
           @if(!liveTurn.automaticCompaction)<div class="sr-only">You</div>@endif
           @if(liveTurn.automaticCompaction)<p data-automatic-compaction class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>@endif
           <div data-user-prompt class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5">{{ liveTurn.prompt }}</div>
+          @foreach(liveTurn.terminalExcerpts as excerpt)
+            <details data-sent-terminal-excerpt>
+              <summary>{{ excerpt.label }}</summary>
+              <pre tabindex="0" aria-label="Captured terminal output">{{ excerpt.text }}</pre>
+            </details>
+          @endforeach
           @if(liveTurn.prompt && !liveTurn.automaticCompaction)
             @include('../partials/harness-prompt-link-buttons')
           @endif
@@ -609,6 +627,12 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
               <div data-steered-message class="mb-3 ps-3 border-blue-500/40 border-s-2">
                 <div class="mb-1 font-medium text-[12px] text-neutral-600 dark:text-neutral-400">You followed up</div>
                 <div data-steering-text class="break-words text-[13px] whitespace-pre-wrap">{{ message.text }}</div>
+                @foreach(message.terminalExcerpts as excerpt)
+                  <details data-sent-terminal-excerpt>
+              <summary>{{ excerpt.label }}</summary>
+              <pre tabindex="0" aria-label="Captured terminal output">{{ excerpt.text }}</pre>
+            </details>
+                @endforeach
               </div>
             @endforeach
           </div>
@@ -709,6 +733,12 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
           <div class="sr-only" :hidden="turn.automaticCompaction">You</div>
           <p data-automatic-compaction hidden :hidden="!turn.automaticCompaction" class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>
           <div data-user-prompt class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5" :text="turn.prompt"></div>
+          <template :for="excerpt in turn.terminalExcerpts ?? []" :key="excerpt.id">
+            <details data-sent-terminal-excerpt>
+              <summary :text="excerptLabel(excerpt)"></summary>
+              <pre tabindex="0" aria-label="Captured terminal output" :text="excerpt.text"></pre>
+            </details>
+          </template>
           <div :hidden="!turn.prompt || turn.automaticCompaction">
             @include('../partials/harness-prompt-link-buttons')
           </div>
@@ -885,6 +915,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       </div>
       @include('../partials/harness-composer-file-menu')
       @include('../partials/harness-composer-attachments')
+      @include('../partials/harness-composer-terminal-excerpts')
       <textarea
         data-prompt
         @paste="composerFileActions()?.paste($event)"
@@ -933,7 +964,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
             <span class="size-4 i-hugeicons-arrow-up-02" data-send-icon aria-hidden="true"></span>
             <span data-send-text :text="sendLabel()">Send</span>
           </button>
-          <span class="md:hidden" :hidden="!canSteerDraft() || !composerText().trim() || Boolean(editingFollowUp())">
+          <span class="md:hidden" :hidden="!canSteerDraft() || !hasComposerMessage() || Boolean(editingFollowUp())">
             <button type="button" :disabled="startPending() || (oppositeFollowUp() === 'steer' && steeringPending())" :text="oppositeFollowUp() === 'steer' ? 'Steer' : 'Queue'" @click="sendPrompt(oppositeFollowUp())" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Steer</button>
           </span>
           <button type="button" :hidden="!editingFollowUp()" @click="followUpActions()?.endEdit()" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Cancel</button>
@@ -1048,7 +1079,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       </div>
       <div id="harness-terminal-actions" data-terminal-actions popover="manual" tabindex="-1"
         role="menu" aria-label="Terminal actions" @toggle="terminalActionsToggled" @keydown="terminalActionsKeydown">
-        <button type="button" role="menuitem" :disabled="!terminalActionSelection() || !promptRef.current || promptRef.current.form?.hidden" @click="runTerminalAction('chat', $event)">Add to chat</button>
+        <button type="button" role="menuitem" :disabled="!terminalActionSelection() || !draftToolsReady() || startPending() || !promptRef.current || promptRef.current.form?.hidden" @click="runTerminalAction('chat', $event)">Add to chat</button>
         <button type="button" role="menuitem" :disabled="!terminalActionSelection()" @click="runTerminalAction('copy', $event)">Copy</button>
         <button type="button" role="menuitem" :disabled="!terminalActionWritable()" @click="runTerminalAction('paste', $event)">Paste</button>
         <button type="button" role="menuitem" :disabled="!terminalActionHasOutput()" @click="runTerminalAction('all', $event)">Select all</button>
@@ -1810,7 +1841,13 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   const composerFiles = derived(() => Array.isArray(composerDraft()?.files) ? composerDraft().files : [])
   const composerFilesError = state('')
   const composerFilesPending = derived(() => !editingFollowUp() && composerFiles().some(file => file.status !== 'ready'))
-  const hasComposerMessage = derived(() => Boolean(composerText().trim() || (editingFollowUp() ? editingFollowUp()?.attachments?.length : composerFiles().length)))
+  const composerTerminalExcerpts = derived(() => editingFollowUp()
+    ? editingFollowUp().terminalExcerpts ?? []
+    : Array.isArray(composerDraft()?.terminalExcerpts) ? composerDraft().terminalExcerpts : [])
+  const terminalExcerptDialog = useRef('terminalExcerptDialog')
+  const previewedTerminalExcerpt = state(null)
+  let terminalExcerptTrigger = null
+  const hasComposerMessage = derived(() => Boolean(composerText().trim() || composerTerminalExcerpts().length || (editingFollowUp() ? editingFollowUp()?.attachments?.length : composerFiles().length)))
   const uploadScope = promptScope === 'projectless' ? `scratch:${Number(activeProfile) || 0}` : promptScope
   const pendingFirstPrompt = useSessionStorage('harness.pendingPrompt.v2', null)
   const startedBackgroundThread = state(null)
@@ -1897,7 +1934,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   let sidebarDrafts
   let sidebarHasDraft
   effect(() => {
-    const hasDraft = Boolean(composerDraft()?.text || composerFiles().length)
+    const hasDraft = Boolean(composerDraft()?.text || composerFiles().length || composerDraft()?.terminalExcerpts?.length)
     if (sidebarHasDraft === hasDraft) return
     sidebarHasDraft = hasDraft
     void nextTick(() => sidebarDrafts?.update())
@@ -6303,7 +6340,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   }
 
   function stashLabel(entry) {
-    return entry.text.trim().replace(/\s+/g, ' ').slice(0, 120) || entry.files[0]?.name || 'Saved prompt'
+    return entry.text.trim().replace(/\s+/g, ' ').slice(0, 120) || entry.files[0]?.name || (entry.terminalExcerpts?.length ? 'Terminal output' : 'Saved prompt')
   }
 
   function refreshPromptStash() {
@@ -6345,12 +6382,13 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     const text = box.value
     const files = composerFiles()
     const upload = composerDraft()?.upload
+    const terminalExcerpts = composerTerminalExcerpts()
     stashError.set('')
     startPending.set(true)
     stashBusy.set(true)
     try {
       const snapshot = readStashDraftSnapshot()
-      stashEntries.set(await promptStash.save(text, files, upload))
+      stashEntries.set(await promptStash.save(text, files, upload, terminalExcerpts))
       if (localStorage.getItem(promptDraftKey) !== snapshot)
         throw new Error('The draft changed in another tab. Your saved prompt is in the stash.')
       if (box.value !== text || composerDraft()?.upload?.draft !== upload?.draft) return
@@ -6399,7 +6437,8 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       const files = [...composerFiles(), ...restored.filter(file => !seen.has(file.id) && !seen.has(file.key))]
       const existing = box.value.trimEnd()
       const text = existing && entry.text ? existing + '\n\n' + entry.text : existing || entry.text
-      const draft = { ...composerDraft(), text, files, ...(files.length ? { upload } : {}),
+      const terminalExcerpts = mergeTerminalExcerpts(entry.terminalExcerpts)
+      const draft = { ...composerDraft(), text, files, ...(files.length ? { upload } : {}), terminalExcerpts,
         start: text.length, end: text.length, discardedDraft: undefined, commandId: undefined }
       localStorage.setItem(promptDraftKey, JSON.stringify(draft))
       unclaimedFiles = undefined
@@ -6444,7 +6483,8 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       if (files.length > 100) throw new Error('The composer holds up to 100 attachments. Remove a file before restoring.')
       const existing = box.value.trimEnd()
       const text = existing && entry.text ? existing + '\n\n' + entry.text : existing || entry.text
-      const draft = { ...composerDraft(), text, files, ...(files.length ? { upload } : {}),
+      const terminalExcerpts = mergeTerminalExcerpts(entry.terminalExcerpts)
+      const draft = { ...composerDraft(), text, files, ...(files.length ? { upload } : {}), terminalExcerpts,
         start: text.length, end: text.length, rewoundOperation: entry.operation, discardedDraft: undefined, commandId: undefined }
       localStorage.setItem(promptDraftKey, JSON.stringify(draft))
       restoredRewind.set(entry.operation)
@@ -6492,7 +6532,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     delete remainder.upload
     delete remainder.discardedDraft
     const text = promptRef.current?.value ?? remainder.text ?? ''
-    composerDraft.set(files.length ? { ...remainder, text, files, upload } : text ? { ...remainder, text } : null)
+    composerDraft.set(files.length ? { ...remainder, text, files, upload } : text || remainder.terminalExcerpts?.length ? { ...remainder, text } : null)
     rememberPrompt()
     sidebarDrafts?.update()
   }
@@ -6527,7 +6567,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     // Autofocus can report a caret or selection before the saved text is restored.
     // Only a deliberate editor change can clear the saved value through this path.
     if (!box.value && previous?.text && edited !== true) return
-    if (!box.value && !previous?.files?.length) {
+    if (!box.value && !previous?.files?.length && !previous?.terminalExcerpts?.length) {
       if (previous?.text) composerDraft.set(null)
       return
     }
@@ -6547,6 +6587,8 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     composerDraft.set({
       text, start, end, direction, createdAt: previous?.createdAt ?? Date.now(),
       ...(previous?.files?.length ? { files: previous.files, upload: previous.upload } : {}),
+      ...(previous?.terminalExcerpts?.length ? { terminalExcerpts: previous.terminalExcerpts } : {}),
+      ...(previous?.rewoundOperation ? { rewoundOperation: previous.rewoundOperation } : {}),
       ...(codexSelection ? { codexSelection } : {}),
       ...(provider ? { provider, model } : {}),
       ...(worktree ? { worktree } : {}),
@@ -6557,7 +6599,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   }
 
   function canDiscardComposer() {
-    return draftToolsReady() && Boolean(composerDraft()?.text || composerFiles().length) && !editingFollowUp() && !startPending()
+    return draftToolsReady() && Boolean(composerDraft()?.text || composerFiles().length || composerDraft()?.terminalExcerpts?.length) && !editingFollowUp() && !startPending()
       && !composerFiles().some(file => file.status === 'uploading')
   }
 
@@ -6883,9 +6925,9 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     const first = sessionId && pending?.sessionId === sessionId && typeof pending.text === 'string' ? pending : null
     if (first) pendingFirstPrompt.set(null)
     const current = typeof saved?.text === 'string' ? saved : first
-    if (!current?.text && !current?.files?.length) return
+    if (!current?.text && !current?.files?.length && !current?.terminalExcerpts?.length) return
     sharedPromptNotice.set(current.linkNotice || '')
-    if (current === first && first.files?.length) composerDraft.set(first)
+    if (current === first && (first.files?.length || first.terminalExcerpts?.length)) composerDraft.set(first)
     if (current.files?.some(file => file.status === 'uploading' && !composerUploadSources.has(file.key))) {
       const files = current.files.map(file => file.status === 'uploading' && !composerUploadSources.has(file.key)
         ? { ...file, status: 'failed', error: 'Upload interrupted. Attach this file again.' } : file)
@@ -6990,7 +7032,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     }
   }
 
-  function prepareModelBatch(text, uploads) {
+  function prepareModelBatch(text, uploads, terminalExcerpts) {
     if (!draftWorktreeOptions()?.canStartWorktree) throw new Error('Choose a Git project to send to multiple models.')
     const worktree = draftWorktreeSelection()
     const selections = modelChoicesWithOptions()
@@ -7007,7 +7049,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     })
     draftModelChoices.set(selections)
     worktreePreferences.update(preferences => ({ ...preferences, [draftProject.id]: worktree }))
-    return { id: targets[0].id, text, uploads, targets }
+    return { id: targets[0].id, text, uploads, terminalExcerpts, targets }
   }
 
   async function submitModelBatch(batch) {
@@ -7054,8 +7096,9 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     const text = raw.trim()
     if (!hasComposerMessage() || startPending() || composerFilesPending() || conversationRewind()) return
     const files = editingFollowUp() ? [] : composerFiles()
-    if (files.length && ['/clear', '/compact'].includes(text.toLowerCase())) {
-      composerFilesError.set('Remove the attachments before running this command.')
+    const terminalExcerpts = composerTerminalExcerpts()
+    if ((files.length || terminalExcerpts.length) && ['/clear', '/compact'].includes(text.toLowerCase())) {
+      composerFilesError.set(terminalExcerpts.length ? 'Remove terminal excerpts before running this command.' : 'Remove the attachments before running this command.')
       return
     }
     composerFilesError.set('')
@@ -7089,11 +7132,11 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     const draft = composerDraft()
     const commandId = draft?.commandId ?? newCommandId()
     const uploads = files.length ? { ...draft.upload, ids: files.map(file => file.id) } : null
-    const attachmentInput = uploads ? { uploads } : {}
+    const attachmentInput = { ...(uploads ? { uploads } : {}), ...(terminalExcerpts.length ? { terminalExcerpts } : {}) }
     if (draft) composerDraft.set({ ...draft, commandId })
 
     function openFreshDraft() {
-      if (!box.isConnected || promptRef.current !== box || box.value || composerFiles().length) return
+      if (!box.isConnected || promptRef.current !== box || box.value || composerFiles().length || composerTerminalExcerpts().length) return
       const target = activeScratchSession ? `profile=${providerProfileId || 0}&project=none` : `workspace=${activeWorkspaceId}`
       openNewDraft(target)
     }
@@ -7107,7 +7150,13 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
         composerDraft.set(null)
         if (background && sessionId) openFreshDraft()
       }
-      else if (uploads && composerDraft()?.upload?.draft === uploads.draft) setComposerFiles([], draft.upload)
+      else {
+        if (uploads && composerDraft()?.upload?.draft === uploads.draft) setComposerFiles([], draft.upload)
+        if (terminalExcerpts.length) {
+          const sent = new Set(terminalExcerpts.map(excerpt => excerpt.id))
+          setTerminalExcerpts(composerTerminalExcerpts().filter(excerpt => !sent.has(excerpt.id)))
+        }
+      }
     }
 
     const codexSelection = draftCodexSelection()
@@ -7134,7 +7183,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       if (steeringPending()) return
       startPending.set(true)
       try {
-        await sendCommand({ type: 'session.turn.steer', sessionId, turnId: runningTurnId(), text }, commandId)
+        await sendCommand({ type: 'session.turn.steer', sessionId, turnId: runningTurnId(), text, ...(terminalExcerpts.length ? { terminalExcerpts } : {}) }, commandId)
         finishSend()
       }
       catch (error) {
@@ -7175,7 +7224,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       if (!draftProject?.trusted && !draftWithoutProject) return
       if (comparingModels()) {
         try {
-          const batch = prepareModelBatch(text, uploads)
+          const batch = prepareModelBatch(text, uploads, terminalExcerpts)
           if (!pendingModelBatches().length) modelBatchNotice.set([])
           pendingModelBatches.update(batches => [...batches, batch])
           finishSend()
@@ -7460,6 +7509,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   const canSplitTerminal = derived(() => sessionOnline() && !terminalBusy() && visibleTerminalTabs().length > 0 && visibleTerminalTabs().length < 4)
   const terminalActionsOpen = state(false)
   const terminalActionSelection = state('')
+  let terminalActionExcerpt = null
   const terminalActionHasOutput = state(false)
   const terminalActionWritable = state(false)
   const terminalClipboardNotice = state('')
@@ -7725,6 +7775,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     terminalActionKey = key
     terminalActionOrigin = event.currentTarget
     terminalActionSelection.set(dock.selectedText(key))
+    terminalActionExcerpt = dock.selectedExcerpt(key)
     terminalActionHasOutput.set(dock.hasOutput(key))
     terminalActionWritable.set(dock.canPaste(key))
     terminalClipboardNotice.set('')
@@ -7782,22 +7833,65 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     }
   }
 
-  function addTerminalTextToDraft(text) {
-    const box = promptRef.current
-    if (!box || box.form?.hidden || !text) return
-    if (text.length > 32000) {
-      terminalClipboardNotice.set('Select up to 32,000 characters to add to chat.')
+  function excerptLabel(excerpt) {
+    if (draftToolsReady()) return composerDraftTools.terminalExcerptLabel(excerpt)
+    return excerpt.terminal
+  }
+
+  function mergeTerminalExcerpts(incoming) {
+    const entries = new Map(composerTerminalExcerpts().map(excerpt => [excerpt.id, excerpt]))
+    for (const excerpt of incoming ?? []) entries.set(excerpt.id, excerpt)
+    const merged = [...entries.values()]
+    if (!composerDraftTools?.validTerminalExcerpts(merged))
+      throw new Error('This message holds up to 8 excerpts and 64,000 characters, with up to 32,000 characters per excerpt.')
+    return merged
+  }
+
+  function setTerminalExcerpts(excerpts) {
+    if (editingFollowUp()) {
+      editingFollowUp.set({ ...editingFollowUp(), terminalExcerpts: excerpts })
       return
     }
-    let fence = '~~~'
-    for (const match of text.matchAll(/~+/gu)) {
-      if (match[0].length >= fence.length) fence = '~'.repeat(match[0].length + 1)
+    const box = promptRef.current
+    if (!box) return
+    const draft = { ...composerDraft(), text: box.value, start: box.selectionStart, end: box.selectionEnd,
+      direction: box.selectionDirection, terminalExcerpts: excerpts, commandId: undefined, discardedDraft: undefined,
+      createdAt: composerDraft()?.createdAt ?? Date.now() }
+    composerDraft.set(draft.text || draft.files?.length || excerpts.length ? draft : null)
+    sidebarDrafts?.update()
+  }
+
+  function removeTerminalExcerpt(id) {
+    if (startPending()) return
+    setTerminalExcerpts(composerTerminalExcerpts().filter(excerpt => excerpt.id !== id))
+    promptRef.current?.focus({ preventScroll: true })
+  }
+
+  function previewTerminalExcerpt(excerpt, event) {
+    if (!terminalExcerptDialog.current || terminalExcerptDialog.current.open) return
+    terminalExcerptTrigger = event.currentTarget
+    previewedTerminalExcerpt.set(excerpt)
+    terminalExcerptDialog.current.showModal()
+  }
+
+  function closeTerminalExcerptPreview() { terminalExcerptDialog.current?.close() }
+
+  function finishTerminalExcerptPreview() {
+    previewedTerminalExcerpt.set(null)
+    terminalExcerptTrigger?.focus({ preventScroll: true })
+    terminalExcerptTrigger = null
+  }
+
+  function addTerminalExcerptToDraft(key, captured) {
+    const box = promptRef.current
+    const pane = visibleTerminalTabs().find(pane => pane.key === key)
+    if (!box || box.form?.hidden || !pane || !captured || startPending() || !draftToolsReady()) return
+    try {
+      const excerpt = { id: newCommandId(), terminal: 'Terminal ' + pane.number, ...captured }
+      setTerminalExcerpts(mergeTerminalExcerpts([excerpt]))
+      box.focus({ preventScroll: true })
     }
-    const before = box.value.trimEnd()
-    box.value = (before ? before + '\n\n' : '') + 'Terminal output\n\n' + fence + '\n' + text + '\n' + fence
-    box.setSelectionRange(box.value.length, box.value.length)
-    promptEdited()
-    box.focus({ preventScroll: true })
+    catch (error) { terminalClipboardNotice.set(error.message) }
   }
 
   async function runTerminalAction(action, event) {
@@ -7806,6 +7900,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     if (!dock || !key) return
     const target = event.currentTarget
     const selection = terminalActionSelection()
+    const excerpt = terminalActionExcerpt
     terminalPanelElement('[data-terminal-actions]')?.hidePopover()
     if (action === 'read') {
       terminalReadableText.set(dock.visibleText(key))
@@ -7815,7 +7910,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     dock.focus(key)
     if (action === 'all') dock.selectAll(key)
     else if (action === 'latest') dock.jumpToLatest(key)
-    else if (action === 'chat') addTerminalTextToDraft(selection)
+    else if (action === 'chat') addTerminalExcerptToDraft(key, excerpt)
     else if (action === 'copy') await copyTerminalText(target, selection)
     else if (action === 'paste' && dock.canPaste(key)) {
       try {
@@ -8408,7 +8503,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     followUpActions.set(createFollowUpActions({
       sessionId, online: sessionOnline, inputBlocked: () => Boolean(inputRequest()),
       editor: () => promptRef.current, setText: text => composerText.set(text),
-      rememberDraft: rememberPrompt, restoreDraft: restorePrompt, hasDraft: () => Boolean(composerDraft()?.text || composerFiles().length),
+      rememberDraft: rememberPrompt, restoreDraft: restorePrompt, hasDraft: () => Boolean(composerDraft()?.text || composerFiles().length || composerDraft()?.terminalExcerpts?.length),
       editing: editingFollowUp, local: localFollowUps, sending: outboxSending, pending: queueActionPending,
       send: sendCommand, alert: stxAlert,
       transcript: () => transcriptRef.current, steeringMessage: () => steeringMessage.current,
@@ -8548,6 +8643,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
             id: payload.turnId,
             prompt: payload.text ?? '',
             attachments: payload.attachments ?? [],
+            terminalExcerpts: payload.terminalExcerpts ?? [],
             automaticCompaction: payload.automaticCompaction === true,
             freshContext: payload.freshContext === true,
             providerSwitch: payload.switchedProvider ? 'Continued with ' + DRIVER_LABELS[payload.switchedProvider] : '',
@@ -8566,7 +8662,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       }
       else if (payload.type === 'turn.steer.resolved') {
         if (payload.outcome === 'delivered') {
-          void nextTick(() => followUpActions()?.showDelivery(payload.turnId, payload.text))
+          void nextTick(() => followUpActions()?.showDelivery(payload.turnId, payload.text, payload.terminalExcerpts))
           transcriptAnnouncement.set('Follow-up sent to the active turn.')
           paintTranscript(updateTranscriptMarkdown)
         }

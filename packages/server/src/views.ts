@@ -8,7 +8,7 @@
  */
 
 import type { ClaudeAccountCompaction, HostSettings, ProjectSettings, ThreadNavigation } from '@harness/contract'
-import { approvalOutcomeLabel, codexSelectionLabel } from '@harness/contract'
+import { approvalOutcomeLabel, codexSelectionLabel, terminalExcerptLabel } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, isForkableResponse, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { existsSync } from 'node:fs'
@@ -272,6 +272,7 @@ export function viewProps(state: HarnessState, options: {
             operation: active.rewoundPrompt.operation,
             text: active.rewoundPrompt.text,
             attachments: active.rewoundPrompt.attachments.length,
+            terminalExcerpts: active.rewoundPrompt.terminalExcerpts,
           } : undefined,
           worktreeSetup: Boolean(active.worktreeIntent && 'checkouts' in active.worktreeIntent && active.worktreeIntent.layout),
           // Which agent this session runs — shown in the header and preselected
@@ -295,6 +296,7 @@ export function viewProps(state: HarnessState, options: {
           turns: active.turns.map((turn, index) => ({
             id: turn.id,
             prompt: turn.prompt,
+            terminalExcerpts: (turn.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })),
             attachments: (turn.attachments ?? []).map(({ id, name, image }) => ({ id, image, nameHtml: escapeTranscriptText(name) })),
             response: turn.response,
             status: turn.status,
@@ -306,7 +308,7 @@ export function viewProps(state: HarnessState, options: {
             switchedProvider: turn.switchedProvider,
             modelChange: turn.modelChanged && turn.codexSelection ? codexSelectionLabel(turn.codexSelection) : undefined,
             steerable: turn.steerable === true,
-            steered: turn.steered ?? [],
+            steered: (turn.steered ?? []).map(message => ({ ...message, terminalExcerpts: (message.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })) })),
             ...(turn.approvals ? { approvals: turn.approvals.map(({ outcome, ...request }) => ({
               ...request, ...(outcome ? { outcome: approvalOutcomeLabel(outcome) } : {}),
             })) } : {}),

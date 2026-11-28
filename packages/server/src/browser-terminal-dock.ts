@@ -104,6 +104,22 @@ export function createTerminalDock(options: TerminalDockOptions) {
     return screen ? selection(screen)?.toString() ?? '' : ''
   }
 
+  function selectedExcerpt(key: string) {
+    const screen = output(key)
+    const current = screen && selection(screen)
+    if (!screen || !current?.rangeCount) return null
+    const range = current.getRangeAt(0)
+    const prefix = range.cloneRange()
+    prefix.selectNodeContents(screen)
+    prefix.setEnd(range.startContainer, range.startOffset)
+    const selected = range.toString()
+    const text = selected.replace(/^\n+|\n+$/gu, '')
+    if (!text.trim()) return null
+    const leadingLines = selected.match(/^\n+/u)?.[0].length ?? 0
+    const lineStart = prefix.toString().split('\n').length + leadingLines
+    return { text, lineStart, lineEnd: lineStart + text.split('\n').length - 1 }
+  }
+
   function selectAll(key: string): void {
     const screen = output(key)
     const current = screen?.ownerDocument.getSelection()
@@ -378,7 +394,7 @@ export function createTerminalDock(options: TerminalDockOptions) {
   return {
     show, receive, onOffline, close, keydown,
     previewAddress: terminalPreviewAddress,
-    selectedText, selectAll,
+    selectedText, selectedExcerpt, selectAll,
     visibleText(key: string) {
       const viewport = host(key)
       const screen = output(key)

@@ -12,6 +12,7 @@ import type { GitBranchAttempt, ProviderContextUsage, PullRequestCheckout, Repos
 import type { SteeringOutcome } from './follow-ups'
 import type { ClaudeAccountCompaction, HostSettings } from './settings'
 import type { ComposerAttachment, ComposerUploads } from './composer-attachments'
+import type { TerminalExcerpt } from './terminal-excerpts'
 import type { InputQuestion, InputResponse, QuestionAttachment } from './input'
 import type { ThreadOrganizationAction } from './thread-navigation'
 import type { IssueReference } from './issue-reference'
@@ -98,15 +99,15 @@ export type ClientCommand =
     }
   | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, label: string, model?: string, codexTurnOptions?: CodexTurnOptions }
   | { type: 'session.fork', sessionId: number, turnId: number }
-  | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, text: string, freshContext?: true, uploads?: ComposerUploads }
-  | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads }
+  | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, text: string, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
+  | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'session.turn.interrupt', sessionId: number }
-  | { type: 'session.queue.add', sessionId: number, text: string, codexSelection?: CodexTurnSelection, freshContext?: true, uploads?: ComposerUploads }
-  | { type: 'session.queue.edit', sessionId: number, id: string, text: string, previousText: string }
+  | { type: 'session.queue.add', sessionId: number, text: string, codexSelection?: CodexTurnSelection, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
+  | { type: 'session.queue.edit', sessionId: number, id: string, text: string, previousText: string, terminalExcerpts?: TerminalExcerpt[], previousTerminalExcerptIds?: string[] }
   | { type: 'session.queue.remove', sessionId: number, id: string }
   | { type: 'session.queue.move', sessionId: number, id: string, direction: 'up' | 'down' }
   | { type: 'session.queue.send', sessionId: number, id?: string, confirmResend?: boolean }
-  | ({ type: 'session.turn.steer', sessionId: number, turnId: number } & ({ id: string } | { text: string }))
+  | ({ type: 'session.turn.steer', sessionId: number, turnId: number } & ({ id: string } | { text: string, terminalExcerpts?: TerminalExcerpt[] }))
   | ({ type: 'session.approval.respond', sessionId: number, approvalId: number } & ApprovalSelection)
   | ({ type: 'session.input.respond', sessionId: number, requestId: string } & InputResponse)
   | { type: 'session.turn.rewind', sessionId: number, turnId: number, verifyOnly?: true, restoreFiles?: true }

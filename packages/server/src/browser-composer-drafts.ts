@@ -3,6 +3,7 @@ const draftPrefix = 'harness.composer.v1:'
 interface ComposerDraft {
   text: string
   files?: unknown[]
+  terminalExcerpts?: unknown[]
   createdAt?: number
   [field: string]: unknown
 }
@@ -29,7 +30,7 @@ function read(storage: Storage, key: string): Partial<ComposerDraft & DiscardMar
 
 export function discardComposerDraft(storage: Storage, key: string, claim: string, expectedText?: string): DiscardedDraft | null {
   const draft = read(storage, key)
-  if (!draft || typeof draft.text !== 'string' || (!draft.text && !draft.files?.length) || (expectedText !== undefined && draft.text !== expectedText)) return null
+  if (!draft || typeof draft.text !== 'string' || (!draft.text && !draft.files?.length && !draft.terminalExcerpts?.length) || (expectedText !== undefined && draft.text !== expectedText)) return null
   storage.setItem(key, JSON.stringify({ discardedDraft: claim }))
   return { key, claim, draft: { ...draft, text: draft.text } }
 }
@@ -74,7 +75,7 @@ interface SidebarDraft {
 const sidebarKey = /^harness\.composer\.v1:(\d+):(?:project:(\d+)|projectless)(?::draft:(web_[a-z0-9]{1,16}_[a-z0-9]{1,6}))?$/u
 
 function draftHasContent(draft: Partial<ComposerDraft> | null): boolean {
-  return Boolean(draft && (typeof draft.text === 'string' && draft.text.trim() || Array.isArray(draft.files) && draft.files.length))
+  return Boolean(draft && (typeof draft.text === 'string' && draft.text.trim() || Array.isArray(draft.files) && draft.files.length || Array.isArray(draft.terminalExcerpts) && draft.terminalExcerpts.length))
 }
 
 function sidebarDraft(key: string, draft: Partial<ComposerDraft> | null): SidebarDraft | undefined {
@@ -85,6 +86,7 @@ function sidebarDraft(key: string, draft: Partial<ComposerDraft> | null): Sideba
   if (id) query.set('draft', id)
   const count = Array.isArray(draft.files) ? draft.files.length : 0
   const title = (typeof draft.text === 'string' && draft.text.trim().split(/\r?\n/u, 1)[0])
+    || (draft.terminalExcerpts?.length ? 'Terminal output' : '')
     || (count === 1 ? '1 attachment' : `${count} attachments`)
   const timestamp = id ? Number.parseInt(id.split('_')[1]!, 36) : 0
   return { key, profile: profile!, workspace, title, href: '/?' + query, createdAt: Number.isFinite(draft.createdAt) ? draft.createdAt! : timestamp }

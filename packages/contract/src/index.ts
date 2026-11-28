@@ -46,3 +46,6 @@ export type { ThreadDrop, ThreadNavigation, ThreadOrganizationAction, ThreadPlac
 
 export type { ForgejoIssueReference, GitHubIssueReference, GitLabIssueReference, IssueReference } from './issue-reference'
 export { githubIssueReference, githubIssueUrl, gitLabProject, issueReference, issueRepositoryKey, issueUrl, parseForgejoIssueUrl, parseGitHubIssueUrl, parseIssueUrl, sameGitHubIssue, sameIssue } from './issue-reference'
+
+export { MAX_TERMINAL_EXCERPT_CHARS, terminalExcerptLabel, textWithTerminalExcerpts, validTerminalExcerpts } from './terminal-excerpts'
+export type { TerminalExcerpt } from './terminal-excerpts'

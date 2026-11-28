@@ -1,6 +1,7 @@
 import type { ProviderContextUsage } from '@harness/contract'
 import type { HistoricalContext } from '@harness/drivers'
 import type { TurnState } from '@harness/engine'
+import { textWithTerminalExcerpts } from '@harness/contract'
 
 interface HistoricalItem {
   turn: number
@@ -22,8 +23,8 @@ export function estimateNativeContext(turns: readonly TurnState[], throughTurn: 
   for (const turn of turns) {
     if (turn.id > throughTurn) break
     if (turn.compaction) continue
-    bytes += Buffer.byteLength(turn.prompt) + Buffer.byteLength(turn.response)
-    for (const message of turn.steered ?? []) bytes += Buffer.byteLength(message.text)
+    bytes += Buffer.byteLength(textWithTerminalExcerpts(turn.prompt, turn.terminalExcerpts)) + Buffer.byteLength(turn.response)
+    for (const message of turn.steered ?? []) bytes += Buffer.byteLength(textWithTerminalExcerpts(message.text, message.terminalExcerpts))
   }
   return Math.ceil(bytes / 4)
 }
@@ -39,8 +40,9 @@ export function historicalContext(turns: readonly TurnState[], beforeTurn: numbe
   for (const turn of turns) {
     if (turn.id > beforeTurn) break
     if (turn.id <= throughTurn || turn.compaction) continue
-    if (turn.prompt) items.push({ turn: turn.id, role: 'user', text: turn.prompt })
-    for (const message of turn.steered ?? []) items.push({ turn: turn.id, role: 'user', text: message.text })
+    const prompt = textWithTerminalExcerpts(turn.prompt, turn.terminalExcerpts)
+    if (prompt) items.push({ turn: turn.id, role: 'user', text: prompt })
+    for (const message of turn.steered ?? []) items.push({ turn: turn.id, role: 'user', text: textWithTerminalExcerpts(message.text, message.terminalExcerpts) })
     for (const call of turn.toolCalls) {
       if (call.ok !== null) items.push({ turn: turn.id, role: 'activity', text: `${call.name}: ${call.ok ? 'succeeded' : 'failed'}` })
     }

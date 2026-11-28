@@ -1,4 +1,4 @@
-import type { ClientCommand, ComposerUploads } from '@harness/contract'
+import type { ClientCommand, ComposerUploads, TerminalExcerpt } from '@harness/contract'
 
 interface ModelBatchTarget {
   id: string
@@ -10,6 +10,7 @@ interface ModelBatchTarget {
 interface ModelBatch {
   text: string
   uploads?: ComposerUploads
+  terminalExcerpts?: TerminalExcerpt[]
   targets: ModelBatchTarget[]
 }
 
@@ -26,6 +27,7 @@ export async function sendModelBatch(
         sessionId: target.sessionId,
         text: batch.text,
         ...(batch.uploads ? { uploads: batch.uploads } : {}),
+        ...(batch.terminalExcerpts?.length ? { terminalExcerpts: batch.terminalExcerpts } : {}),
       }, target.id + '_first')
     }
     catch (cause) {

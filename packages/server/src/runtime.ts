@@ -17,7 +17,7 @@ import type { Engine, HarnessState, SessionState } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { sep } from 'node:path'
-import { inputResponseValues } from '@harness/contract'
+import { inputResponseValues, textWithTerminalExcerpts } from '@harness/contract'
 import { resolveDriver } from '@harness/drivers'
 import { effectiveClaudeCompaction, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { nestedWorktrees, openCombinedRepository, openCombinedWorktree, planCombinedWorktree, releaseCombinedWorktree } from './combined-worktree'
@@ -291,6 +291,7 @@ export class ProviderRuntime {
     const turn = session?.turns.at(-1)
     if (!session || turn?.id !== turnId || turn.status !== 'running') return
     const compaction = turn.compaction === true
+    const promptText = textWithTerminalExcerpts(text, turn.terminalExcerpts)
 
     if (!this.options.engine.current.workspaces.get(session.workspaceId)?.trusted) {
       await this.emit({ type: 'thread.error', sessionId, turnId, message: 'Trust this workspace before sending a message.' })
@@ -317,13 +318,13 @@ export class ProviderRuntime {
           ...(maxTokens === undefined ? {} : { maxTokens }),
         } : undefined
         try {
-          history = historicalContext(turns, handoff.afterTurnId, text, returning?.throughTurnId, occupancy)
+          history = historicalContext(turns, handoff.afterTurnId, promptText, returning?.throughTurnId, occupancy)
         }
         catch (error) {
           if (!returning || !(error instanceof HandoffCapacityError)) throw error
           // The existing conversation cannot hold the delta. Rebuild context
           // for the same model in a fresh provider thread before dispatching.
-          history = historicalContext(turns, handoff.afterTurnId, text, 0, { usedTokens: 0, maxTokens })
+          history = historicalContext(turns, handoff.afterTurnId, promptText, 0, { usedTokens: 0, maxTokens })
           returning = undefined
         }
         // A failed handoff can have bound a native session and consumed some
@@ -383,7 +384,7 @@ export class ProviderRuntime {
         if (file.image && session.driverKind === 'codex') nativeImages.push(path)
         else fileReferences.push(JSON.stringify(path))
       }
-      const prompt = nativeHistory ? text : history?.inlinePrompt ?? text
+      const prompt = nativeHistory ? promptText : history?.inlinePrompt ?? promptText
       const attachmentNote = fileReferences.length ? `Attached files (host paths):\n${fileReferences.map(path => '- ' + path).join('\n')}` : ''
       const events = compaction ? running.instance.compact?.(session.providerSessionId, claudeResume) : running.instance.startTurn({
         text: [prompt, attachmentNote].filter(Boolean).join('\n\n'),
@@ -595,7 +596,7 @@ export class ProviderRuntime {
         providerSessionId: fork.providerSessionId,
         providerTurnId: turn.providerTurnId,
         ...(inheritedProviderTurnIds?.length ? { inheritedProviderTurnIds } : {}),
-        prompt: turn.prompt,
+        prompt: textWithTerminalExcerpts(turn.prompt, turn.terminalExcerpts),
         response: turn.response,
       })
       if (destination && (!destination.providerSessionId || destination.providerSessionId === fork.providerSessionId))
@@ -1059,7 +1060,7 @@ export class ProviderRuntime {
     if (running?.instance.steer && running.turnId === requested.turnId && !running.interrupted && !running.abandoned
       && session?.state === 'running' && this.options.engine.current.workspaces.get(session.workspaceId)?.trusted) {
       try {
-        outcome = await running.instance.steer(requested.text)
+        outcome = await running.instance.steer(textWithTerminalExcerpts(requested.text, requested.terminalExcerpts))
       }
       catch {
         outcome = 'uncertain'

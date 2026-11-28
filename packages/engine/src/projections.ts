@@ -6,7 +6,7 @@
  * states, and the whole reason for keeping a log evaporates.
  */
 
-import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderContextUsage, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
+import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderContextUsage, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
 import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
@@ -61,7 +61,7 @@ export interface SessionState {
   turns: TurnState[]
   lastTurnId?: number
   conversationRewind?: { operation: string, turnId: number, point: ConversationRewindPoint, checkpointId?: number, status: 'running' | 'restoring-files' | 'uncertain' }
-  rewoundPrompt?: { operation: string, text: string, attachments: ComposerAttachment[] }
+  rewoundPrompt?: { operation: string, text: string, attachments: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[] }
   conversationRewindNotice?: string
   followUps: FollowUpQueue
   /** Oldest first, so the newest revert target is the last one. */
@@ -168,8 +168,9 @@ export interface TurnState {
   /** What the user asked. Set once, at `turn.started`. */
   prompt: string
   attachments?: ComposerAttachment[]
+  terminalExcerpts?: TerminalExcerpt[]
   steerable?: boolean
-  steered?: Array<{ id: string, text: string }>
+  steered?: Array<{ id: string, text: string, terminalExcerpts?: TerminalExcerpt[] }>
   /**
    * What the agent replied, accumulated from deltas.
    *
@@ -766,7 +767,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       if (p.outcome !== 'rewound') break
       const selected = turn(session, pending.turnId)
       if (!selected) break
-      session.rewoundPrompt = { operation: p.operation, text: selected.prompt, attachments: selected.attachments ?? [] }
+      session.rewoundPrompt = { operation: p.operation, text: selected.prompt, attachments: selected.attachments ?? [], ...(selected.terminalExcerpts?.length ? { terminalExcerpts: selected.terminalExcerpts } : {}) }
       session.turns = session.turns.filter(point => point.id < selected.id)
       session.checkpoints = session.checkpoints.filter(point => point.turnId < selected.id)
       const retained = session.turns.find(point => point.providerTurnId === pending.point.retainedTurnId && point.providerTurnId !== undefined)
@@ -822,6 +823,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         status: 'running',
         prompt: p.text ?? '',
         ...(p.attachments?.length ? { attachments: p.attachments } : {}),
+        ...(p.terminalExcerpts?.length ? { terminalExcerpts: p.terminalExcerpts } : {}),
         ...(p.compaction ? { compaction: true } : {}),
         ...(p.automaticCompaction ? { automaticCompaction: true } : {}),
         ...(p.freshContext ? { freshContext: true } : {}),
@@ -847,7 +849,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
     case 'turn.steer.resolved': {
       const session = state.sessions.get(event.sessionId)
       const active = session && turn(session, p.turnId)
-      if (active && p.outcome === 'delivered') (active.steered ??= []).push({ id: p.id, text: p.text })
+      if (active && p.outcome === 'delivered') (active.steered ??= []).push({ id: p.id, text: p.text, ...(p.terminalExcerpts?.length ? { terminalExcerpts: p.terminalExcerpts } : {}) })
       break
     }
 
