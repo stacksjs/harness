@@ -1,6 +1,6 @@
 import type { WaitOutcome, WorkflowAnswer, WorkflowJson, WorkflowQuestionOptions, WorkflowWaitOptions } from './signals'
 import type { HarnessState } from '@harness/engine'
-import type { LoadedWorkflow, WorkflowContext, WorkflowDefinition, WorkflowInvocationOutcome, WorkflowIssueInput } from './definitions'
+import type { LoadedWorkflow, WorkflowContext, WorkflowDefinition, WorkflowInvocationOutcome, WorkflowIssueInput, WorkflowOutcome } from './definitions'
 import type { WorkflowSchedule } from './schedules'
 import type { WorkflowWebhook, WorkflowWebhookRequest } from './webhooks'
 import type { TrackerStatus, WorkflowTrackerItem, WorkflowTrackerTrigger } from './tracker-triggers'
@@ -9,7 +9,7 @@ import { hashesMatch, hashToken } from '../access'
 import { createIssue, issueCreationScope } from '../issue-create'
 import { trustedIssueProjects } from '../issue-repositories'
 import { PullRequestReplyReceipts } from '../pull-request-reply-receipts'
-import { loadWorkflowDefinitions, workflowName } from './definitions'
+import { cleanupStep, loadWorkflowDefinitions, workflowName } from './definitions'
 import { scheduleKey } from './schedules'
 import { questionRequest, signalAddress, validWaitTimeout, waitName } from './signals'
 import { presentRun, WorkflowStore } from './store'
@@ -57,7 +57,7 @@ function json(value: unknown) {
 
 export class WorkflowRunner {
   private readonly owner = crypto.randomUUID()
-  private readonly active = new Map<string, AbortController>()
+  private readonly active = new Map<string, { controller: AbortController, cleanup: WorkflowOutcome | null }>()
   private readonly waitChecks = new Map<string, () => void>()
   private readonly store: WorkflowStore
   private readonly receipts: PullRequestReplyReceipts
@@ -181,7 +181,7 @@ export class WorkflowRunner {
     if (typeof input?.workflow !== 'string' || !workflowName.test(input.workflow) || typeof input.key !== 'string'
       || !input.key.trim() || input.key.length > 200 || /\p{Cc}/u.test(input.key)) return { error: 'invalid' as const }
     const existing = this.store.findStart(profile, input.workflow, input.key)
-    if (existing) return { run: presentRun(existing), replayed: true }
+    if (existing) return { run: presentRun(this.store.run(profile, existing.id) ?? existing), replayed: true }
     const versions = this.loaded.definitions.get(input.workflow)
     if (!versions) return { error: 'missing' as const }
     let payload: string
@@ -196,8 +196,9 @@ export class WorkflowRunner {
   resume(profile: number, id: string) {
     const row = this.store.run(profile, id)
     if (!row) return { error: 'missing' as const }
-    if (row.status !== 'paused' || this.loaded.definitions.get(row.name)?.get(row.version)?.revision !== row.revision) return { error: 'conflict' as const }
-    const resumed = this.store.resume(profile, id, Date.now())!
+    if (this.loaded.definitions.get(row.name)?.get(row.version)?.revision !== row.revision) return { error: 'conflict' as const }
+    const resumed = this.store.resume(profile, id, Date.now())
+    if (!resumed) return { error: 'conflict' as const }
     queueMicrotask(() => this.wake())
     return { run: presentRun(resumed) }
   }
@@ -207,7 +208,7 @@ export class WorkflowRunner {
     const { row, cancelled } = this.store.cancel(profile, id, Date.now(), reason.trim())
     if (!row) return { error: 'missing' as const }
     if (row.status !== 'cancelled') return { error: 'conflict' as const }
-    for (const run of cancelled) this.active.get(run)?.abort()
+    for (const run of cancelled) this.active.get(run)?.controller.abort()
     queueMicrotask(() => this.wake())
     return { run: presentRun(row) }
   }
@@ -217,8 +218,10 @@ export class WorkflowRunner {
     try {
       const now = Date.now()
       this.store.waits.sweep(now)
-      for (const [id, controller] of this.active)
-        if (!this.store.renew(id, this.owner, now, now + leaseMs)) controller.abort()
+      for (const [id, task] of this.active) {
+        const status = this.store.renew(id, this.owner, now, now + leaseMs)
+        if (!status || (status === 'cancelled' && task.cleanup !== 'cancelled')) task.controller.abort()
+      }
       for (const check of this.waitChecks.values()) check()
       if (this.schedules.length) {
         const { profiles } = this.state()
@@ -230,15 +233,30 @@ export class WorkflowRunner {
       const remaining = concurrency - this.active.size
       if (remaining < 1) return
       for (const row of this.store.eligible(now, remaining)) {
-        if (this.active.has(row.id) || !this.store.claim(row.id, this.owner, now, now + leaseMs)) continue
+        const cleanup = row.cleanup_outcome
+        if (this.active.has(row.id) || !this.store.claim(row.id, this.owner, now, now + leaseMs, cleanup)) continue
         const controller = new AbortController()
-        this.active.set(row.id, controller)
+        this.active.set(row.id, { controller, cleanup })
         const registered = this.loaded.definitions.get(row.name)?.get(row.version)
         const definition = registered?.revision === row.revision ? registered : undefined
-        void this.execute(row.id, row.profile, row.payload, definition, controller,
-          row.start_key.startsWith('\ntracker:'), row.project_id ?? undefined).catch(() => {
-          // A storage failure leaves the lease to expire. Another attempt reads the saved steps.
+        const tracked = row.start_key.startsWith('\ntracker:')
+        const project = row.project_id ?? undefined
+        const task = cleanup
+          ? this.executeCleanup(row.id, row.profile, row.payload, definition, controller.signal, cleanup, tracked, project)
+          : this.execute(row.id, row.profile, row.payload, definition, controller, tracked, project)
+        let releaseLease = true
+        void task.catch(() => {
+          releaseLease = false
           console.warn('[workflows] Could not update a run. Its lease will expire.')
+        }).finally(() => {
+          controller.abort()
+          try { if (releaseLease) this.store.releaseRun(row.id, this.owner) }
+          catch { console.warn('[workflows] Could not release the lease. It will expire.') }
+          this.active.delete(row.id)
+          if (this.stopped) {
+            if (!this.active.size) this.store.close()
+          }
+          else queueMicrotask(() => this.wake())
         })
       }
     }
@@ -289,16 +307,10 @@ export class WorkflowRunner {
     const { signal } = controller
     const alive = () => {
       signal.throwIfAborted()
-      const state = this.state()
-      if (!state.profiles.has(profile)) throw new WorkflowProblem('The workflow profile is unavailable.')
-      if (projectId !== undefined) {
-        const project = state.workspaces.get(projectId)
-        if (project?.profileId !== profile || !project.trusted || project.scratch)
-          throw new WorkflowProblem('Restore trust in the source project to resume this run.')
-      }
+      this.requireScope(profile, projectId)
       if (!this.store.owns(id, this.owner, Date.now())) throw new WorkflowProblem('This run lost its lease.')
     }
-    const used = new Set<string>()
+    const used = new Set<string>(definition?.onEnd ? [cleanupStep] : [])
     const pending = new Set<Promise<unknown>>()
     const wakes = new Map<string, PromiseWithResolvers<WorkflowJson | undefined>>()
     const barrier = Promise.withResolvers<typeof suspended>()
@@ -434,9 +446,52 @@ export class WorkflowRunner {
     }
     finally {
       controller.abort()
-      this.active.delete(id)
       this.waitChecks.delete(id)
-      queueMicrotask(() => this.wake())
+      // Keep the lease until any active steps have finished unwinding.
+      await Promise.allSettled(pending)
+    }
+  }
+
+  private requireScope(profile: number, projectId: number | undefined) {
+    const state = this.state()
+    if (!state.profiles.has(profile)) throw new WorkflowProblem('The workflow profile is unavailable.')
+    if (projectId !== undefined) {
+      const project = state.workspaces.get(projectId)
+      if (project?.profileId !== profile || !project.trusted || project.scratch)
+        throw new WorkflowProblem('Restore trust in the source project to resume this run.')
+    }
+  }
+
+  private async executeCleanup(id: string, profile: number, payload: string, definition: LoadedWorkflow | undefined,
+    signal: AbortSignal, outcome: WorkflowOutcome, tracked: boolean, project: number | undefined,
+  ) {
+    if (!definition?.onEnd) {
+      this.store.finishCleanup(id, this.owner, outcome, Date.now(), {
+        detail: 'The cleanup version is unavailable. Restore its original definition and resume.',
+        retryable: false,
+      })
+      return
+    }
+    try {
+      const input = JSON.parse(payload)
+      const projectId = tracked ? (input as WorkflowTrackerItem).projectId : project
+      const alive = () => {
+        signal.throwIfAborted()
+        this.requireScope(profile, projectId)
+        if (!this.store.ownsCleanup(id, this.owner, outcome, Date.now())) throw new WorkflowProblem('This run lost its lease.')
+      }
+      alive()
+      const end = this.store.beginCleanup(id, this.owner, outcome, Date.now())
+      if (!end) return
+      await this.withStepContext(id, profile, cleanupStep, context => definition.onEnd!(input, end, context), alive, signal, outcome)
+      alive()
+      this.store.finishCleanup(id, this.owner, outcome, Date.now())
+    }
+    catch (error) {
+      if (!signal.aborted) this.store.finishCleanup(id, this.owner, outcome, Date.now(), {
+        detail: error instanceof WorkflowProblem ? error.message : 'Workflow cleanup failed. Check its definition before retrying.',
+        retryable: true,
+      })
     }
   }
 
@@ -450,6 +505,17 @@ export class WorkflowRunner {
     const row = this.store.beginStep(id, this.owner, name, Date.now())
     if (!row) throw new WorkflowProblem('This run lost its lease.')
     if (row.saved !== null) return JSON.parse(row.saved) as unknown
+    const result = await this.withStepContext(id, profile, name, work, alive, signal)
+    alive()
+    const serialized = json(result)
+    if (!this.store.completeStep(id, this.owner, name, Date.now(), serialized))
+      throw new WorkflowProblem('This run lost its lease.')
+    return JSON.parse(serialized) as unknown
+  }
+
+  private async withStepContext(id: string, profile: number, name: string, work: Parameters<WorkflowContext['step']>[1],
+    alive: () => void, signal: AbortSignal, cleanup?: WorkflowOutcome,
+  ) {
     let position = 0
     let interpreting = true
     const writes: Promise<unknown>[] = []
@@ -457,23 +523,22 @@ export class WorkflowRunner {
       const result = await work({ signal, issues: { create: (input) => {
         alive()
         if (!interpreting) return Promise.reject(new WorkflowProblem('Issue creation needs an active step.'))
-        const operation = this.fileIssue(id, profile, name, position++, input, alive, signal)
+        const operation = this.fileIssue(id, profile, name, position++, input, alive, signal, cleanup)
         writes.push(operation)
         void operation.catch(() => {})
         return operation
       } } })
       await Promise.all(writes)
-      alive()
-      const serialized = json(result)
-      if (!this.store.completeStep(id, this.owner, name, Date.now(), serialized))
-        throw new WorkflowProblem('This run lost its lease.')
-      return JSON.parse(serialized) as unknown
+      return result
     }
-    finally { interpreting = false }
+    finally {
+      interpreting = false
+      await Promise.allSettled(writes)
+    }
   }
 
   private async fileIssue(id: string, profile: number, step: string, position: number, input: WorkflowIssueInput,
-    alive: () => void, signal: AbortSignal,
+    alive: () => void, signal: AbortSignal, cleanup?: WorkflowOutcome,
   ) {
     if (!input || (typeof input.project !== 'number' && typeof input.project !== 'string') || typeof input.title !== 'string')
       throw new WorkflowProblem('Issue creation needs a project and title.')
@@ -485,13 +550,14 @@ export class WorkflowRunner {
     if (!repository) throw new WorkflowProblem('The workflow’s project has no selected issue repository.')
     const query = new URLSearchParams({ profile: String(profile), workspace: String(workspace.id), repository: repository.key })
     const target = query.toString()
+    const intentStep = cleanup ? step + '\n' + cleanup : step
     alive()
-    let intent = this.store.issueIntent(id, step, position)
+    let intent = this.store.issueIntent(id, intentStep, position)
     if (!intent) {
       const scope = await issueCreationScope(this.state(), query, requestSignal)
       alive()
       if (!scope) throw new WorkflowProblem('Could not confirm the issue tracker account.')
-      intent = this.store.saveIssueIntent(id, this.owner, step, position, Date.now(), target, scope)
+      intent = this.store.saveIssueIntent(id, this.owner, intentStep, position, Date.now(), target, scope, cleanup)
     }
     if (!intent || intent.target !== target) throw new WorkflowProblem('The workflow’s issue repository changed.')
     alive()
@@ -501,7 +567,7 @@ export class WorkflowRunner {
     alive()
     if (!result) throw new WorkflowProblem('The workflow supplied invalid issue fields.')
     if (result.status !== 'created') throw new WorkflowProblem(message[result.status])
-    if (!this.store.recordIssue(id, this.owner, step, position, Date.now(), result.issue))
+    if (!this.store.recordIssue(id, this.owner, intentStep, position, Date.now(), result.issue, cleanup))
       throw new WorkflowProblem('This run lost its lease.')
     return result.issue
   }
@@ -511,8 +577,7 @@ export class WorkflowRunner {
     this.stopped = true
     clearInterval(this.timer)
     this.trackerAbort.abort()
-    for (const controller of this.active.values()) controller.abort()
-    this.store.release(this.owner)
-    this.store.close()
+    for (const task of this.active.values()) task.controller.abort()
+    if (!this.active.size) this.store.close()
   }
 }

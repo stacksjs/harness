@@ -13,8 +13,11 @@ import { readWebhooks } from './webhooks'
 export const workflowName = /^(?:[a-z\d][a-z\d._-]{0,79})$/iu
 
 export type WorkflowIssue = { key: string, displayKey: string, url: string }
+export type WorkflowOutcome = 'completed' | 'cancelled' | 'stopped' | 'skipped'
 export type WorkflowInvocationOutcome = { outcome: 'completed', value: WorkflowJson }
-  | { outcome: 'cancelled' | 'stopped' | 'skipped', reason: string }
+  | { outcome: Exclude<WorkflowOutcome, 'completed'>, reason: string }
+export type WorkflowEndContext = { id: string, outcome: WorkflowOutcome, reason?: string }
+export const cleanupStep = 'onEnd'
 
 export interface WorkflowIssueInput {
   project: number | string
@@ -48,6 +51,7 @@ export interface WorkflowDefinition {
   webhooks?: WorkflowWebhook[]
   trackerTriggers?: WorkflowTrackerTrigger[]
   run: (input: unknown, context: WorkflowContext) => unknown
+  onEnd?: (input: unknown, end: WorkflowEndContext, context: WorkflowStepContext) => unknown
 }
 
 export type LoadedWorkflow = WorkflowDefinition & {
@@ -101,7 +105,12 @@ export async function loadWorkflowDefinitions(location: string) {
           throw new DefinitionProblem('A workflow name and version can only be defined once.')
         seen.add(definition.version)
         byName.set(definition.name, seen)
-        const revision = createHash('sha256').update(definition.run.toString()).digest('hex')
+        const hash = createHash('sha256').update(definition.run.toString())
+        if (definition.onEnd !== undefined) {
+          if (typeof definition.onEnd !== 'function') throw new DefinitionProblem('Workflow cleanup needs an onEnd function.')
+          hash.update('\0').update(definition.onEnd.toString())
+        }
+        const revision = hash.digest('hex')
         try {
           validated.push({ ...definition as WorkflowDefinition, revision, schedules: readSchedules(definition.schedules),
             webhooks: readWebhooks(definition.webhooks), trackerTriggers: readTrackerTriggers(definition.trackerTriggers),

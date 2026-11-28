@@ -1081,6 +1081,202 @@ describe('durable workflow signals', () => {
     const runs = (await fetch(endpoint('')).then(response => response.json())).runs
     expect(runs.filter(run => run.parentRunId === duplicate.run.runId)).toEqual([])
   })
+
+  it('retries cleanup without running the workflow body again and records each terminal outcome', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const log = join(dir, 'cleanup')
+      const gate = join(dir, 'ready')
+      const file = await setup(`
+        import { appendFileSync, existsSync } from 'node:fs'
+        const log = ${JSON.stringify(log)}
+        export default [{
+          name: 'cleanup', version: 1,
+          async run(input, { step, stop, skip }) {
+            appendFileSync(log, 'body:' + input + '\\n')
+            await step('Prepare', () => 7)
+            if (input === 'stop') return stop('Finished early')
+            if (input === 'skip') return skip('Outside scope')
+            return 9
+          },
+          onEnd(input, end) {
+            appendFileSync(log, 'end:' + input + ':' + end.outcome + ':' + (end.reason ?? '') + '\\n')
+            if (!existsSync(${JSON.stringify(gate)})) throw new Error('Fixture failure')
+          },
+        }]
+      `)
+      const prepare = async (payload: string) => {
+        const response = await post('start', { workflow: 'cleanup', key: payload, payload })
+        expect(response.status).toBe(202)
+        return (await response.json()).run.runId as string
+      }
+      const id = await prepare('complete')
+      const deadline = performance.now() + 3000
+      while (performance.now() < deadline && !(await details(id)).steps.some(step => step.name === 'onEnd' && step.status === 'failed'))
+        await Bun.sleep(25)
+      const retry = await details(id)
+      expect(retry.run.status).toBe('running')
+      expect(retry.steps.find(step => step.name === 'onEnd')).toMatchObject({ kind: 'cleanup', status: 'failed', attempts: 1,
+        retryAt: '2026-11-28T12:00:02.000Z',
+      })
+      writeFileSync(gate, '')
+      now += 10_000
+      await restart(file)
+      const done = await status(id, 'completed')
+      expect(done.run.result).toBe(9)
+      expect(done.steps.find(step => step.name === 'onEnd')).toMatchObject({ status: 'completed', attempts: 2 })
+      expect(done.steps.find(step => step.name === 'Prepare').attempts).toBe(1)
+      for (const [input, outcome, reason] of [['stop', 'stopped', 'Finished early'], ['skip', 'skipped', 'Outside scope']]) {
+        const ended = await status(await prepare(input), outcome!)
+        expect(ended.run.detail).toBe(reason!)
+        expect(ended.steps.find(step => step.name === 'onEnd')).toMatchObject({ status: 'completed', attempts: 1 })
+      }
+      expect(readFileSync(log, 'utf8')).toBe('body:complete\nend:complete:completed:\nend:complete:completed:\nbody:stop\nend:stop:stopped:Finished early\nbody:skip\nend:skip:skipped:Outside scope\n')
+    }
+    finally { clock.mockRestore() }
+  }, 15000)
+
+  it('drains an active step before cancellation cleanup and preserves its retry after restart', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const started = join(dir, 'started')
+      const release = join(dir, 'release')
+      const log = join(dir, 'cancel-log')
+      const gate = join(dir, 'cleanup-ready')
+      const file = await setup(`
+        import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+        export default [{
+          name: 'cleanup', version: 1,
+          run(input, { step }) {
+            return step('Active work', async () => {
+              writeFileSync(${JSON.stringify(started)}, 'started')
+              while (!existsSync(${JSON.stringify(release)})) await Bun.sleep(10)
+              appendFileSync(${JSON.stringify(log)}, 'drained\\n')
+            })
+          },
+          onEnd(input, end) {
+            appendFileSync(${JSON.stringify(log)}, end.outcome + ':' + end.reason + '\\n')
+            if (!existsSync(${JSON.stringify(gate)})) throw new Error('Fixture failure')
+          },
+        }]
+      `)
+      const id = await start('cleanup', 'cancel')
+      const active = await status(id, 'running')
+      expect(active.steps.find(step => step.name === 'Active work')?.status).toBe('running')
+      expect((await post('cancel', { id, reason: 'Superseded' })).status).toBe(200)
+      await Bun.sleep(25)
+      expect((await details(id)).steps.find(step => step.name === 'onEnd')?.attempts).toBe(0)
+      writeFileSync(release, '')
+      const deadline = performance.now() + 3000
+      while (performance.now() < deadline && !(await details(id)).steps.some(step => step.name === 'onEnd' && step.status === 'failed'))
+        await Bun.sleep(25)
+      expect((await details(id)).steps.find(step => step.name === 'onEnd')).toMatchObject({ status: 'failed', attempts: 1,
+        retryAt: '2026-11-28T12:05:00.000Z',
+      })
+      expect(readFileSync(log, 'utf8')).toBe('drained\ncancelled:Superseded\n')
+      expect((await post('cancel', { id, reason: 'Duplicate' })).status).toBe(200)
+      writeFileSync(gate, '')
+      now += 2 * 86_400_000
+      await restart(file)
+      const restored = performance.now() + 4500
+      while (performance.now() < restored && !(await details(id)).steps.some(step => step.name === 'onEnd' && step.status === 'completed'))
+        await Bun.sleep(25)
+      const done = await details(id)
+      expect(done.run).toMatchObject({ status: 'cancelled', detail: 'Superseded' })
+      expect(done.steps.find(step => step.name === 'onEnd')).toMatchObject({ status: 'completed', attempts: 2, retryAt: null })
+      expect(readFileSync(log, 'utf8')).toBe('drained\ncancelled:Superseded\ncancelled:Superseded\n')
+    }
+    finally { clock.mockRestore() }
+  }, 16000)
+
+  it('pauses exhausted cleanup and retries it without resuming the completed body', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const gate = join(dir, 'ready')
+      const body = join(dir, 'body')
+      await setup(`
+        import { appendFileSync, existsSync } from 'node:fs'
+        export default [
+          { name: 'end', version: 1, run() {
+            appendFileSync(${JSON.stringify(body)}, 'once')
+            return 8
+          }, onEnd() {
+            if (!existsSync(${JSON.stringify(gate)})) throw new Error('fixture')
+          } },
+          { name: 'tick', version: 1, run(input, { step }) {
+            return step('onEnd', () => 1)
+          } },
+        ]
+      `)
+      const id = await start('end', 'end')
+      for (const [index, delay] of [2000, 4000, 8000, 0].entries()) {
+        const deadline = performance.now() + 3000
+        while (performance.now() < deadline) {
+          const cleanup = (await details(id)).steps.find(step => step.kind === 'cleanup')
+          if (cleanup?.status === 'failed' && cleanup.attempts === index + 1) break
+          await Bun.sleep(25)
+        }
+        const cleanup = (await details(id)).steps.find(step => step.kind === 'cleanup')
+        expect(cleanup?.attempts).toBe(index + 1)
+        expect(cleanup?.retryAt).toBe(delay ? new Date(now + delay).toISOString() : null)
+        if (delay) {
+          now += delay
+          const legacy = await status(await start('tick', 'tick-' + index), 'completed')
+          expect(legacy.steps[0]).toMatchObject({ name: 'onEnd', kind: 'step', status: 'completed' })
+        }
+      }
+      expect((await details(id)).run.status).toBe('paused')
+      writeFileSync(gate, '')
+      expect((await post('resume', { id })).status).toBe(200)
+      const done = await status(id, 'completed')
+      expect(done.run.result).toBe(8)
+      expect(done.steps.find(step => step.kind === 'cleanup')).toMatchObject({ status: 'completed', attempts: 5 })
+      expect(readFileSync(body, 'utf8')).toBe('once')
+    }
+    finally { clock.mockRestore() }
+  }, 16000)
+
+  it('keeps the original cleanup definition pinned across restarts', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const gate = join(dir, 'success')
+      const proof = join(dir, 'cleanup-proof')
+      const source = `
+        import { existsSync, writeFileSync } from 'node:fs'
+        export default {
+          name: 'versioned', version: 1, run() { return 31 },
+          onEnd() {
+            if (!existsSync(${JSON.stringify(gate)})) throw new Error('Retry later')
+            writeFileSync(${JSON.stringify(proof)}, 'original')
+          },
+        }
+      `
+      const original = await setup(source)
+      const id = await start('versioned', 'original')
+      const deadline = performance.now() + 3000
+      while (performance.now() < deadline && (await details(id)).run.cleanup?.status !== 'failed') await Bun.sleep(25)
+      expect((await details(id)).run.cleanup).toMatchObject({ status: 'failed' })
+      const changed = join(dir, 'changed.ts')
+      writeFileSync(changed, source.replace("'original'", "'wrong version'"))
+      writeFileSync(gate, '')
+      now += 60_000
+      await restart(changed)
+      const paused = await status(id, 'paused')
+      expect(paused.run.detail).toContain('Restore its original definition')
+      expect(paused.steps.find(step => step.kind === 'cleanup')?.attempts).toBe(1)
+      expect((await post('resume', { id })).status).toBe(409)
+      await restart(original)
+      expect((await post('resume', { id })).status).toBe(200)
+      const done = await status(id, 'completed')
+      expect(done.run.result).toBe(31)
+      expect(readFileSync(proof, 'utf8')).toBe('original')
+    }
+    finally { clock.mockRestore() }
+  }, 14000)
 })
 
 describe('manual workflows', () => {

@@ -81,7 +81,7 @@ export default function (cli: CLI) {
   cli.command('harness:workflow:show <profile> <run>', 'Show a workflow run and its steps')
     .option('--port [port]', 'Local Harness port')
     .action((profile: string, id: string, options: Options) => call(profile, '/run', options, { id }))
-  cli.command('harness:workflow:resume <profile> <run>', 'Resume a paused workflow')
+  cli.command('harness:workflow:resume <profile> <run>', 'Resume a workflow or retry failed cleanup')
     .option('--port [port]', 'Local Harness port')
     .action((profile: string, id: string, options: Options) => call(profile, '/resume', options, {}, { id }))
   cli.command('harness:workflow:cancel <profile> <run>', 'Cancel a workflow')
