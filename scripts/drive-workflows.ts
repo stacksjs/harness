@@ -96,7 +96,20 @@ writeFileSync(definition, `
       return step('Record decision', () => answer)
     },
   }
-  export default [review, delayed, scheduled, webhook, tracker, question]
+  const child = { name: 'verify-draft', version: 1, async run(input, { title, ask }) {
+    title('Verify the draft and review the linked approval before handing off')
+    return await ask('check', { title: 'Is the draft ready?', choices: ['Ready', 'Hold'], data: input })
+  } }
+  const parent = { name: 'publish-draft', version: 1, async run(input, { title, invoke, step }) {
+    title('Publish the verified draft')
+    await step('Prepare input', () => 'Use the latest review notes.')
+    return invoke('Verify draft', child, 'Use the latest review notes.')
+  } }
+  const skipped = { name: 'skip-draft', version: 1, run(input, { title, skip }) {
+    title('Already reviewed draft')
+    return skip('The draft was already reviewed.')
+  } }
+  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped]
 `)
 {
   using db = new Database(databasePath)
@@ -349,6 +362,57 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('run'), questionRun)
   assert.equal(await question.count(), 0)
   await capture('question-answered')
+
+  fixtureTime += 1000
+  const parent = await start('publish-draft', 'parent-draft', 'Publish draft')
+  const parentState = await wait(parent, 'waiting')
+  const childId = parentState.steps.find(step => step.kind === 'invoke').childRunId
+  await wait(childId, 'waiting')
+  const parentUrl = base + '/workflows?' + query({ view: 'workspace', run: parent })
+  const card = page.locator('[data-workflow-child-card]')
+  const openChild = card.getByRole('link', { name: /^Open run Verify the draft/ })
+  const goParent = page.getByRole('link', { name: 'Parent run', exact: true })
+  const childQuestion = page.getByRole('form', { name: 'Is the draft ready?' })
+  await page.goto(parentUrl)
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await card.getByText('Needs you', { exact: true }).waitFor()
+    await noOverflow()
+    if (width < 720) assert.ok((await openChild.boundingBox())!.height >= 44)
+    await capture('invocation-parent')
+    await openChild.press('Enter')
+    await childQuestion.waitFor()
+    assert.equal(new URL(page.url()).searchParams.get('run'), childId)
+    if (width >= 720) {
+      const activeRoot = page.locator('[data-workflow-row][aria-current=page]')
+      await activeRoot.getByText('Publish the verified draft', { exact: true }).waitFor()
+      assert.equal(await page.locator('[data-workflow-row]').filter({ hasText: 'Verify the draft and review' }).count(), 0)
+    }
+    await noOverflow()
+    await capture('invocation-child')
+    await goParent.click()
+    await page.getByRole('heading', { name: 'Publish the verified draft', exact: true }).waitFor()
+  }
+  await openChild.click()
+  await childQuestion.getByRole('button', { name: 'Ready', exact: true }).click()
+  await page.getByText('Answer recorded.', { exact: true }).waitFor()
+  await goParent.click()
+  await card.getByText('Completed', { exact: true }).waitFor()
+  await card.getByText('Outcome', { exact: true }).click()
+  await card.getByLabel('Child workflow outcome').filter({ hasText: '"choice": "Ready"' }).waitFor()
+  await capture('invocation-completed')
+  assert.equal(new URL(page.url()).searchParams.get('run'), parent)
+  fixtureTime += 1000
+  const skippedRun = await start('skip-draft', 'skip-draft', 'Already reviewed')
+  await page.goto(base + '/workflows?' + query({ view: 'workspace', filter: 'all' }))
+  const showSkipped = page.getByRole('link', { name: 'Show 1 skipped', exact: true })
+  await showSkipped.waitFor()
+  assert.equal(await page.locator('[data-workflow-row]').filter({ hasText: 'Already reviewed draft' }).count(), 0)
+  await showSkipped.click()
+  await page.locator('[data-workflow-row]').filter({ hasText: 'Already reviewed draft' }).click()
+  assert.equal(new URL(page.url()).searchParams.get('run'), skippedRun)
+  await page.locator('[data-workflow-run-meta]').getByText('Skipped', { exact: true }).waitFor()
+  await capture('invocation-skipped')
 
   const writes = JSON.parse(readFileSync(cli.state, 'utf8')).issueCreate.writes
   assert.equal(writes.length, 1)
