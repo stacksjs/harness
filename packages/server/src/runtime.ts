@@ -1070,7 +1070,8 @@ export class ProviderRuntime {
     })
   }
 
-  async interrupt(sessionId: number): Promise<void> {
+  async interrupt(sessionId: number, turnId?: number): Promise<void> {
+    if (turnId !== undefined && this.options.engine.current.sessions.get(sessionId)?.turns.at(-1)?.id !== turnId) return
     this.worktreeCreations.get(sessionId)?.cancel.abort()
     const running = this.sessions.get(sessionId)
     if (!running) return

@@ -405,6 +405,14 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       you actually scroll. The live tail hydrates eagerly — it is the only part
       the socket writes to.
     --}}
+    @if(activeSession?.workflowOrigin)
+      <nav aria-label="Workflow origin" class="px-4 border-b border-black/10 dark:border-white/10">
+        <a href="{{ activeSession.workflowOrigin.href }}" data-workflow-origin class="inline-flex gap-2 items-center px-2 max-w-full min-h-11 text-neutral-600 text-xs dark:text-neutral-300 hover:bg-black/5 dark:hover:bg-white/10 rounded-md">
+          <span class="inline-block shrink-0 size-4 i-hugeicons-workflow-square-01" aria-hidden="true"></span>
+          <span class="truncate">Workflow run {{ activeSession.workflowOrigin.title }}</span>
+        </a>
+      </nav>
+    @endif
     <div data-transcript-viewport :style="transcriptFindOpen() ? '--harness-transcript-top: 56px' : ''" class="relative min-h-0 min-w-0 @if(activeSession)flex-1@endif">
     <div data-transcript ref="transcriptBox" @scroll="trackTranscriptPosition" @click="handleTranscriptControl" @keydown="handleTranscriptKeyboard" tabindex="0" role="region" aria-label="Conversation" class="overflow-y-auto min-w-0 @if(activeSession)h-full@endif">
       {{--

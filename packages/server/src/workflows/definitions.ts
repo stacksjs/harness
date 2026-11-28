@@ -1,3 +1,4 @@
+import type { WorkflowAgent } from './agent'
 import type { WorkflowDuration } from './duration'
 import type { WorkflowAnswer, WorkflowJson, WorkflowQuestionOptions, WorkflowWaitOptions } from './signals'
 import type { WorkflowSchedule } from './schedules'
@@ -66,6 +67,7 @@ export interface WorkflowSteps {
 
 export interface WorkflowContext {
   signal: AbortSignal
+  agent: WorkflowAgent
   title: (value: string) => void
   ask: <const Choices extends readonly string[]>(name: string, options: WorkflowQuestionOptions & { choices: Choices }) => Promise<WorkflowAnswer<Choices[number]> | undefined>
   sleep: (name: string, duration: WorkflowDuration) => Promise<void>

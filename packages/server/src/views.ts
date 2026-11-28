@@ -138,6 +138,7 @@ export function viewProps(state: HarnessState, options: {
   remoteEnabled?: boolean
   canLaunchWorkspaceEditor?: boolean
   workflowsEnabled?: boolean
+  workflowOrigin?: { title: string, step: string, href: string } | null
   settingsSection?: SettingsSection
 }): ViewProps {
   const profiles = [...state.profiles.values()].map((profile) => {
@@ -242,6 +243,7 @@ export function viewProps(state: HarnessState, options: {
           navigation: active.navigation,
           linkedPullRequests: active.linkedPullRequests,
           linkedIssues: active.linkedIssues,
+          ...(options.workflowOrigin && { workflowOrigin: options.workflowOrigin }),
           pullRequest: active.pullRequest ? {
             reference: active.pullRequest,
             url: 'https://github.com/' + active.pullRequest.repository + '/pull/' + active.pullRequest.number,

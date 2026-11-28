@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import type { WorkflowInvocationOutcome } from './definitions'
-import type { QuestionRequest, SignalAddress, WaitOutcome } from './signals'
+import type { QuestionRequest, SignalAddress, WaitOutcome, WorkflowJson } from './signals'
 import type { WorkflowStatus } from './store'
 import { signalValidator } from './signal-schema'
 import { validAnswer, workflowSignalTtl } from './signals'
@@ -87,7 +87,7 @@ export class WorkflowWaitStore {
     if (!resolved) return
     this.db.query(`UPDATE harness_workflow_runs SET status = 'running', detail = CASE WHEN status = 'waiting' THEN NULL ELSE detail END,
       updated_at = ?, pauses = CASE WHEN ? THEN pauses ELSE 0 END WHERE id = ? AND status IN ('waiting', 'running')`)
-      .run(now, row.name.startsWith(stepRetryPrefix), row.run_id)
+      .run(now, row.name.startsWith(stepRetryPrefix) || row.name.startsWith('\nagent:'), row.run_id)
   }
 
   scheduleStepRetry(id: string, step: string, now: number, deadline: number) {
@@ -118,14 +118,22 @@ export class WorkflowWaitStore {
     }).immediate()
   }
 
-  openChild(id: string, name: string, profile: number, now: number) {
+  openProtected(id: string, name: string, now: number) {
     this.db.query('INSERT INTO harness_workflow_waits (run_id, name, opened_at) VALUES (?, ?, ?)').run(id, name, now)
+  }
+
+  settleProtected(id: string, name: string, value: WorkflowJson, now: number) {
+    this.wake({ run_id: id, name }, { expired: false, value }, now)
+  }
+
+  openChild(id: string, name: string, profile: number, now: number) {
+    this.openProtected(id, name, now)
     this.db.query(`UPDATE harness_workflow_signals SET state = 'discarded'
       WHERE profile = ? AND target = ? AND name = ? AND run = 1 AND state = 'buffered'`).run(profile, id, name)
   }
 
   settleChild(id: string, name: string, value: WorkflowInvocationOutcome, now: number) {
-    this.wake({ run_id: id, name }, { expired: false, value }, now)
+    this.settleProtected(id, name, value, now)
   }
 
   open(profile: number, workflow: string, id: string, owner: string, name: string,
@@ -201,7 +209,9 @@ export class WorkflowWaitStore {
       if (direct) {
         const run = this.db.query<{ status: string }, [string, number]>('SELECT status FROM harness_workflow_runs WHERE id = ? AND profile = ?').get(target, profile)
         if (!run) return { error: 'missing' }
-        if (this.lookup(target, sleepWait(name)) || this.db.query('SELECT 1 FROM harness_workflow_children WHERE parent_run_id = ? AND wait_name = ?').get(target, name))
+        if (this.lookup(target, sleepWait(name))
+          || this.db.query('SELECT 1 FROM harness_workflow_agents WHERE run_id = ? AND name = ?').get(target, name)
+          || this.db.query('SELECT 1 FROM harness_workflow_children WHERE parent_run_id = ? AND wait_name = ?').get(target, name))
           return { error: 'conflict' }
         const candidate = this.lookup(target, name)
         wait = ['running', 'waiting', 'paused'].includes(run.status) && candidate && !candidate.outcome
@@ -272,7 +282,7 @@ export class WorkflowWaitStore {
       JOIN harness_workflow_runs r ON r.id = w.run_id
       LEFT JOIN harness_workflow_children c ON c.parent_run_id = w.run_id AND c.wait_name = w.name
       LEFT JOIN harness_workflow_runs child ON child.id = c.child_run_id
-      WHERE w.run_id = ? AND substr(w.name, 1, ?) != ? ORDER BY w.opened_at, w.rowid`).all(run, stepRetryPrefix.length, stepRetryPrefix)
+      WHERE w.run_id = ? AND substr(w.name, 1, ?) != ? AND instr(w.name, char(10) || 'agent:') = 0 ORDER BY w.opened_at, w.rowid`).all(run, stepRetryPrefix.length, stepRetryPrefix)
       .map(row => {
         const sleep = row.name.startsWith(sleepPrefix)
         const outcome = row.outcome ? JSON.parse(row.outcome) as WaitOutcome : null

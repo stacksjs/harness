@@ -4,6 +4,7 @@ import type { WorkflowSchedule } from './schedules'
 import type { WorkflowTrackerItem, WorkflowTrackerTrigger } from './tracker-triggers'
 import { Database } from 'bun:sqlite'
 import { hashToken, mintToken } from '../access'
+import { WorkflowAgentStore } from './agent-store'
 import { WorkflowCleanupStore } from './cleanup-store'
 import { nextScheduleAt, shouldFireSchedule } from './schedules'
 import { sleepName, WorkflowWaitStore } from './wait-store'
@@ -86,6 +87,7 @@ function trackerReference(item: WorkflowTrackerItem) {
 export class WorkflowStore {
   private readonly db: Database
   readonly waits: WorkflowWaitStore
+  readonly agents: WorkflowAgentStore
   private readonly cleanup: WorkflowCleanupStore
 
   constructor(databasePath: string) {
@@ -142,6 +144,7 @@ export class WorkflowStore {
         WHERE status = 'paused' AND resumes_at IS NOT NULL`)
     }).immediate()
     this.waits = new WorkflowWaitStore(this.db, (id, owner, now) => this.owns(id, owner, now))
+    this.agents = new WorkflowAgentStore(this.db, this.waits, (id, owner, now) => this.owns(id, owner, now))
     this.cleanup = new WorkflowCleanupStore(this.db)
   }
 
@@ -313,7 +316,7 @@ export class WorkflowStore {
       result: row.result === null ? null : JSON.parse(row.result) as unknown,
       startedAt: new Date(row.started_at).toISOString(), endedAt: row.ended_at === null ? null : new Date(row.ended_at).toISOString(),
     }))
-    return [...steps, ...this.waits.history(id), ...this.cleanup.history(id)].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    return [...steps, ...this.waits.history(id), ...this.agents.history(id), ...this.cleanup.history(id)].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
   }
 
   eligible(now: number, limit: number) {
@@ -395,6 +398,7 @@ export class WorkflowStore {
 
   private unpause(id: string, now: number) {
     this.cleanup.resume(id, now)
+    this.agents.resume(id)
     this.db.query(`UPDATE harness_workflow_runs SET status = 'running', detail = NULL, resumes_at = NULL, updated_at = ?
       WHERE id = ?`).run(now, id)
   }

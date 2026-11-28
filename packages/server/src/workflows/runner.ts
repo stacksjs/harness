@@ -1,3 +1,4 @@
+import type { WorkflowAgent, WorkflowAgentAttempt, WorkflowAgentEnding, WorkflowAgentOptions, WorkflowAgentResult, WorkflowAgentRuntime } from './agent'
 import type { WorkflowDuration } from './duration'
 import type { WaitOutcome, WorkflowAnswer, WorkflowJson, WorkflowQuestionOptions, WorkflowWaitOptions } from './signals'
 import type { HarnessState } from '@harness/engine'
@@ -10,9 +11,11 @@ import { hashesMatch, hashToken } from '../access'
 import { createIssue, issueCreationScope } from '../issue-create'
 import { trustedIssueProjects } from '../issue-repositories'
 import { PullRequestReplyReceipts } from '../pull-request-reply-receipts'
+import { agentWait } from './agent-store'
 import { cleanupStep, loadWorkflowDefinitions, workflowName } from './definitions'
 import { sleepDuration } from './duration'
 import { scheduleKey } from './schedules'
+import { signalValidator } from './signal-schema'
 import { questionRequest, signalAddress, validWaitTimeout, waitName } from './signals'
 import { presentRun, WorkflowStore } from './store'
 import { openTrackerFeed, readTrackerBatch, trackerKey, trackerRepository, workflowProject } from './tracker-triggers'
@@ -124,9 +127,10 @@ export class WorkflowRunner {
   private deadlineTimer?: ReturnType<typeof setTimeout>
   private nextDeadline?: number
   private stopped = false
+  private sweepingAgents = false
 
   private constructor(databasePath: string, private readonly state: () => HarnessState,
-    private readonly loaded: Awaited<ReturnType<typeof loadWorkflowDefinitions>>,
+    private readonly loaded: Awaited<ReturnType<typeof loadWorkflowDefinitions>>, private readonly agents?: WorkflowAgentRuntime,
   ) {
     this.store = new WorkflowStore(databasePath)
     this.recoveryVersions = JSON.stringify([...loaded.definitions.values()].flatMap(versions =>
@@ -153,8 +157,8 @@ export class WorkflowRunner {
     this.timer.unref()
   }
 
-  static async open(location: string, databasePath: string, state: () => HarnessState) {
-    return new WorkflowRunner(databasePath, state, await loadWorkflowDefinitions(location))
+  static async open(location: string, databasePath: string, state: () => HarnessState, agents?: WorkflowAgentRuntime) {
+    return new WorkflowRunner(databasePath, state, await loadWorkflowDefinitions(location), agents)
   }
 
   private latest(versions: Map<number, LoadedWorkflow>) {
@@ -226,6 +230,10 @@ export class WorkflowRunner {
     return { run: this.runView(row), steps: this.store.steps(id), references: this.store.references(id), questions }
   }
 
+  agentOrigin(profile: number, sessionId: number) {
+    return this.store.agents.origin(profile, sessionId)
+  }
+
   questions(profile: number) {
     return this.store.waits.questions(profile, Date.now())
   }
@@ -287,6 +295,7 @@ export class WorkflowRunner {
     try {
       const now = Date.now()
       this.store.waits.sweep(now)
+      void this.sweepAgentTurns(now)
       this.armDeadline(now)
       for (const [id, task] of this.active) {
         const status = this.store.renew(id, this.owner, now, now + leaseMs)
@@ -331,6 +340,40 @@ export class WorkflowRunner {
       }
     }
     catch { console.warn('[workflows] Could not scan for runnable workflows. Retrying.') }
+  }
+
+  private async sweepAgentTurns(now: number) {
+    if (this.sweepingAgents || !this.agents) return
+    this.sweepingAgents = true
+    let changed = false
+    try {
+      for (const agent of this.store.agents.pending()) {
+        if (this.stopped) return
+        const sessionId = agent.session_id!
+        const turnId = agent.turn_id!
+        const cancelled = agent.ended !== null
+        const expired = agent.deadline !== null && agent.deadline <= now
+        let result = await this.agents.ending(sessionId, turnId)
+        const state = this.state()
+        const workspace = state.workspaces.get(state.sessions.get(sessionId)?.workspaceId ?? 0)
+        const outOfScope = workspace?.profileId !== agent.profile || !workspace.trusted
+        if (!result && (cancelled || expired || outOfScope)) {
+          await this.agents.interrupt(sessionId, turnId, agent.run_id + '/' + agentWait(agent))
+          result = cancelled ? { ending: 'interrupted', reason: 'The workflow ended.' }
+            : expired ? { ending: 'timeout', reason: 'The agent ran out of time.' }
+              : { ending: 'interrupted', reason: 'The agent lost access to its trusted project.' }
+        }
+        if (this.stopped || !result) continue
+        if (result.ending === 'completed' && Buffer.byteLength(JSON.stringify(result)) > contentsLimit - 1024)
+          result = { ending: 'failed', reason: 'The agent result exceeds the workflow size limit.' }
+        changed = this.store.agents.resolve(agent, result, Date.now()) || changed
+      }
+    }
+    catch { console.warn('[workflows] Could not check an agent turn. Retrying.') }
+    finally {
+      this.sweepingAgents = false
+      if (changed && !this.stopped) queueMicrotask(() => this.wake())
+    }
   }
 
   private armDeadline(now: number) {
@@ -532,8 +575,26 @@ export class WorkflowRunner {
       { try: <T>(name: string, options: WorkflowStepOptions | WorkflowStepWork<T>, work?: WorkflowStepWork<T>) =>
         startStep(name, options, work, true) as Promise<WorkflowStepAttempt<T>> },
     )
+    const startAgent = (name: string, options: WorkflowAgentOptions, settle: boolean) => observe(this.runAgent({
+      id, profile, name, options, settle, workflow: definition?.name ?? 'Workflow', project: projectId,
+      ensureAlive: alive, used,
+      prepare: async (prepare) => {
+        activeSteps++
+        try { return await prepare() }
+        finally {
+          activeSteps--
+          queueMicrotask(check)
+        }
+      },
+      wait: (key) => awaitOutcome(key, this.store.waits.outcome(id, key)),
+    }))
+    const agent: WorkflowAgent = Object.assign(
+      (name: string, options: WorkflowAgentOptions) => startAgent(name, options, false) as Promise<WorkflowAgentResult>,
+      { try: (name: string, options: WorkflowAgentOptions) => startAgent(name, options, true) as Promise<WorkflowAgentAttempt> },
+    )
     const context: WorkflowContext = {
       signal,
+      agent,
       title: (title) => {
         alive()
         if (typeof title !== 'string' || !title.trim() || title.length > 256 || /\p{Cc}/u.test(title))
@@ -577,6 +638,114 @@ export class WorkflowRunner {
       // Keep the lease until any active steps have finished unwinding.
       await Promise.allSettled(pending)
     }
+  }
+
+  private async runAgent(input: {
+    id: string
+    profile: number
+    name: string
+    options: WorkflowAgentOptions
+    settle: boolean
+    workflow: string
+    project?: number
+    ensureAlive: () => void
+    used: Set<string>
+    prepare: <T>(work: () => Promise<T>) => Promise<T>
+    wait: (name: string) => Promise<WorkflowJson | undefined>
+  }) {
+    const { id, profile, name, options, settle, workflow, project, ensureAlive, used, prepare, wait } = input
+    ensureAlive()
+    const agents = this.agents
+    if (!agents) throw new WorkflowProblem('The workflow agent runtime is unavailable.')
+    if (stepExecution.getStore() === id) throw new WorkflowProblem('Call agent from the workflow body, outside code steps.')
+    if (!waitName(name) || used.has(name)) throw new WorkflowProblem('Each agent needs a unique name in this run.')
+    if (!options || typeof options.brief !== 'string' || !options.brief.trim() || options.brief.length > 100_000
+      || (options.title !== undefined && (typeof options.title !== 'string' || !options.title.trim() || options.title.length > 256 || /\p{Cc}/u.test(options.title))))
+      throw new WorkflowProblem('An agent step needs a brief and a valid title if supplied.')
+    if (Object.keys(options).some(key => !['brief', 'thread', 'project', 'driver', 'providerInstanceId', 'model', 'title',
+      'isolate', 'issue', 'codexTurnOptions', 'timeout', 'returns'].includes(key)))
+      throw new WorkflowProblem('The agent step has an unsupported option.')
+    if (options.thread !== undefined && (!options.thread || !Number.isSafeInteger(options.thread.sessionId)
+      || Object.keys(options).some(key => !['brief', 'thread', 'returns', 'timeout'].includes(key))))
+      throw new WorkflowProblem('A continued agent step keeps its thread’s project, model, and launch options.')
+    const now = Date.now()
+    const timeout = options.timeout === undefined ? null : sleepDuration(options.timeout, now)
+    if (options.timeout !== undefined && (timeout === null || timeout === 0))
+      throw new WorkflowProblem('An agent timeout needs a positive finite duration.')
+    let validate
+    try { validate = options.returns === undefined ? undefined : signalValidator(json(options.returns)) }
+    catch { throw new WorkflowProblem('Agent results need a valid, synchronous JSON Schema (Draft 2020-12).') }
+    used.add(name)
+    const entry = this.store.agents.open(id, this.owner, name, now, timeout)
+    if (!entry) throw new WorkflowProblem('This run lost its lease.')
+    const unwrap = (attempt: WorkflowAgentAttempt) => {
+      if (settle) return attempt
+      if (attempt.outcome === 'failed') throw new WorkflowProblem(attempt.reason)
+      return { value: attempt.value, thread: attempt.thread }
+    }
+    if (entry.result) return unwrap(JSON.parse(entry.result) as WorkflowAgentAttempt)
+
+    const finish = (attempt: WorkflowAgentAttempt) => {
+      ensureAlive()
+      const reason = attempt.outcome === 'failed' ? attempt.reason : null
+      if (!this.store.agents.finish(id, this.owner, name, json(attempt), reason && !settle ? 'failed' : 'completed', reason, Date.now()))
+        throw new WorkflowProblem('This run lost its lease.')
+      return unwrap(attempt)
+    }
+    const schemaInstruction = validate ? '\n\nReturn only a JSON value that matches this schema:\n' + json(options.returns) : ''
+    const title = options.title?.trim() ?? (workflow + ': ' + name).slice(0, 256)
+    let position = 0
+    for (let round = 0; round < 2; round++) {
+      let thread = options.thread
+      let brief = options.brief + schemaInstruction
+      let retry = false
+      for (let correction = 0; correction < 3; correction++) {
+        ensureAlive()
+        const turn = this.store.agents.reserve(entry, this.owner, position++, Date.now())
+        if (!turn) throw new WorkflowProblem('This run lost its lease.')
+        const key = id + '/' + name + '/' + turn.cycle + '/' + turn.position
+        if (turn.turn_id === null) {
+          if (entry.deadline !== null && entry.deadline <= Date.now())
+            return finish({ outcome: 'failed', reason: 'The agent ran out of time.', ...(thread && { thread }) })
+          let launched
+          try {
+            launched = await prepare(() => agents.prepare({
+              key, profile, project, title, options: thread ? { brief, thread } : options, brief, ensureAlive,
+            }))
+          }
+          catch (error) {
+            ensureAlive()
+            return finish({ outcome: 'failed', reason: stepFailureReason(error), ...(thread && { thread }) })
+          }
+          if (!this.store.agents.watch(turn, this.owner, launched.sessionId, launched.turnId, launched.created, Date.now())) {
+            await agents.interrupt(launched.sessionId, launched.turnId, key).catch(() => {})
+            throw new WorkflowProblem('This run lost its lease.')
+          }
+          turn.session_id = launched.sessionId
+          turn.turn_id = launched.turnId
+          launched.launch()
+        }
+        thread = { sessionId: turn.session_id! }
+        const outcome = await wait(agentWait(turn)) as WorkflowAgentEnding
+        if (outcome.ending !== 'completed') {
+          if (outcome.ending === 'failed' && round === 0) {
+            retry = true
+            break
+          }
+          return finish({ outcome: 'failed', reason: outcome.reason, thread })
+        }
+        if (!validate) return finish({ outcome: 'done', value: outcome.reply, thread })
+        const text = outcome.reply.trim()
+        const fenced = /^```(?:json)?\s+([\s\S]*?)\s*```$/iu.exec(text)
+        let value: WorkflowJson | undefined
+        try { value = JSON.parse(fenced?.[1] ?? text) as WorkflowJson }
+        catch {}
+        if (value !== undefined && validate(value)) return finish({ outcome: 'done', value, thread })
+        brief = 'Your last reply did not match the requested result. Return the corrected result from the same work.' + schemaInstruction
+      }
+      if (!retry) return finish({ outcome: 'failed', reason: 'The agent did not return a result that matches the schema.', ...(thread && { thread }) })
+    }
+    throw new WorkflowProblem('The agent exhausted its attempts.')
   }
 
   private requireScope(profile: number, projectId: number | undefined) {

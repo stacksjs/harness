@@ -393,7 +393,8 @@ if (workflowCanPoll) {
                       </div>
                     </details>
                   </div>
-                  <details :if="!entry.child" data-workflow-step-card>
+                  <div :if="!entry.child" data-workflow-step-item>
+                  <details data-workflow-step-card>
                     <summary>
                       <span :text="entry.label"></span>
                       <span data-workflow-status :data-status="entry.handledFailure ? 'handled' : entry.status" :text="entry.word"></span>
@@ -418,6 +419,8 @@ if (workflowCanPoll) {
                       <pre :if="entry.result && !entry.handledFailure" :text="entry.result" tabindex="0" aria-label="Saved step result"></pre>
                     </div>
                   </details>
+                  <a :if="entry.agentHref" :href="entry.agentHref" :aria-label="'Open thread for ' + entry.label" data-workflow-button data-workflow-agent-link>Open thread</a>
+                  </div>
                 </li>
               </template>
             </ol>
@@ -611,6 +614,8 @@ if (workflowCanPoll) {
 [data-workflow-step-dot][data-status=completed] { background: var(--flow-green); }
 [data-workflow-step-dot][data-status=failed] { background: var(--flow-amber); }
 [data-workflow-step-card], [data-workflow-feed] pre { border: 1px solid var(--flow-border); border-radius: 7px; }
+[data-workflow-step-item] { min-width: 0; }
+[data-workflow-agent-link] { margin-block-start: 5px; }
 [data-workflow-step-card] summary { cursor: pointer; padding: 8px 10px; overflow-wrap: anywhere; }
 [data-workflow-step-card] summary [data-workflow-status] { margin-inline-start: 9px; }
 [data-workflow-retry-time], [data-workflow-wake-time] { display: inline-block; margin-inline-start: 9px; color: var(--flow-muted); font-size: 12px; }

@@ -1248,6 +1248,13 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       return [{ sessionId: session.id, commandId, at, payload: turnStarted(session, entry.text, entry.codexSelection, entry.id, entry.freshContext === true, entry.attachments) }]
     }
 
+    case 'thread.turn.interrupt': {
+      const session = state.sessions.get(command.sessionId)
+      const turn = session?.turns.at(-1)
+      if (turn?.id !== command.turnId || turn.status !== 'running') return []
+      return [{ sessionId: command.sessionId, commandId, at, payload: { type: 'turn.interrupted', turnId: turn.id } }]
+    }
+
     case 'session.turn.interrupt': {
       const session = state.sessions.get(command.sessionId)
       if (!session)

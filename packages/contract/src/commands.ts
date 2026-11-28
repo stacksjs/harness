@@ -183,6 +183,7 @@ export type ClientCommand =
  * authorisation to forge assistant text.
  */
 export type InternalCommand =
+  | { type: 'thread.turn.interrupt', sessionId: number, turnId: number }
   | { type: 'thread.snooze.elapsed', sessionId: number, until: number }
   | { type: 'thread.settle.inactive', sessionId: number }
   | { type: 'thread.steer.ready', sessionId: number, turnId: number }

@@ -114,7 +114,7 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
   const retryCleanup = Boolean(detail && cleanupNeedsYou(detail.run))
   const failedCleanup = detail?.steps.find(step => step.kind === 'cleanup' && step.status === 'failed')
   const paused = detail?.run.status === 'paused'
-  const pausedStep = paused ? detail.steps.findLast(step => step.kind === 'step' && step.status === 'failed') : undefined
+  const pausedStep = paused ? detail.steps.findLast(step => (step.kind === 'step' || step.kind === 'agent') && step.status === 'failed') : undefined
   const recovery = detail && (paused || failedCleanup) ? {
     label: failedCleanup ? 'Cleanup failure' : 'Paused workflow',
     title: failedCleanup ? 'Cleanup failed' : pausedStep ? 'Paused at ' + pausedStep.name : 'Paused',
@@ -198,8 +198,10 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       })),
       steps: detail.steps.map(step => ({ ...step,
         label: step.kind === 'cleanup' ? 'Cleanup' : step.name,
-        handledFailure: step.kind === 'step' && step.status === 'completed' && Boolean(step.detail),
-        word: step.kind === 'sleep' && step.status === 'running' ? 'Sleeping'
+        handledFailure: (step.kind === 'step' || step.kind === 'agent') && step.status === 'completed' && Boolean(step.detail),
+        word: step.kind === 'agent' && step.status === 'running' ? 'Agent working'
+          : step.kind === 'agent' && step.status === 'completed' && step.detail ? 'Failure handled'
+          : step.kind === 'sleep' && step.status === 'running' ? 'Sleeping'
           : step.kind === 'sleep' && step.status === 'completed' ? 'Slept'
           : step.kind === 'step' && step.retryAt ? 'Retry scheduled'
           : step.kind === 'step' && step.status === 'completed' && step.detail ? 'Failure handled'
@@ -214,6 +216,9 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
           question: questionsByRun.get(step.childRunId) ?? '',
           href: workflowHref(profile, { ...fields, run: step.childRunId }),
         } : null,
+        agentHref: step.kind === 'agent' && step.sessionId !== null && state.sessions.has(step.sessionId)
+          && state.workspaces.get(state.sessions.get(step.sessionId)!.workspaceId)?.profileId === profile
+          ? '/s/' + step.sessionId + (step.turnId === null ? '' : '#turn-' + step.turnId) : '',
         result: preview(step.result),
         references: references.filter(reference => reference.step === step.name),
       })),

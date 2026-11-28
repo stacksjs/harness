@@ -1,3 +1,4 @@
+import type { ProviderEvent } from '@harness/drivers'
 import type { HarnessServer } from '../src/server'
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { createHash } from 'node:crypto'
@@ -740,6 +741,172 @@ describe('GitLab issue creation', () => {
       process.env.PATH = path
     }
   }, 40_000)
+})
+
+describe('workflow agent steps', () => {
+  const profile = derivedId('agent-profile')
+  const workspace = derivedId('agent-project')
+  const other = derivedId('agent-other')
+  const address = (path: string, selected = profile) => 'http://127.0.0.1:' + port + '/workflows/' + path + '?profile=' + selected
+  const post = (path: string, value: object) => fetch(address(path), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(value),
+  })
+  const read = (id: string, selected = profile) => fetch(address('run', selected) + '&id=' + id).then(response => response.json())
+
+  function fixtures(answer: (prompt: string, number: number) => string | 'hold' | 'fail') {
+    const launched: string[] = []
+    const interrupted: string[] = []
+    const resolveDriver: NonNullable<Parameters<typeof serve>[0]['resolveDriver']> = kind => kind === 'codex' ? {
+      kind,
+      async probe() { return { status: 'ready' } },
+      async create() {
+        const gate = Promise.withResolvers<void>()
+        let active = ''
+        return {
+          async *startTurn({ text }): AsyncIterable<ProviderEvent> {
+            active = text
+            launched.push(text)
+            const reply = answer(text, launched.length)
+            if (reply === 'hold') {
+              await gate.promise
+              return
+            }
+            if (reply === 'fail') {
+              yield { type: 'error', message: 'Fixture provider disconnected.' }
+              return
+            }
+            yield { type: 'assistant-delta', text: reply }
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+          async interrupt() { interrupted.push(active); gate.resolve() },
+          async respondApproval() {},
+          async stop() { gate.resolve() },
+        }
+      },
+    } : null
+    return { launched, interrupted, resolveDriver }
+  }
+
+  async function restart(file: string, resolveDriver: ReturnType<typeof fixtures>['resolveDriver']) {
+    harness.stop()
+    harness = await serve({ port: 0, databasePath: join(dir, 'test.sqlite'), workflowDirectory: file, resolveDriver })
+    port = harness.server.port
+  }
+
+  async function setup(source: string, resolveDriver: ReturnType<typeof fixtures>['resolveDriver']) {
+    await harness.engine.dispatch({ id: 'agent-profile', at: 1, command: { type: 'profile.create', name: 'Agent profile' } })
+    await harness.engine.dispatch({ id: 'agent-other', at: 1, command: { type: 'profile.create', name: 'Other profile' } })
+    const project = join(dir, 'agent-project')
+    mkdirSync(project)
+    await harness.engine.dispatch({ id: 'agent-project', at: 1, command: {
+      type: 'workspace.register', profileId: profile, path: project, trusted: true,
+    } })
+    const file = join(dir, 'agent.ts')
+    writeFileSync(file, source)
+    await restart(file, resolveDriver)
+    return file
+  }
+
+  async function start(workflow: string, key: string, payload?: object) {
+    const response = await post('start', { workflow, key, payload })
+    expect(response.status).toBe(202)
+    return (await response.json()).run.runId as string
+  }
+
+  async function until(id: string, accept: (result: Awaited<ReturnType<typeof read>>) => boolean) {
+    const until = performance.now() + 7500
+    while (performance.now() < until) {
+      const view = await read(id)
+      if (accept(view)) return view
+      await Bun.sleep(30)
+    }
+    throw new Error('Agent workflow did not finish the requested phase: ' + JSON.stringify(await read(id)))
+  }
+
+  it('corrects structured output and continues the same thread after a workflow restart', async () => {
+    const fake = fixtures(prompt => prompt.startsWith('Inspect') ? 'Not JSON.'
+      : prompt.startsWith('Your last reply') ? '{"ok":true}' : 'Prepared the report.')
+    const file = await setup(`
+      export default { name: 'report', version: 1, async run(input, { agent, ask }) {
+        const analysis = await agent('Inspect fixture', {
+          brief: 'Inspect the sample.', project: ${workspace}, driver: 'codex',
+          returns: { type: 'object', properties: { ok: { const: true } }, required: ['ok'] },
+        })
+        const decision = await ask('Review output', { title: 'Continue the report?', choices: ['Yes', 'No'] })
+        const report = await agent('Write report', { thread: analysis.thread, brief: 'Summarize the approved result.' })
+        return { analysis: analysis.value, report: report.value, decision: decision?.choice }
+      } }
+    `, fake.resolveDriver)
+    const id = await start('report', 'report')
+    const ready = await until(id, view => view.questions.length === 1 && view.run.status === 'waiting')
+    const analysis = ready.steps.find(step => step.kind === 'agent')
+    expect(analysis).toMatchObject({ name: 'Inspect fixture', status: 'completed', attempts: 2, turnId: 2, result: { ok: true } })
+    const thread = analysis.sessionId
+    expect(fake.launched).toHaveLength(2)
+    expect(harness.engine.current.sessions.size).toBe(1)
+    expect((await post('signal', { runId: id, wait: 'Inspect fixture', value: 'forged' })).status).toBe(409)
+    expect((await read(id, other)).error).toBeDefined()
+    await restart(file, fake.resolveDriver)
+    expect((await post('signal', { runId: id, wait: 'Review output', value: { choice: 'Yes' } })).ok).toBe(true)
+    const done = await until(id, view => view.run.status === 'completed')
+    expect(done.run.result).toEqual({ analysis: { ok: true }, report: 'Prepared the report.', decision: 'Yes' })
+    expect(done.steps.find(step => step.name === 'Write report')).toMatchObject({ kind: 'agent', sessionId: thread, turnId: 3, attempts: 1 })
+    expect(fake.launched).toHaveLength(3)
+    expect(harness.engine.current.sessions.size).toBe(1)
+    const browserView = await fetch(address('view') + '&run=' + id).then(response => response.json())
+    expect(browserView.detail.steps.find(step => step.name === 'Write report').agentHref).toBe('/s/' + thread + '#turn-3')
+    const threadPage = await fetch('http://127.0.0.1:' + port + '/s/' + thread).then(response => response.text())
+    expect(threadPage).toContain('data-workflow-origin')
+    expect(threadPage).toContain('run=' + id)
+  }, 16000)
+
+  it('recovers an interrupted provider turn with one fresh attempt and retires the original turn', async () => {
+    const fake = fixtures((_prompt, count) => count === 1 ? 'hold' : 'Recovered output.')
+    const file = await setup(`
+      export default { name: 'recover', version: 1, async run(input, { agent }) {
+        return (await agent('Run checks', { brief: 'Run fixture checks.', project: ${workspace}, driver: 'codex' })).value
+      } }
+    `, fake.resolveDriver)
+    const id = await start('recover', 'recover')
+    const running = await until(id, view => view.run.status === 'waiting' && fake.launched.length === 1)
+    const oldThread = running.steps[0].sessionId
+    await restart(file, fake.resolveDriver)
+    const done = await until(id, view => view.run.status === 'completed')
+    expect(done.run.result).toBe('Recovered output.')
+    expect(done.steps[0]).toMatchObject({ kind: 'agent', attempts: 2, turnId: 1 })
+    expect(done.steps[0].sessionId).not.toBe(oldThread)
+    expect(harness.engine.current.sessions.get(oldThread)?.turns[0]?.status).toBe('interrupted')
+    expect(fake.launched).toHaveLength(2)
+  }, 16000)
+
+  it('drops the worker while agents wait and stops only workflow-owned turns on cancellation or timeout', async () => {
+    const fake = fixtures(() => 'hold')
+    await setup(`
+      export default [
+        { name: 'hold', version: 1, async run(input, { agent }) {
+          return agent('Working', { brief: 'Hold ' + input.key, project: ${workspace}, driver: 'codex' })
+        } },
+        { name: 'timeout', version: 1, async run(input, { agent }) {
+          return agent.try('Time limited', { brief: 'Time limited fixture.', project: ${workspace}, driver: 'codex', timeout: '1.5 seconds' })
+        } },
+        { name: 'tick', version: 1, run() { return 'ready' } },
+      ]
+    `, fake.resolveDriver)
+    const holds = await Promise.all([1, 2, 3, 4].map(key => start('hold', String(key), { key })))
+    await Promise.all(holds.map((id, index) => until(id, view => view.run.status === 'waiting' && fake.launched.includes('Hold ' + (index + 1)))))
+    const tick = await start('tick', 'tick')
+    await until(tick, view => view.run.status === 'completed')
+    expect((await post('cancel', { id: holds[0] })).ok).toBe(true)
+    const timed = await start('timeout', 'timeout')
+    const timedOut = await until(timed, view => view.run.status === 'completed')
+    expect(timedOut.run.result).toMatchObject({ outcome: 'failed', reason: 'The agent ran out of time.' })
+    expect(fake.interrupted.sort()).toEqual(['Hold 1', 'Time limited fixture.'])
+    for (const id of holds.slice(1)) {
+      const view = await read(id)
+      expect(view.run.status).toBe('waiting')
+      expect(harness.engine.current.sessions.get(view.steps[0].sessionId)?.turns[0]?.status).toBe('running')
+    }
+  }, 16000)
 })
 
 describe('durable workflow signals', () => {

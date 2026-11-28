@@ -321,6 +321,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       return { ...command, path }
     },
   })
+  let workflowTurnChanged: (() => void) | undefined
   const runtime = new ProviderRuntime({
     engine,
     resolve: options.resolveDriver,
@@ -351,6 +352,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     // than appearing all at once when the turn ends.
     onEvents(events) {
       broadcast(events)
+      if (events.some(event => ['turn.completed', 'turn.failed', 'turn.interrupted'].includes(event.payload.type))) workflowTurnChanged?.()
       for (const event of events) {
         if (event.payload.type === 'turn.steer.resolved') advanceFollowUps(event.sessionId)
         if (event.payload.type === 'input.resolved' || event.payload.type === 'turn.interrupted'
@@ -1967,8 +1969,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const allowWorkflowWebhooks = options.workflowWebhooks !== false && process.env.HARNESS_WORKFLOW_WEBHOOKS !== '0'
   const workflowLocation = options.workflowDirectory ?? process.env.HARNESS_WORKFLOWS
   const workflows = workflowLocation
-    ? await (await import('./workflows/runner')).WorkflowRunner.open(workflowLocation, databasePath, () => engine.current)
+    ? await (await import('./workflows/runner')).WorkflowRunner.open(workflowLocation, databasePath, () => engine.current,
+      (await import('./workflows/agent-runtime')).workflowAgentRuntime(engine, id => store.readCommand(id), broadcast, startAcceptedTurn,
+        (session, turn) => runtime.interrupt(session, turn)))
     : null
+  if (workflows) workflowTurnChanged = () => queueMicrotask(() => workflows.wake())
 
   // The second parameter is the route-path string union; this server routes in
   // `fetch`, so it has none.
@@ -2644,6 +2649,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           remoteEnabled: access !== null,
           canLaunchWorkspaceEditor,
           workflowsEnabled: canLaunchWorkspaceEditor && workflows !== null,
+          workflowOrigin: canLaunchWorkspaceEditor && id && engine.current.sessions.has(id) && workflows
+            ? workflows.agentOrigin(engine.current.workspaces.get(engine.current.sessions.get(id)!.workspaceId)?.profileId ?? 0, id)
+            : undefined,
         }
         // The rendered inputs include socket origin and editor permissions.
         // Extra query parameters and different spellings of the same inputs
