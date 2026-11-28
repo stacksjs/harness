@@ -1129,6 +1129,7 @@ defineClientPayload({
           <span class="inline-block size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
         </button>
       </header>
+      <p data-keybinding-status role="status" aria-live="polite" class="m-0 text-[12px] text-neutral-600 dark:text-neutral-300" :hidden="settingsSelection() !== 'keybindings'" :text="keybindingStatus()"></p>
       <div data-settings-panel ref="settingsPanelBox">
       <section :hidden="settingsSelection() !== 'notifications'" data-settings-pane>
         <h3 data-settings-section="notifications" tabindex="-1">Notifications</h3>
@@ -1171,7 +1172,6 @@ defineClientPayload({
       <section :hidden="settingsSelection() !== 'keybindings'" data-settings-pane>
         <h3 data-settings-section="keybindings" tabindex="-1">Keyboard</h3>
         <p class="mb-3 text-[12px] text-neutral-600 dark:text-neutral-300">Shortcuts apply to this browser only. Use Change to record a shortcut, or Unassign to free it for another command.</p>
-        <p data-keybinding-status role="status" aria-live="polite" class="sticky top-0 z-10 bg-white text-[12px] text-neutral-600 dark:bg-neutral-900 dark:text-neutral-300" :text="keybindingStatus()"></p>
         <ul data-keybinding-list class="my-0 list-none">
           @foreach(keybindings as binding)
             <li data-keybinding-row="{{ binding.id }}" class="flex flex-wrap gap-3 items-center py-2 border-b border-black/5 dark:border-white/10">

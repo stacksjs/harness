@@ -1439,11 +1439,11 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 }
 [data-settings-modal]::backdrop { background: rgb(19 26 40 / 29%); backdrop-filter: blur(2px); }
 [data-settings-shell] {
-  display: grid; grid-template: auto minmax(0, 1fr) / 14rem minmax(0, 1fr);
+  display: grid; grid-template: auto auto minmax(0, 1fr) / 14rem minmax(0, 1fr);
   height: 100%;
 }
 [data-settings-header] { grid-area: 1 / 2; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--workspace-line); }
-[data-settings-navigation] { background: var(--workspace-navigation); grid-area: 1 / 1 / 3 / 2; display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; min-height: 0; overflow: auto; border-inline-end: 1px solid var(--workspace-line); }
+[data-settings-navigation] { background: var(--workspace-navigation); grid-area: 1 / 1 / 4 / 2; display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; min-height: 0; overflow: auto; border-inline-end: 1px solid var(--workspace-line); }
 [data-settings-navigation] button:not([hidden]) { display: flex; align-items: center; gap: 8px; min-height: 36px; padding-inline: 8px; text-align: start; font-size: 13px; border-radius: 6px; }
 [data-settings-navigation] button:is(:hover, :focus-visible, [aria-current="page"]) { background: var(--workspace-hover); }
 [data-settings-search] {
@@ -1452,7 +1452,9 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
   background: var(--workspace-surface); border: 1px solid var(--workspace-line); border-radius: 6px;
 }
 [data-settings-empty] { padding: 6px; font-size: 12px; overflow-wrap: anywhere; }
-[data-settings-panel] { grid-area: 2 / 2; min-height: 0; overflow: auto; padding: 20px 24px; }
+[data-keybinding-status] { grid-area: 2 / 2; overflow-wrap: anywhere; }
+[data-keybinding-status]:not(:empty) { padding: 8px 16px; background: var(--workspace-surface); border-block-end: 1px solid var(--workspace-line); }
+[data-settings-panel] { grid-area: 3 / 2; min-height: 0; overflow: auto; padding: 20px 24px; }
 [data-settings-pane] { max-width: 42rem; margin-inline: auto; }
 [data-settings-section] { width: fit-content; margin-block-end: 16px; font-size: 18px; font-weight: 650; outline-offset: 3px; }
 [data-settings-panel] select { min-height: 34px; }

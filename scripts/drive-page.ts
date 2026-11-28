@@ -1461,6 +1461,19 @@ await searchRow.getByRole('button', { name: 'Reset' }).click()
 await page.waitForFunction(() => (document.querySelector('[data-keybinding-status]')?.textContent ?? '').includes('already belongs to Find in thread'))
 check('a default shortcut already reused by another command cannot be restored',
   (await searchChord.textContent())?.trim() === 'Unassigned')
+for (const [width, height] of [[1280, 800], [360, 800]] as const) {
+  await page.setViewportSize({ width, height })
+  check(`shortcut feedback stays above the scrolled list at ${width}×${height}`, await settingsDialog.evaluate((dialog) => {
+    const panel = dialog.querySelector('[data-settings-panel]')
+    const status = dialog.querySelector('[data-keybinding-status]')
+    if (!panel || !status) return false
+    panel.scrollTop = panel.scrollHeight
+    const feedback = status.getBoundingClientRect()
+    return panel.scrollTop > 0 && feedback.height > 0 && feedback.bottom <= panel.getBoundingClientRect().top + 1
+  }))
+  await capture(`settings-shortcut-conflict-${width}x${height}`)
+}
+await page.setViewportSize({ width: 1280, height: 800 })
 await settingsDialog.getByRole('button', { name: 'Close settings' }).click()
 await page.waitForURL(settingsReturn)
 await headerTerminal.focus()
