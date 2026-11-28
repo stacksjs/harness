@@ -1339,6 +1339,174 @@ describe('durable workflow signals', () => {
   }, 17000)
 })
 
+describe('automatic workflow recovery', () => {
+  const profile = derivedId('recovery-profile')
+  const endpoint = (path: string) => 'http://127.0.0.1:' + port + '/workflows/' + path + '?profile=' + profile
+  const post = (path: string, body: object) => fetch(endpoint(path), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  const read = (id: string) => fetch(endpoint('run') + '&id=' + id).then(response => response.json())
+
+  async function setup(source: string) {
+    await harness.engine.dispatch({ id: 'recovery-profile', at: 1, command: { type: 'profile.create', name: 'Recovery fixture' } })
+    const file = join(dir, 'recovery.ts')
+    writeFileSync(file, source)
+    await restart(file)
+    return file
+  }
+
+  async function restart(file: string) {
+    harness.stop()
+    harness = await serve({ port: 0, databasePath: join(dir, 'test.sqlite'), workflowDirectory: file })
+    port = harness.server.port
+  }
+
+  async function start(workflow: string, key: string) {
+    const response = await post('start', { workflow, key })
+    expect(response.status).toBe(202)
+    return (await response.json()).run.runId as string
+  }
+
+  async function until(id: string, condition: (view: Awaited<ReturnType<typeof read>>) => boolean) {
+    const deadline = performance.now() + 4000
+    while (performance.now() < deadline) {
+      const view = await read(id)
+      if (condition(view)) return view
+      await Bun.sleep(25)
+    }
+    throw new Error('Workflow did not reach the expected recovery state.')
+  }
+
+  it('persists the default backoff through restart and exhausts it without replaying completed steps', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const gate = join(dir, 'success')
+      const log = join(dir, 'prepare')
+      const file = await setup(`
+        import { appendFileSync, existsSync } from 'node:fs'
+        export default [
+          { name: 'job', version: 1, async run(input, { step }) {
+            await step('Prepare', () => appendFileSync(${JSON.stringify(log)}, 'once'))
+            return step('Try', () => {
+              if (!existsSync(${JSON.stringify(gate)})) throw new Error('Fixture failure')
+              return 23
+            })
+          } },
+          { name: 'tick', version: 1, run() { return null } },
+        ]
+      `)
+      const id = await start('job', 'job')
+      for (const [index, minutes] of [5, 20, 80, 0].entries()) {
+        const paused = await until(id, view => view.run.status === 'paused' && view.steps[1]?.attempts === index + 1)
+        expect(paused.run.pauses).toBe(index + 1)
+        const due = minutes ? now + minutes * 60_000 : null
+        expect(paused.run.resumesAt).toBe(due === null ? null : new Date(due).toISOString())
+        if (due === null) break
+        if (index === 0) {
+          now = due - 1
+          await restart(file)
+          expect((await read(id)).run.resumesAt).toBe(paused.run.resumesAt)
+          expect((await read(id)).steps[1].attempts).toBe(1)
+        }
+        now = due
+        await start('tick', 'tick-' + index)
+      }
+      now += 86_400_000
+      writeFileSync(gate, '')
+      await start('tick', 'exhausted')
+      expect((await read(id)).run.status).toBe('paused')
+      expect((await post('resume', { id })).status).toBe(200)
+      const done = await until(id, view => view.run.status === 'completed')
+      expect(done.run).toMatchObject({ pauses: 0, resumesAt: null, result: 23 })
+      expect(done.steps.map(step => step.attempts)).toEqual([1, 5])
+      expect(readFileSync(log, 'utf8')).toBe('once')
+    }
+    finally { clock.mockRestore() }
+  }, 16000)
+
+  it('resets the schedule only on fresh progress and supports manual-only definitions', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const gate = join(dir, 'next')
+      await setup(`
+        import { existsSync } from 'node:fs'
+        export default [
+          { name: 'custom', version: 1, resumeAfterMs: [2500, 10000], async run(input, { step }) {
+            await step('First', () => { if (!existsSync(${JSON.stringify(gate)})) throw new Error('Before progress') })
+            return step('Second', () => { throw new Error('After progress') })
+          } },
+          { name: 'held', version: 1, resumeAfterMs: [], run() { throw new Error('Keep paused') } },
+          { name: 'tick', version: 1, run() { return null } },
+        ]
+      `)
+      const id = await start('custom', 'custom')
+      const held = await start('held', 'held')
+      await until(id, view => view.run.status === 'paused')
+      expect((await until(held, view => view.run.status === 'paused')).run.resumesAt).toBeNull()
+      writeFileSync(gate, '')
+      now += 2500
+      await start('tick', 'progress')
+      const progressed = await until(id, view => view.run.status === 'paused' && view.steps.length === 2)
+      expect(progressed.run).toMatchObject({ pauses: 1, resumesAt: new Date(now + 2500).toISOString() })
+      expect(progressed.steps.map(step => step.attempts)).toEqual([2, 1])
+      expect((await post('cancel', { id })).status).toBe(200)
+      now += 60_000
+      await start('tick', 'after-cancel')
+      expect((await read(id)).run).toMatchObject({ status: 'cancelled', resumesAt: null })
+      expect((await read(held)).run).toMatchObject({ status: 'paused', pauses: 1, resumesAt: null })
+    }
+    finally { clock.mockRestore() }
+  }, 14000)
+
+  it('automatically recovers exhausted cleanup using the original outcome and policy', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const gate = join(dir, 'ready')
+      const body = join(dir, 'body')
+      const source = `
+        import { appendFileSync, existsSync } from 'node:fs'
+        export default [
+          { name: 'cleanup', version: 1, resumeAfterMs: [60000], run() {
+            appendFileSync(${JSON.stringify(body)}, 'once')
+            return 17
+          }, onEnd() {
+            if (!existsSync(${JSON.stringify(gate)})) throw new Error('Fixture failure')
+          } },
+          { name: 'tick', version: 1, run() { return null } },
+        ]
+      `
+      const file = await setup(source)
+      const id = await start('cleanup', 'cleanup')
+      for (const [index, delay] of [2000, 4000, 8000].entries()) {
+        await until(id, view => view.steps.some(step => step.kind === 'cleanup' && step.status === 'failed' && step.attempts === index + 1))
+        now += delay
+        await start('tick', 'cleanup-' + index)
+      }
+      const paused = await until(id, view => view.run.status === 'paused')
+      const due = now + 60_000
+      expect(paused.run).toMatchObject({ pauses: 1, resumesAt: new Date(due).toISOString(), result: null })
+      const changed = join(dir, 'changed.ts')
+      writeFileSync(changed, source.replace('resumeAfterMs: [60000]', 'resumeAfterMs: [20000]'))
+      writeFileSync(gate, '')
+      now = due
+      await restart(changed)
+      const unavailable = await read(id)
+      expect(unavailable.run).toMatchObject({ status: 'paused', definitionUnavailable: true, resumesAt: null })
+      expect(unavailable.steps.find(step => step.kind === 'cleanup')?.attempts).toBe(4)
+      expect((await post('resume', { id })).status).toBe(409)
+      await restart(file)
+      const done = await until(id, view => view.run.status === 'completed')
+      expect(done.run).toMatchObject({ pauses: 0, result: 17 })
+      expect(done.steps.find(step => step.kind === 'cleanup')).toMatchObject({ status: 'completed', attempts: 5 })
+      expect(readFileSync(body, 'utf8')).toBe('once')
+    }
+    finally { clock.mockRestore() }
+  }, 16000)
+})
+
 describe('manual workflows', () => {
   it.skipIf(process.platform === 'win32')('resumes the original issue write across restart and account or version changes', async () => {
     const initialDefinitions = join(dir, 'definitions')

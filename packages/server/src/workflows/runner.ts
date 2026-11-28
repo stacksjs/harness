@@ -60,6 +60,7 @@ export class WorkflowRunner {
   private readonly active = new Map<string, { controller: AbortController, cleanup: WorkflowOutcome | null }>()
   private readonly waitChecks = new Map<string, () => void>()
   private readonly store: WorkflowStore
+  private readonly recoveryVersions: string
   private readonly receipts: PullRequestReplyReceipts
   private readonly trackers: TrackerPoll[]
   private readonly trackerAbort = new AbortController()
@@ -74,6 +75,8 @@ export class WorkflowRunner {
     private readonly loaded: Awaited<ReturnType<typeof loadWorkflowDefinitions>>,
   ) {
     this.store = new WorkflowStore(databasePath)
+    this.recoveryVersions = JSON.stringify([...loaded.definitions.values()].flatMap(versions =>
+      [...versions.values()].map(definition => [definition.name, definition.version, definition.revision])))
     const current = [...loaded.definitions.values()].map(versions => this.latest(versions))
     this.schedules = current.flatMap(definition => definition.schedules.filter(schedule => schedule.enabled !== false)
       .map(schedule => ({ key: scheduleKey(definition.name, schedule, this.zone), definition, schedule })))
@@ -104,6 +107,18 @@ export class WorkflowRunner {
     return [...versions.values()].reduce((latest, definition) => definition.version > latest.version ? definition : latest)
   }
 
+  private registered(row: Parameters<typeof presentRun>[0]) {
+    const definition = this.loaded.definitions.get(row.name)?.get(row.version)
+    return definition?.revision === row.revision ? definition : undefined
+  }
+
+  private runView(row: Parameters<typeof presentRun>[0]) {
+    const run = presentRun(row)
+    const unavailable = (run.status === 'paused' || (run.status === 'cancelled' && run.cleanup?.status === 'failed'))
+      && !this.registered(row)
+    return unavailable ? { ...run, resumesAt: null, definitionUnavailable: true } : { ...run, definitionUnavailable: false }
+  }
+
   list(profile: number, includeSkipped = false) {
     return {
       workflows: [...this.loaded.definitions.values()].map(versions => {
@@ -122,7 +137,7 @@ export class WorkflowRunner {
           .map(({ trigger, status }) => ({ id: trigger.id, kind: trigger.kind, status }))
         return { name: current.name, version: current.version, triggers, trackerTriggers }
       }),
-      runs: this.store.list(profile, includeSkipped).map(presentRun),
+      runs: this.store.list(profile, includeSkipped).map(row => this.runView(row)),
       problems: this.loaded.problems,
     }
   }
@@ -154,7 +169,7 @@ export class WorkflowRunner {
     const row = this.store.run(profile, id)
     if (!row) return null
     const questions = this.store.waits.questions(profile, Date.now(), id)
-    return { run: presentRun(row), steps: this.store.steps(id), references: this.store.references(id), questions }
+    return { run: this.runView(row), steps: this.store.steps(id), references: this.store.references(id), questions }
   }
 
   questions(profile: number) {
@@ -181,7 +196,7 @@ export class WorkflowRunner {
     if (typeof input?.workflow !== 'string' || !workflowName.test(input.workflow) || typeof input.key !== 'string'
       || !input.key.trim() || input.key.length > 200 || /\p{Cc}/u.test(input.key)) return { error: 'invalid' as const }
     const existing = this.store.findStart(profile, input.workflow, input.key)
-    if (existing) return { run: presentRun(this.store.run(profile, existing.id) ?? existing), replayed: true }
+    if (existing) return { run: this.runView(this.store.run(profile, existing.id) ?? existing), replayed: true }
     const versions = this.loaded.definitions.get(input.workflow)
     if (!versions) return { error: 'missing' as const }
     let payload: string
@@ -190,17 +205,17 @@ export class WorkflowRunner {
     const definition = this.latest(versions)
     const started = this.store.start(profile, definition, input.key, payload, Date.now())
     queueMicrotask(() => this.wake())
-    return { run: presentRun(started.row), replayed: started.replayed }
+    return { run: this.runView(started.row), replayed: started.replayed }
   }
 
   resume(profile: number, id: string) {
     const row = this.store.run(profile, id)
     if (!row) return { error: 'missing' as const }
-    if (this.loaded.definitions.get(row.name)?.get(row.version)?.revision !== row.revision) return { error: 'conflict' as const }
+    if (!this.registered(row)) return { error: 'conflict' as const }
     const resumed = this.store.resume(profile, id, Date.now())
     if (!resumed) return { error: 'conflict' as const }
     queueMicrotask(() => this.wake())
-    return { run: presentRun(resumed) }
+    return { run: this.runView(resumed) }
   }
 
   cancel(profile: number, id: string, reason = 'Cancelled by the host user.') {
@@ -210,7 +225,7 @@ export class WorkflowRunner {
     if (row.status !== 'cancelled') return { error: 'conflict' as const }
     for (const run of cancelled) this.active.get(run)?.controller.abort()
     queueMicrotask(() => this.wake())
-    return { run: presentRun(row) }
+    return { run: this.runView(row) }
   }
 
   wake() {
@@ -232,13 +247,13 @@ export class WorkflowRunner {
       this.scanTrackers(now)
       const remaining = concurrency - this.active.size
       if (remaining < 1) return
+      this.store.resumeDue(now, this.recoveryVersions, remaining)
       for (const row of this.store.eligible(now, remaining)) {
         const cleanup = row.cleanup_outcome
         if (this.active.has(row.id) || !this.store.claim(row.id, this.owner, now, now + leaseMs, cleanup)) continue
         const controller = new AbortController()
         this.active.set(row.id, { controller, cleanup })
-        const registered = this.loaded.definitions.get(row.name)?.get(row.version)
-        const definition = registered?.revision === row.revision ? registered : undefined
+        const definition = this.registered(row)
         const tracked = row.start_key.startsWith('\ntracker:')
         const project = row.project_id ?? undefined
         const task = cleanup
@@ -441,7 +456,7 @@ export class WorkflowRunner {
       if (!signal.aborted) {
         const reason = error instanceof WorkflowProblem || error instanceof WorkflowEnd
           ? error.message : 'A workflow step failed. Review the definition and resume.'
-        this.store.finish(id, this.owner, error instanceof WorkflowEnd ? error.status : 'paused', Date.now(), reason, null)
+        this.store.finish(id, this.owner, error instanceof WorkflowEnd ? error.status : 'paused', Date.now(), reason, null, definition?.resumeAfterMs)
       }
     }
     finally {
@@ -491,6 +506,7 @@ export class WorkflowRunner {
       if (!signal.aborted) this.store.finishCleanup(id, this.owner, outcome, Date.now(), {
         detail: error instanceof WorkflowProblem ? error.message : 'Workflow cleanup failed. Check its definition before retrying.',
         retryable: true,
+        resumeAfterMs: definition.resumeAfterMs,
       })
     }
   }

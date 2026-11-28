@@ -50,6 +50,7 @@ export interface WorkflowDefinition {
   schedules?: WorkflowSchedule[]
   webhooks?: WorkflowWebhook[]
   trackerTriggers?: WorkflowTrackerTrigger[]
+  resumeAfterMs?: readonly number[]
   run: (input: unknown, context: WorkflowContext) => unknown
   onEnd?: (input: unknown, end: WorkflowEndContext, context: WorkflowStepContext) => unknown
 }
@@ -59,7 +60,10 @@ export type LoadedWorkflow = WorkflowDefinition & {
   schedules: WorkflowSchedule[]
   webhooks: WorkflowWebhook[]
   trackerTriggers: WorkflowTrackerTrigger[]
+  resumeAfterMs: readonly number[]
 }
+
+const defaultResumeAfterMs = [5, 20, 80].map(minutes => minutes * 60_000)
 
 class DefinitionProblem extends Error {}
 
@@ -110,9 +114,14 @@ export async function loadWorkflowDefinitions(location: string) {
           if (typeof definition.onEnd !== 'function') throw new DefinitionProblem('Workflow cleanup needs an onEnd function.')
           hash.update('\0').update(definition.onEnd.toString())
         }
+        const resumeAfterMs = definition.resumeAfterMs ?? defaultResumeAfterMs
+        if (!Array.isArray(resumeAfterMs) || [...resumeAfterMs].some(delay =>
+          !Number.isSafeInteger(delay) || delay < 0 || !Number.isFinite(new Date(Date.now() + delay).getTime())))
+          throw new DefinitionProblem('Workflow resume delays must be nonnegative milliseconds.')
+        if (definition.resumeAfterMs !== undefined) hash.update('\0resume-after:').update(JSON.stringify(resumeAfterMs))
         const revision = hash.digest('hex')
         try {
-          validated.push({ ...definition as WorkflowDefinition, revision, schedules: readSchedules(definition.schedules),
+          validated.push({ ...definition as WorkflowDefinition, revision, resumeAfterMs: [...resumeAfterMs], schedules: readSchedules(definition.schedules),
             webhooks: readWebhooks(definition.webhooks), trackerTriggers: readTrackerTriggers(definition.trackerTriggers),
           })
         }

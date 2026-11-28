@@ -66,10 +66,11 @@ export class WorkflowWaitStore {
   }
 
   private wake(row: Pick<WaitRow, 'run_id' | 'name'>, outcome: WaitOutcome, now: number) {
-    this.db.query('UPDATE harness_workflow_waits SET outcome = ?, resolved_at = ? WHERE run_id = ? AND name = ? AND outcome IS NULL')
-      .run(JSON.stringify(outcome), now, row.run_id, row.name)
-    this.db.query(`UPDATE harness_workflow_runs SET status = 'running', detail = NULL, updated_at = ?
-      WHERE id = ? AND status = 'waiting'`).run(now, row.run_id)
+    const resolved = this.db.query('UPDATE harness_workflow_waits SET outcome = ?, resolved_at = ? WHERE run_id = ? AND name = ? AND outcome IS NULL')
+      .run(JSON.stringify(outcome), now, row.run_id, row.name).changes
+    if (!resolved) return
+    this.db.query(`UPDATE harness_workflow_runs SET status = 'running', detail = CASE WHEN status = 'waiting' THEN NULL ELSE detail END,
+      updated_at = ?, pauses = 0 WHERE id = ? AND status IN ('waiting', 'running')`).run(now, row.run_id)
   }
 
   openChild(id: string, name: string, profile: number, now: number) {
