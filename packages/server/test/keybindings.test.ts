@@ -82,7 +82,7 @@ describe('the keyboard registry', () => {
     expect(web.save('modelPicker.jump.1', 'Alt+7').ok).toBe(true)
     expect(matchCommand(web.read().bindings, press({ key: '1', meta: true }))).toBe('thread.jump.1')
     expect(matchCommand(web.read().bindings, press({ key: '7', alt: true }), { modelPickerOpen: true })).toBe('modelPicker.jump.1')
-    expect(web.reset('thread.jump.1').bindings['thread.jump.1']).toBe('')
+    expect(web.reset('thread.jump.1')).toMatchObject({ ok: true, resolved: { bindings: { 'thread.jump.1': '' } } })
   })
 
   it('parses modifier spellings and folds key case', () => {
@@ -298,7 +298,7 @@ describe('the override store', () => {
     expect(store.read().bindings['terminal.close']).toBe('Mod+W')
     expect(store.save('terminal.close', 'Alt+Shift+W').ok).toBe(true)
     expect(store.read().overrides).toEqual({ 'terminal.close': 'Alt+Shift+W' })
-    expect(store.reset('terminal.close').bindings['terminal.close']).toBe('Mod+W')
+    expect(store.reset('terminal.close')).toMatchObject({ ok: true, resolved: { bindings: { 'terminal.close': 'Mod+W' } } })
   })
 
   it('saves, reports, and resets one binding', () => {
@@ -312,7 +312,8 @@ describe('the override store', () => {
     expect(JSON.parse(storage.value!)).toEqual({ 'thread.search': 'Mod+Shift+K' })
     expect(store.read().bindings['thread.search']).toBe('Mod+Shift+K')
 
-    expect(store.reset('thread.search').overrides).toEqual({})
+    expect(store.reset('thread.search')).toMatchObject({ ok: true })
+    expect(store.read().overrides).toEqual({})
     // An empty table is removed rather than written as `{}`.
     expect(storage.value).toBeNull()
   })
@@ -342,10 +343,30 @@ describe('the override store', () => {
     expect(storage.value).toBeNull()
   })
 
+  it('frees a default chord, persists the unassignment and restores without stealing another binding', () => {
+    const storage = fakeStorage()
+    const store = createKeybindingStore(storage)
+    const key = press({ code: 'KeyK', meta: true })
+    expect(matchCommand(store.unassign('thread.search').bindings, key)).toBeNull()
+    expect(storage.value).toBe('{"thread.search":""}')
+    expect(createKeybindingStore(storage).read().overrides).toEqual({ 'thread.search': '' })
+    expect(store.save('transcript.find', 'Mod+K').ok).toBe(true)
+    expect(matchCommand(store.read().bindings, key)).toBe('transcript.find')
+    expect(store.reset('thread.search')).toMatchObject({
+      ok: false, reason: 'conflict', command: { id: 'transcript.find' },
+    })
+    expect(store.read().overrides).toEqual({ 'thread.search': '', 'transcript.find': 'Mod+K' })
+    expect(store.reset('transcript.find').ok).toBe(true)
+    expect(store.reset('thread.search').ok).toBe(true)
+    expect(matchCommand(store.read().bindings, key)).toBe('thread.search')
+    expect(storage.value).toBeNull()
+  })
+
   it('keeps every other override when one is reset', () => {
     const storage = fakeStorage(JSON.stringify({ 'thread.search': 'Mod+Shift+K', 'settings.open': 'Mod+Alt+,' }))
     const store = createKeybindingStore(storage)
-    expect(store.reset('thread.search').overrides).toEqual({ 'settings.open': 'Mod+Alt+,' })
+    expect(store.reset('thread.search')).toMatchObject({ ok: true })
+    expect(store.read().overrides).toEqual({ 'settings.open': 'Mod+Alt+,' })
     expect(store.resetAll().overrides).toEqual({})
     expect(store.read().bindings).toEqual(defaultKeybindings())
   })
@@ -367,5 +388,10 @@ describe('the override store', () => {
     expect(store.read().bindings).toEqual(defaultKeybindings())
     // An unwritable store still answers the save; it just cannot keep it.
     expect(store.save('thread.search', 'Mod+Shift+K').ok).toBe(true)
+    expect(store.read().bindings['thread.search']).toBe('Mod+Shift+K')
+    expect(store.unassign('thread.search').bindings['thread.search']).toBe('')
+    expect(store.read().overrides).toEqual({ 'thread.search': '' })
+    expect(store.reset('thread.search').ok).toBe(true)
+    expect(store.read().bindings['thread.search']).toBe('Mod+K')
   })
 })

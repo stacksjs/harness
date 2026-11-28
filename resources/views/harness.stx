@@ -1170,7 +1170,8 @@ defineClientPayload({
       --}}
       <section :hidden="settingsSelection() !== 'keybindings'" data-settings-pane>
         <h3 data-settings-section="keybindings" tabindex="-1">Keyboard</h3>
-        <p class="mb-3 text-[12px] text-neutral-600 dark:text-neutral-300">Shortcuts apply to this browser only. Choose Change, then press the new chord with at least one modifier. Esc keeps the current one.</p>
+        <p class="mb-3 text-[12px] text-neutral-600 dark:text-neutral-300">Shortcuts apply to this browser only. Use Change to record a shortcut, or Unassign to free it for another command.</p>
+        <p data-keybinding-status role="status" aria-live="polite" class="sticky top-0 z-10 bg-white text-[12px] text-neutral-600 dark:bg-neutral-900 dark:text-neutral-300" :text="keybindingStatus()"></p>
         <ul data-keybinding-list class="my-0 list-none">
           @foreach(keybindings as binding)
             <li data-keybinding-row="{{ binding.id }}" class="flex flex-wrap gap-3 items-center py-2 border-b border-black/5 dark:border-white/10">
@@ -1179,14 +1180,16 @@ defineClientPayload({
                 <span class="block font-medium text-[13px]">{{ binding.label }}</span>
                 <span class="block text-[12px] text-neutral-600 dark:text-neutral-300">{{ binding.description }}</span>
               </span>
-              <kbd data-keybinding-chord :text="chordLabel('{{ binding.id }}')" class="shrink-0 px-[6px] py-[1px] font-mono leading-[18px] text-[12px] border border-black/10 rounded-[5px] dark:border-white/15 opacity-70">{{ binding.other }}</kbd>
-              <button type="button" data-keybinding-record data-command="{{ binding.id }}" :aria-pressed="recordingKeybinding() === '{{ binding.id }}' ? 'true' : 'false'" @click="recordKeybinding('{{ binding.id }}')" :text="recordingKeybinding() === '{{ binding.id }}' ? 'Press keys…' : 'Change'" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Change</button>
-              <button type="button" data-keybinding-reset data-command="{{ binding.id }}" :disabled="!keybindingOverrides()['{{ binding.id }}']" @click="resetKeybinding('{{ binding.id }}')" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Reset</button>
+              <kbd data-keybinding-chord :text="chordLabel('{{ binding.id }}') || 'Unassigned'" class="shrink-0 px-[6px] py-[1px] font-mono leading-[18px] text-[12px] border border-black/10 rounded-[5px] dark:border-white/15 opacity-70">{{ binding.other || 'Unassigned' }}</kbd>
+              <span class="flex flex-wrap gap-2 items-center">
+                <button type="button" data-keybinding-record data-command="{{ binding.id }}" :aria-pressed="recordingKeybinding() === '{{ binding.id }}' ? 'true' : 'false'" @click="recordKeybinding('{{ binding.id }}')" :text="recordingKeybinding() === '{{ binding.id }}' ? 'Press keys…' : 'Change'" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Change</button>
+                <button type="button" data-keybinding-unassign :disabled="!keybindingTable()?.bindings?.['{{ binding.id }}']" @click="unassignKeybinding('{{ binding.id }}', $event)" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Unassign</button>
+                <button type="button" data-keybinding-reset data-command="{{ binding.id }}" :disabled="keybindingOverrides()['{{ binding.id }}'] === undefined" @click="resetKeybinding('{{ binding.id }}', $event)" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Reset</button>
+              </span>
             </li>
           @endforeach
         </ul>
-        <p data-keybinding-status role="status" aria-live="polite" class="mt-3 min-h-[1.25rem] text-[12px] text-neutral-600 dark:text-neutral-300" :text="keybindingStatus()"></p>
-        <button type="button" data-keybinding-reset-all :disabled="!keybindingOverridden()" @click="resetAllKeybindings" class="px-3 py-1 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Reset all shortcuts</button>
+        <button type="button" data-keybinding-reset-all :disabled="!keybindingOverridden()" @click="resetAllKeybindings" class="mt-3 px-3 py-1 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Reset all shortcuts</button>
       </section>
       <section :hidden="settingsSelection() !== 'general'" data-settings-pane>
       <h3 data-settings-section="general" tabindex="-1">General</h3>
@@ -2780,11 +2783,14 @@ defineClientPayload({
   function chordLabel(id) {
     const row = keybindingRow(id)
     const bound = keybindingTable()?.bindings?.[id]
-    if (keyboard && bound !== undefined) return bound ? keyboard.formatChordText(bound, appleKeyboard) : 'Unassigned'
+    if (keyboard && bound !== undefined) return keyboard.formatChordText(bound, appleKeyboard)
     return (appleKeyboard ? row?.apple : row?.other) || ''
   }
 
-  const settingsShortcutTitle = derived(() => `Settings (${chordLabel('settings.open')})`)
+  const settingsShortcutTitle = derived(() => {
+    const chord = chordLabel('settings.open')
+    return chord ? `Settings (${chord})` : 'Settings'
+  })
 
   function terminalShortcutTitle(id) {
     const label = keybindingRow(id)?.label || ''
@@ -2928,11 +2934,31 @@ defineClientPayload({
     else keybindingStatus.set(appleKeyboard ? 'Hold ⌘, ⌃, or ⌥ and press a key.' : 'Hold Ctrl or Alt and press a key.')
   }
 
-  function resetKeybinding(id) {
+  function focusKeybindingRecorder(event) {
+    event?.currentTarget?.closest('[data-keybinding-row]')?.querySelector('[data-keybinding-record]')?.focus()
+  }
+
+  function unassignKeybinding(id, event) {
     if (!keybindingStore) return
-    keybindingTable.set(keybindingStore.reset(id))
+    keybindingTable.set(keybindingStore.unassign(id))
     recordingKeybinding.set('')
-    keybindingStatus.set(`${keybindingRow(id)?.label || id} is back to ${chordLabel(id)}.`)
+    keybindingStatus.set(`Unassigned the shortcut for ${keybindingRow(id)?.label || id}.`)
+    focusKeybindingRecorder(event)
+  }
+
+  function resetKeybinding(id, event) {
+    if (!keybindingStore) return
+    const result = keybindingStore.reset(id)
+    if (!result.ok) {
+      if (result.reason === 'conflict')
+        keybindingStatus.set(`The default shortcut already belongs to ${result.command.label}. Change that shortcut first.`)
+      return
+    }
+    keybindingTable.set(result.resolved)
+    recordingKeybinding.set('')
+    const chord = chordLabel(id)
+    keybindingStatus.set(chord ? `${keybindingRow(id)?.label || id} is back to ${chord}.` : `${keybindingRow(id)?.label || id} is back to its default.`)
+    focusKeybindingRecorder(event)
   }
 
   function resetAllKeybindings() {
@@ -4798,7 +4824,7 @@ defineClientPayload({
       { label: 'harness', items: [
         { id: 'about', label: 'About harness', role: 'about' },
         { separator: true },
-        { id: 'settings', label: 'Settings…', shortcut: 'cmd+,' },
+        { id: 'settings', label: 'Settings…', shortcut: bindings ? keyboard?.craftShortcut(bindings['settings.open']) : 'cmd+,' },
         { separator: true },
         { id: 'hide', label: 'Hide harness', role: 'hide', shortcut: 'cmd+h' },
         { id: 'hide-others', label: 'Hide Others', role: 'hideOthers', shortcut: 'cmd+alt+h' },
@@ -4826,7 +4852,7 @@ defineClientPayload({
         { id: 'select-all', label: 'Select All', role: 'selectAll', shortcut: 'cmd+a' },
       ] },
       { label: 'View', items: [
-        { id: 'toggle-terminal', label: 'Toggle Terminal', shortcut: keyboard?.craftShortcut(bindings?.['terminal.toggle']) ?? 'ctrl+`' },
+        { id: 'toggle-terminal', label: 'Toggle Terminal', shortcut: bindings ? keyboard?.craftShortcut(bindings['terminal.toggle']) : 'ctrl+`' },
         ...(focused ? [terminalItem('terminal.split', canSplit), terminalItem('terminal.splitVertical', canSplit)] : []),
         { separator: true },
         { id: 'reload', label: 'Reload', role: 'reload', shortcut: 'cmd+r' },

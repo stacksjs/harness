@@ -1448,6 +1448,36 @@ check('resetting every shortcut clears the stored overrides',
   (await searchChord.textContent())?.trim() === defaultChord
   && await page.getByRole('button', { name: 'Reset all shortcuts' }).isDisabled())
 
+const findKeyRow = page.locator('[data-keybinding-row="transcript.find"]')
+await searchRow.getByRole('button', { name: 'Unassign' }).click()
+await page.waitForFunction(() => localStorage.getItem('harness.keybindings.v1') === '{"thread.search":""}')
+check('unassign releases the chord and leaves Change focused',
+  (await searchChord.textContent())?.trim() === 'Unassigned'
+  && await searchRow.getByRole('button', { name: 'Change' }).evaluate(button => button === document.activeElement))
+await findKeyRow.getByRole('button', { name: 'Change' }).click()
+await pressChord('Meta+K')
+await page.waitForFunction(() => localStorage.getItem('harness.keybindings.v1') === '{"thread.search":"","transcript.find":"Mod+K"}')
+await searchRow.getByRole('button', { name: 'Reset' }).click()
+await page.waitForFunction(() => (document.querySelector('[data-keybinding-status]')?.textContent ?? '').includes('already belongs to Find in thread'))
+check('a default shortcut already reused by another command cannot be restored',
+  (await searchChord.textContent())?.trim() === 'Unassigned')
+await settingsDialog.getByRole('button', { name: 'Close settings' }).click()
+await page.waitForURL(settingsReturn)
+await headerTerminal.focus()
+await pressChord('Meta+K')
+const assignedFind = page.getByRole('search', { name: 'Find in thread' })
+await assignedFind.waitFor({ state: 'visible' })
+check('a released shortcut now runs the command that claimed it', !await searchDialogVisible())
+await assignedFind.getByRole('button', { name: 'Close find' }).click()
+await pressChord('Meta+,')
+await settingsDialog.waitFor({ state: 'visible' })
+await settingsNavigation.getByRole('button', { name: 'Keyboard' }).click()
+await findKeyRow.getByRole('button', { name: 'Reset' }).click()
+await searchRow.getByRole('button', { name: 'Reset' }).click()
+await page.waitForFunction(() => localStorage.getItem('harness.keybindings.v1') === null)
+check('reset restores the original shortcuts once the conflict is cleared',
+  (await searchChord.textContent())?.trim() === defaultChord)
+
 const splitKeyRow = page.locator('[data-keybinding-row="terminal.split"]')
 await splitKeyRow.getByRole('button', { name: 'Change' }).click()
 await pressChord('Alt+Shift+H')

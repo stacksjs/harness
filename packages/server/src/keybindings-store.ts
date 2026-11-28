@@ -1,18 +1,16 @@
 /**
  * Stored keyboard overrides.
  *
- * Bindings are a client preference, not host state: they live in the browser
- * store beside the follow-up behavior and the default driver, which is what
- * keeps two environments served from one host independent — a rebind on the
- * loopback origin does not reach the paired remote one, and neither writes to
- * the event log.
+ * Shortcuts belong to the browser's origin. A change on loopback does not
+ * reach a paired remote origin.
  *
  * Only overrides are written. Storing the full table would freeze today's
  * defaults into every browser, so a later change to a default chord would
- * reach nobody who had ever opened this pane.
+ * reach nobody who had ever opened this pane. An empty override stores a
+ * deliberate unassignment.
  */
 
-import { chordText, conflictingCommand, parseChord, resolveKeybindings } from './keybindings'
+import { chordText, conflictingCommand, defaultKeybindings, parseChord, resolveKeybindings } from './keybindings'
 import type { KeybindingCommand, KeybindingPlatform, Keybindings, ResolvedKeybindings } from './keybindings'
 
 export const KEYBINDINGS_KEY = 'harness.keybindings.v1'
@@ -32,7 +30,8 @@ export type SaveResult =
 export interface KeybindingStore {
   read: () => ResolvedKeybindings
   save: (id: string, chord: string) => SaveResult
-  reset: (id: string) => ResolvedKeybindings
+  unassign: (id: string) => ResolvedKeybindings
+  reset: (id: string) => SaveResult
   resetAll: () => ResolvedKeybindings
 }
 
@@ -44,7 +43,10 @@ export interface KeybindingStore {
  * keypress with the wrong command.
  */
 export function createKeybindingStore(storage: KeybindingStorage, key = KEYBINDINGS_KEY, platform: KeybindingPlatform = {}): KeybindingStore {
+  let sessionOverrides: Keybindings | undefined
+
   function read(): ResolvedKeybindings {
+    if (sessionOverrides) return resolveKeybindings(sessionOverrides, platform)
     let stored: unknown = null
     try {
       const raw = storage.getItem(key)
@@ -63,10 +65,12 @@ export function createKeybindingStore(storage: KeybindingStorage, key = KEYBINDI
     try {
       if (Object.keys(overrides).length) storage.setItem(key, JSON.stringify(overrides))
       else storage.removeItem(key)
+      sessionOverrides = undefined
     }
     catch {
       // Unwritable storage still rebinds for this page; it just will not
-      // survive the reload. Reporting it as a failed save would be wrong.
+      // survive the reload.
+      sessionOverrides = overrides
     }
     return read()
   }
@@ -78,7 +82,7 @@ export function createKeybindingStore(storage: KeybindingStorage, key = KEYBINDI
       if (!parsed) return { ok: false, reason: 'invalid' }
       const text = chordText(parsed)
       const current = read()
-      if (!(id in current.bindings)) return { ok: false, reason: 'invalid' }
+      if (!Object.hasOwn(current.bindings, id)) return { ok: false, reason: 'invalid' }
       const conflict = conflictingCommand(current.bindings, text, id)
       // Refused rather than reassigned. Taking a chord away from the other
       // command would leave it silently unbound, and the person rebinding
@@ -91,10 +95,19 @@ export function createKeybindingStore(storage: KeybindingStorage, key = KEYBINDI
       else overrides[id] = text
       return { ok: true, resolved: write(overrides) }
     },
+    unassign(id) {
+      const current = read()
+      if (!Object.hasOwn(current.bindings, id) || !current.bindings[id]) return current
+      return write({ ...current.overrides, [id]: '' })
+    },
     reset(id) {
-      const { overrides } = read()
+      const { bindings, overrides } = read()
+      if (!Object.hasOwn(bindings, id)) return { ok: false, reason: 'invalid' }
+      const chord = defaultKeybindings(platform)[id]
+      const conflict = chord ? conflictingCommand(bindings, chord, id) : null
+      if (conflict) return { ok: false, reason: 'conflict', command: conflict }
       delete overrides[id]
-      return write(overrides)
+      return { ok: true, resolved: write(overrides) }
     },
     resetAll() {
       return write({})

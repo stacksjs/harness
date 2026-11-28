@@ -410,6 +410,11 @@ export function resolveKeybindings(stored: unknown, platform: KeybindingPlatform
         rejected.push({ id, chord: value, reason: 'unknown-command' })
         continue
       }
+      if (value === '') {
+        bindings[id] = ''
+        overrides[id] = ''
+        continue
+      }
       const chord = parseChord(value)
       if (!chord) {
         rejected.push({ id, chord: value, reason: 'invalid-chord' })
