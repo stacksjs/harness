@@ -1376,16 +1376,18 @@ await page.waitForURL(url => url.pathname === '/settings/keybindings')
 const keyboardRows = page.locator('[data-keybinding-row]')
 const searchRow = page.locator('[data-keybinding-row="thread.search"]')
 const searchChord = searchRow.locator('[data-keybinding-chord]')
+const searchResetKey = searchRow.getByRole('button', { name: 'Reset shortcut for Search threads', exact: true })
+const searchChangeKey = searchRow.getByRole('button', { name: 'Change shortcut for Search threads', exact: true })
 const keyboardStatus = page.locator('[data-keybinding-status]')
 const defaultChord = (await searchChord.textContent())?.trim() ?? ''
 check('the keyboard section lists the registry at its platform chords',
   await keyboardRows.count() >= 5 && (defaultChord === '⌘K' || defaultChord === 'Ctrl+K'))
 check('a shortcut on its default offers no reset',
-  await searchRow.getByRole('button', { name: 'Reset' }).isDisabled())
+  await searchResetKey.isDisabled())
 
 // The chord Open settings owns: refused by name, and the row keeps the chord
 // it had rather than being left unbound.
-await searchRow.getByRole('button', { name: 'Change' }).click()
+await searchChangeKey.click()
 await page.keyboard.press('Meta+Comma')
 await page.waitForFunction(
   () => (document.querySelector('[data-keybinding-status]')?.textContent ?? '').includes('already belongs to'),
@@ -1408,7 +1410,7 @@ const reboundChord = (await searchChord.textContent())?.trim() ?? ''
 check('recording a free chord rebinds the command and stores only the override',
   (reboundChord === '⇧⌘K' || reboundChord === 'Ctrl+Shift+K')
   && await page.evaluate(() => localStorage.getItem('harness.keybindings.v1')) === '{"thread.search":"Mod+Shift+K"}'
-  && !await searchRow.getByRole('button', { name: 'Reset' }).isDisabled())
+  && !await searchResetKey.isDisabled())
 
 // A second load of the same origin: the override is a stored preference, not
 // island state.
@@ -1449,15 +1451,15 @@ check('resetting every shortcut clears the stored overrides',
   && await page.getByRole('button', { name: 'Reset all shortcuts' }).isDisabled())
 
 const findKeyRow = page.locator('[data-keybinding-row="transcript.find"]')
-await searchRow.getByRole('button', { name: 'Unassign' }).click()
+await searchRow.getByRole('button', { name: 'Unassign shortcut for Search threads', exact: true }).click()
 await page.waitForFunction(() => localStorage.getItem('harness.keybindings.v1') === '{"thread.search":""}')
 check('unassign releases the chord and leaves Change focused',
   (await searchChord.textContent())?.trim() === 'Unassigned'
-  && await searchRow.getByRole('button', { name: 'Change' }).evaluate(button => button === document.activeElement))
-await findKeyRow.getByRole('button', { name: 'Change' }).click()
+  && await searchChangeKey.evaluate(button => button === document.activeElement))
+await findKeyRow.getByRole('button', { name: 'Change shortcut for Find in thread', exact: true }).click()
 await pressChord('Meta+K')
 await page.waitForFunction(() => localStorage.getItem('harness.keybindings.v1') === '{"thread.search":"","transcript.find":"Mod+K"}')
-await searchRow.getByRole('button', { name: 'Reset' }).click()
+await searchResetKey.click()
 await page.waitForFunction(() => (document.querySelector('[data-keybinding-status]')?.textContent ?? '').includes('already belongs to Find in thread'))
 check('a default shortcut already reused by another command cannot be restored',
   (await searchChord.textContent())?.trim() === 'Unassigned')
@@ -1485,14 +1487,14 @@ await assignedFind.getByRole('button', { name: 'Close find' }).click()
 await pressChord('Meta+,')
 await settingsDialog.waitFor({ state: 'visible' })
 await settingsNavigation.getByRole('button', { name: 'Keyboard' }).click()
-await findKeyRow.getByRole('button', { name: 'Reset' }).click()
-await searchRow.getByRole('button', { name: 'Reset' }).click()
+await findKeyRow.getByRole('button', { name: 'Reset shortcut for Find in thread', exact: true }).click()
+await searchResetKey.click()
 await page.waitForFunction(() => localStorage.getItem('harness.keybindings.v1') === null)
 check('reset restores the original shortcuts once the conflict is cleared',
   (await searchChord.textContent())?.trim() === defaultChord)
 
 const splitKeyRow = page.locator('[data-keybinding-row="terminal.split"]')
-await splitKeyRow.getByRole('button', { name: 'Change' }).click()
+await splitKeyRow.getByRole('button', { name: 'Change shortcut for Split terminal side by side', exact: true }).click()
 await pressChord('Alt+Shift+H')
 await page.waitForFunction(() => localStorage.getItem('harness.keybindings.v1') === '{"terminal.split":"Alt+Shift+H"}')
 await settingsDialog.getByRole('button', { name: 'Close settings' }).click()
@@ -1512,7 +1514,7 @@ await paneHost(2).waitFor({ state: 'detached' })
 await pressChord('Meta+,')
 await settingsDialog.waitFor({ state: 'visible' })
 await settingsNavigation.getByRole('button', { name: 'Keyboard' }).click()
-await splitKeyRow.getByRole('button', { name: 'Reset' }).click()
+await splitKeyRow.getByRole('button', { name: 'Reset shortcut for Split terminal side by side', exact: true }).click()
 
 await settingsNavigation.getByRole('button', { name: 'Access' }).click()
 await page.waitForURL(url => url.pathname === '/settings/access')
@@ -1764,7 +1766,7 @@ if (screenshotDir) {
   check('Enter opens the matching settings section and clears search', await settingsSearch.inputValue() === ''
     && JSON.stringify(await settingsButtons.allTextContents()) === JSON.stringify(initialSettingsSections))
   // The Keyboard section at a desktop and the narrowest width: its rows carry
-  // a chord and two controls, which is the densest line in the whole sheet.
+  // a chord and three controls, which is the densest line in the whole sheet.
   for (const [width, height] of [[1280, 800], [360, 800]] as const) {
     await page.setViewportSize({ width, height })
     check(`the keyboard rows and their controls fit at ${width}×${height}`,
@@ -1784,6 +1786,31 @@ if (screenshotDir) {
   await capture('settings-mobile')
   await page.keyboard.press('Escape')
   await settingsDialog.waitFor({ state: 'hidden', timeout: 4000 })
+}
+
+const keyboardTouchContext = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true, colorScheme, reducedMotion })
+try {
+  const touch = await keyboardTouchContext.newPage()
+  const keyboardUrl = new URL('/settings/keybindings', baseUrl)
+  keyboardUrl.searchParams.set('from', new URL(settingsReturn).pathname)
+  await touch.goto(keyboardUrl.href)
+  await touch.waitForFunction(() => document.documentElement.dataset.harnessKeyboard === 'ready')
+  const unassign = touch.getByRole('button', { name: 'Unassign shortcut for Search threads', exact: true })
+  const reset = touch.getByRole('button', { name: 'Reset shortcut for Search threads', exact: true })
+  check('keyboard touch targets are at least 44 by 44 and fit the phone', await touch.locator('[data-keybinding-list]').evaluate(list =>
+    matchMedia('(pointer: coarse)').matches && [...list.querySelectorAll('button')].every((button) => {
+      const rect = button.getBoundingClientRect()
+      return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth
+    })))
+  await unassign.tap()
+  await touch.getByText('Unassigned the shortcut for Search threads.', { exact: true }).waitFor()
+  await capture('settings-keyboard-touch', touch)
+  await reset.tap()
+  await touch.getByText('Search threads is back to', { exact: false }).waitFor()
+  check('tapping Reset restores the default and disables itself', await reset.isDisabled())
+}
+finally {
+  await keyboardTouchContext.close()
 }
 
 const searchDialog = page.getByRole('dialog', { name: 'Search threads' })
@@ -6258,9 +6285,9 @@ await jumpSettings.getByRole('button', { name: 'Keyboard', exact: true }).click(
 const jumpRow = jumpSettings.locator('[data-keybinding-row="thread.jump.1"]')
 check('the keyboard pane shows unassigned browser jump shortcuts',
   await jumpRow.locator('[data-keybinding-chord]').textContent() === 'Unassigned')
-await jumpRow.getByRole('button', { name: 'Change', exact: true }).click()
+await jumpRow.getByRole('button', { name: 'Change shortcut for Open sidebar item 1', exact: true }).click()
 await pressChord('Meta+1', savedDraftPage)
-await jumpRow.getByRole('button', { name: 'Reset', exact: true }).waitFor()
+await jumpRow.getByRole('button', { name: 'Reset shortcut for Open sidebar item 1', exact: true }).waitFor()
 check('a browser can opt into the reserved chord explicitly',
   (await jumpRow.locator('[data-keybinding-chord]').textContent())?.endsWith('1') === true)
 await savedDraftPage.keyboard.press('Escape')

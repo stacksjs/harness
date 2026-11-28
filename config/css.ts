@@ -1490,6 +1490,7 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-snooze-settings] button:disabled { opacity: .55; }
 [data-snooze-remove] { display: grid; place-items: center; inline-size: 36px; padding-inline: 0; }
 @media (pointer: coarse) {
+  [data-keybinding-list] button, [data-keybinding-reset-all] { min-inline-size: 44px; min-block-size: 44px; }
   [data-snooze-row-controls] input, [data-snooze-row-controls] select, [data-snooze-settings] button { min-block-size: 44px; }
   [data-snooze-select]::after { inset-block-end: 20px; }
   [data-snooze-remove] { inline-size: 44px; }
