@@ -1,4 +1,5 @@
 <script server>
+export const attentionCodecUrl = $props.attentionCodecUrl || ''
 export const profiles = $props.profiles
 export const profile = $props.profile
 export const repositories = $props.repositories
@@ -211,6 +212,7 @@ function closeIssueFilters(event) {
     </a>
     <h1>Issues</h1>
   </header>
+  @if(attentionCodecUrl)@include('../partials/harness-route-attention')@endif
   <div data-issue-columns data-detail="{{ hasDetail }}">
     <section data-issue-list aria-label="GitHub issues">
       <form action="/issues" method="get" data-issue-filters aria-label="Issue filters">

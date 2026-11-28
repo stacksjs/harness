@@ -11,6 +11,8 @@ import { serve } from '../packages/server/src/server'
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'harness-notification-drive-')))
 const databasePath = join(dir, 'fixture.sqlite')
+const workflowDirectory = join(dir, 'workflows')
+mkdirSync(workflowDirectory)
 {
   using db = new Database(databasePath)
   db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
@@ -20,7 +22,7 @@ const databasePath = join(dir, 'fixture.sqlite')
 }
 const approval = Promise.withResolvers<void>()
 const input = Promise.withResolvers<void>()
-const host = await serve({ port: 0, databasePath, resolveDriver: () => ({
+const host = await serve({ port: 0, databasePath, workflowDirectory, resolveDriver: () => ({
   kind: 'codex',
   async probe() {
     await Bun.sleep(200)
@@ -256,10 +258,55 @@ try {
   await dispatch({ type: 'session.turn.start', sessionId: background, text: 'Ask for input' })
   await card.getByText('Input needed', { exact: true }).waitFor()
   assert.ok(!(await card.textContent())?.includes('Private fixture question'))
+  const inputThreadCatalog = page.waitForResponse(response => isCatalog(response.url()) && response.ok())
   await card.getByRole('link', { name: 'Open thread' }).click()
   await page.waitForURL(base + '/s/' + background)
   await page.getByText('Private fixture question', { exact: true }).first().waitFor()
   assert.equal(await card.isVisible(), false)
+
+  await inputThreadCatalog
+  const navigationTitle = 'Review release checks and follow up on workspace changes'
+  await dispatch({ type: 'session.organize', sessionId: foreground, action: 'rename', title: navigationTitle })
+  for (const [route, heading, controls] of [
+    ['issues', 'Issues', '[data-issue-filters]'],
+    ['pull-requests', 'Pull requests', '[data-pr-filters]'],
+    ['workflows', 'Workflows', '[data-workflow-tabs]'],
+  ]) {
+    watching = Promise.withResolvers<void>()
+    const workspace = await page.goto(base + '/' + route + '?profile=' + workspaceId, { waitUntil: 'domcontentloaded' })
+    assert.equal(workspace?.status(), 200)
+    const header = page.getByRole('heading', { name: heading, exact: true, level: 1 })
+    await header.waitFor()
+    await wait(watching.promise, 'thread alerts on ' + heading)
+    assert.equal(await card.isVisible(), false)
+    await dispatch({ type: 'session.turn.start', sessionId: foreground, text: 'Complete while browsing ' + heading })
+    await card.getByText('Thread completed', { exact: true }).waitFor()
+    assert.equal(await card.getByText(navigationTitle, { exact: true }).count(), 1)
+    const action = card.getByRole('link', { name: 'Open thread' })
+    assert.equal(await action.getAttribute('href'), '/s/' + foreground)
+    for (const [width, height] of viewports) {
+      await page.setViewportSize({ width, height })
+      const [link, title, notice, toolbar] = await Promise.all([
+        action.boundingBox(), header.boundingBox(), card.boundingBox(), page.locator(controls).boundingBox(),
+      ])
+      assert.ok(link && title && link.x >= 0 && link.x + link.width <= width && link.y >= title.y + title.height && link.y + link.height <= height)
+      assert.ok(notice && toolbar && notice.y + notice.height <= toolbar.y, 'The alert leaves page controls accessible')
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await capture(route, width, height)
+    }
+    if (route === 'workflows') {
+      await action.click()
+      await page.waitForURL(base + '/s/' + foreground)
+      await page.getByText('Complete while browsing Workflows', { exact: true }).waitFor()
+    }
+    else {
+      const dismiss = card.getByRole('button', { name: 'Dismiss thread notification' })
+      await dismiss.focus()
+      await dismiss.press('Enter')
+      assert.equal(await card.isVisible(), false)
+      assert.equal(await page.getByRole('link', { name: 'Workspace', exact: true }).evaluate(element => element === document.activeElement), true)
+    }
+  }
   assert.deepEqual(errors, [])
   console.log('PASS thread notifications', browserKind.name(), scheme)
 }

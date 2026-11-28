@@ -1,4 +1,5 @@
 <script server>
+export const attentionCodecUrl = $props.attentionCodecUrl || ''
 export const mode = $props.mode
 export const profile = $props.profile
 export const profiles = $props.profiles
@@ -227,6 +228,7 @@ if (workflowCanPoll) {
       @endif
     </div>
   </header>
+  @if(attentionCodecUrl)@include('../partials/harness-route-attention')@endif
 
   @if(pageMessage)
     <p data-workflow-notice role="status">{{ pageMessage }}</p>

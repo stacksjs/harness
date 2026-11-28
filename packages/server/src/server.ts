@@ -2447,13 +2447,13 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               if (result.response) return result.response
               query.set('page', 'start')
               const view = workflowWorkspace(workflows, engine.current, selectedProfile, query, result.draft)
-              const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), view)
+              const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), { ...view, attentionCodecUrl: codecUrl })
               return new Response(html, { status: 422, headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
             }
             if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
             const view = workflowWorkspace(workflows, engine.current, selectedProfile, query)
             if (url.pathname === '/workflows/view') return Response.json(view, { headers })
-            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), view)
+            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), { ...view, attentionCodecUrl: codecUrl })
             return new Response(html, { status: view.missingRun ? 404 : 200, headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
           }
           return serveView().catch(() => new Response('Could not load workflows.', { status: 503, headers }))
@@ -2518,7 +2518,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60_000)])
         const render = async (writes: Parameters<typeof issueWorkspace>[3] = {}, result?: string) => {
           const view = await issueWorkspace(engine.current, url.searchParams, signal, writes)
-          const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-issues.stx'), view)
+          const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-issues.stx'), { ...view, attentionCodecUrl: codecUrl })
           const status = !result || ['search', 'preview', 'write'].includes(result) ? 200 : result === 'pending' ? 202
             : result === 'denied' ? 403 : result === 'invalid' ? 422 : 409
           return new Response(renderIssueMarkdown(html, view), { status, headers })
@@ -2625,7 +2625,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }) => {
           try {
             const view = await pullRequestWorkspace(engine.current, query, signal)
-            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState })
+            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState, attentionCodecUrl: codecUrl })
             return new Response(renderPullRequestMarkdown(html, view), { status, headers })
           }
           catch { return new Response('Could not load the pull request workspace. Try again.', { status: 503, headers }) }

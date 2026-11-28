@@ -1,4 +1,5 @@
 import type { ThreadAttention } from './thread-attention'
+import { createSessionSocket } from './browser-session-socket'
 
 export const threadAttentionLabels = {
   approval: 'Approval needed',
@@ -244,6 +245,32 @@ export function createThreadAttention(options: ThreadAttentionOptions) {
       web.clear()
       updateWebBadge()
       void audio?.close().catch(() => {})
+    },
+  }
+}
+
+/** The top-level workspaces without a transcript only need the attention feed. */
+export function createRouteThreadAttention(options: Omit<ThreadAttentionOptions, 'sessionId' | 'permission'>) {
+  const attention = createThreadAttention({ ...options, sessionId: 0, permission: () => {} })
+  const url = new URL('/ws', window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  const enabled = () => options.inApp() || options.mode() !== 'off'
+  const watch = () => connection.send({ t: 'watch-thread-attention', enabled: enabled() })
+  const connection = createSessionSocket({
+    url: url.href, sessionId: null, cursor: () => 0, onSocket: () => {},
+    onOnline(online) { if (online) watch() },
+    onFrame(frame) { attention.receive(frame as ThreadAttention | null) },
+  })
+  return {
+    update() {
+      attention.preferencesChanged()
+      if (enabled()) connection.open()
+      watch()
+    },
+    refreshDesktop: attention.refreshDesktop,
+    dispose() {
+      connection.dispose()
+      attention.dispose()
     },
   }
 }

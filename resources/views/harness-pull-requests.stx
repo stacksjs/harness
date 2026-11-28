@@ -1,4 +1,5 @@
 <script server>
+export const attentionCodecUrl = $props.attentionCodecUrl || ''
 export const profiles = $props.profiles || []
 export const repositories = $props.repositories || []
 export const selected = $props.selected || null
@@ -877,6 +878,7 @@ function prFiltersKeydown(event) {
     </a>
     <h1>Pull requests</h1>
   </header>
+  @if(attentionCodecUrl)@include('../partials/harness-route-attention')@endif
   <div data-pr-workspace-columns data-detail="{{ hasDetail }}">
     <section aria-label="Pull request list" data-pr-workspace-list @scroll="livePrSearch?.listScrolled()">
       <form method="get" action="/pull-requests" data-pr-filters @submit="livePrSearch?.submit($event)">

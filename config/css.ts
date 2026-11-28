@@ -421,6 +421,10 @@ const RESPONSIVE_SHELL = `
 [data-background-thread] a { color: var(--workspace-accent); text-decoration: underline; white-space: nowrap; }
 [data-thread-attention] { flex-wrap: nowrap; max-inline-size: min(25rem, calc(100% - 2 * var(--workspace-gutter))); }
 [data-thread-attention] a { color: var(--workspace-accent); text-decoration: underline; }
+[data-route-attention-anchor] { flex: none; }
+[data-route-attention-anchor] [data-thread-attention] {
+  position: static; inline-size: max-content; margin-block-start: 8px; margin-inline: auto var(--workspace-gutter);
+}
 [data-thread-attention-title] {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere;

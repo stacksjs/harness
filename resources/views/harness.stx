@@ -985,17 +985,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     @include('../partials/harness-model-batch')
     @include('../partials/harness-prompt-stash')
     @endif
-    <p role="status" class="sr-only" :text="threadNotice() && inAppThreadNotices() ? threadNotice().label + '. ' + threadNotice().title : ''"></p>
-    <aside data-thread-attention hidden :hidden="!threadNotice() || !inAppThreadNotices() || Boolean(startedBackgroundThread() || modelBatchNotice()?.length || pendingModelBatches()?.length)" aria-label="Thread notification">
-      <div class="min-w-0">
-        <p class="m-0 font-medium" :text="threadNotice()?.label || ''"></p>
-        <p class="m-0 text-neutral-600 dark:text-neutral-300" data-thread-attention-title :text="threadNotice()?.title || ''"></p>
-      </div>
-      <a class="shrink-0" :href="threadNotice() ? '/s/' + threadNotice().sessionId : null">Open thread</a>
-      <button type="button" @click="dismissThreadNotice" aria-label="Dismiss thread notification" class="harness-icon-button">
-        <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
-      </button>
-    </aside>
+    @include('../partials/harness-thread-notice')
     @if(!activeSession && draftProjectChoices.length)
       <div data-draft-context>
         <label class="flex gap-2 items-center text-[12px] text-neutral-600 dark:text-neutral-300">
@@ -2641,6 +2631,8 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   })
   const inAppThreadNotices = useLocalStorage('harness.thread-in-app-notices', false)
   const threadNotice = state(null)
+  const threadNoticeVisible = derived(() => Boolean(threadNotice() && inAppThreadNotices()
+    && !startedBackgroundThread() && !modelBatchNotice()?.length && !pendingModelBatches()?.length))
   const threadNotificationPermission = state('unknown')
   const threadAttentionController = state(null)
   let watchThreadAttention = () => {}
