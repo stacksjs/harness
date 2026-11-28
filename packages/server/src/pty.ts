@@ -4,10 +4,9 @@
  * Two backends behind one interface, tried in order:
  *
  * **Native (preferred).** `pty-shim.c`, compiled at runtime by bun:ffi's
- * bundled TinyCC: posix_openpt for a real master/slave pair, posix_spawn with
- * SETSID + an addopen of the slave so the shell acquires it as a controlling
- * terminal (real job control, ^C reaching the foreground group), and — the
- * reason this backend exists — TIOCSWINSZ on a retained slave fd, which is
+ * bundled TinyCC on macOS, with a libc-backed Linux equivalent. It uses
+ * posix_openpt for a real master/slave pair, attaches the controlling
+ * terminal for job control, and uses TIOCSWINSZ on a retained slave fd, which is
  * what makes `resize()` real. The master is read non-blocking on a short
  * poll; the same tick reaps the child with waitpid, so a dead shell is
  * noticed and never left a zombie. Why not plain dlopen: ioctl/fcntl/open are
@@ -30,7 +29,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { basename, delimiter, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 
 export interface PtyOptions {
@@ -40,6 +39,8 @@ export interface PtyOptions {
   rows: number
   /** Defaults to the user's shell, then to a sane per-platform fallback. */
   shell?: string
+  /** Use the host's executable override for a new interactive system shell. */
+  useHostShellOverride?: boolean
   /** Ask Den to send prompt and command metadata. */
   denIntegration?: boolean
   /** Run one saved project action and keep its exit status and output. */
@@ -56,13 +57,33 @@ export function findDenShell(): string | null {
   return Bun.which('den') ?? Bun.which('den', { PATH: installPaths.join(delimiter) })
 }
 
-function shellEnvironment(shell: string, denIntegration?: boolean) {
-  return {
+function shellEnvironment(shell: string, options: PtyOptions) {
+  const shellName = basename(shell).toLowerCase().replace(/\.exe$/u, '')
+  const env: Record<string, string | undefined> = {
     ...process.env,
     SHELL: shell,
     TERM: 'xterm-256color',
-    ...(denIntegration && { DEN_SHELL_INTEGRATION: '1', DEN_TERMINAL_PROMPT_ANCHOR: '1' }),
+    ...((options.denIntegration || (options.useHostShellOverride && shellName === 'den'))
+      && { DEN_SHELL_INTEGRATION: '1', DEN_TERMINAL_PROMPT_ANCHOR: '1' }),
+    ...options.env,
   }
+  if (shellName === 'fish' && options.command === undefined) {
+    const features = env.fish_features?.split(',').map(flag => flag.trim()) ?? []
+    if (!features.includes('query-term') && !features.includes('no-query-term'))
+      env.fish_features = env.fish_features ? env.fish_features + ',no-query-term' : 'no-query-term'
+  }
+  return env
+}
+
+function terminalShellCandidates(options: PtyOptions): string[] {
+  const fallback = process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash'
+  if (!options.useHostShellOverride) return [options.shell ?? process.env.SHELL ?? fallback]
+  const path = { PATH: process.env.PATH }
+  const override = process.env.HARNESS_TERMINAL_SHELL?.trim()
+  const configured = override && (isAbsolute(override) || !/[\\/]/u.test(override)) ? Bun.which(override, path) : null
+  const login = process.env.SHELL?.trim()
+  const candidates = [configured, login && Bun.which(login, path), Bun.which(fallback, path), '/bin/sh']
+  return [...new Set(candidates.filter((shell): shell is string => Boolean(shell)))]
 }
 
 interface PtyBackend {
@@ -275,7 +296,7 @@ class NativePty implements PtyBackend {
 
   get processId(): number | undefined { return this.finished ? undefined : this.pid }
 
-  constructor(private readonly native: NativeShim, options: PtyOptions) {
+  constructor(private readonly native: NativeShim, options: PtyOptions, shell: string) {
     const { shim } = native
     this.master = shim.harness_open_pty_master()
     if (this.master < 0) throw new Error('posix_openpt failed')
@@ -288,10 +309,9 @@ class NativePty implements PtyBackend {
     shim.harness_set_winsize(this.slave, options.cols, options.rows, PLATFORM.tiocswinsz)
     shim.harness_set_nonblocking(this.master, PLATFORM.oNonblock)
 
-    const shell = options.shell ?? process.env.SHELL ?? (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash')
     // The child gets the server's whole environment with TERM pinned; the
     // buffers must stay referenced across the call, which the locals do.
-    const envStrings = Object.entries({ ...shellEnvironment(shell, options.denIntegration), ...options.env })
+    const envStrings = Object.entries(shellEnvironment(shell, options))
       .filter(([, value]) => value !== undefined)
       .map(([key, value]) => cstr(`${key}=${String(value)}`))
     const envArr = new BigUint64Array([...envStrings.map(b => BigInt(native.ptr(b))), 0n])
@@ -389,8 +409,7 @@ class ScriptPty implements PtyBackend {
 
   get processId(): number | undefined { return this.child.pid }
 
-  constructor(options: PtyOptions) {
-    const shell = options.shell ?? process.env.SHELL ?? (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash')
+  constructor(options: PtyOptions, shell: string) {
     // `"$0"` carries the shell path through untouched, so a path with spaces
     // never meets the shell's word splitter.
     const pipeline = process.platform === 'darwin'
@@ -398,7 +417,7 @@ class ScriptPty implements PtyBackend {
       : 'cat | exec script -qec "$0" /dev/null'
     const args = options.command === undefined ? [] : ['-c', options.command]
     const argv = process.platform === 'darwin' ? [shell, ...args]
-      : [options.command === undefined ? shell : [shell, ...args].map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(' ')]
+      : [[shell, ...args].map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(' ')]
 
     this.child = spawn('sh', ['-c', pipeline, ...argv], {
       cwd: options.cwd,
@@ -407,8 +426,7 @@ class ScriptPty implements PtyBackend {
       // only `sh` would orphan `script` and the live shell under it.
       detached: true,
       env: {
-        ...shellEnvironment(shell, options.denIntegration),
-        ...options.env,
+        ...shellEnvironment(shell, options),
         COLUMNS: String(options.cols),
         LINES: String(options.rows),
       },
@@ -490,17 +508,19 @@ export class Pty implements PtyBackend {
     const native = await loadNativeShim()
     if (this.killed) return
     if (options.authorized && !options.authorized()) throw new Error('Terminal access changed.')
+    const shells = terminalShellCandidates(options)
     if (native) {
-      try {
-        backend = new NativePty(native, options)
-        this.backendKind = 'native'
-      }
-      catch {
-        backend = null
+      for (const shell of shells) {
+        try {
+          backend = new NativePty(native, options, shell)
+          this.backendKind = 'native'
+          break
+        }
+        catch { /* Try the next executable before changing PTY backends. */ }
       }
     }
     if (!backend) {
-      backend = new ScriptPty(options)
+      backend = new ScriptPty(options, shells[0]!)
       this.backendKind = 'script'
     }
     if (this.killed) {

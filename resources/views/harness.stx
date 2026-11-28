@@ -1372,7 +1372,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
           </select>
         </div>
       </div>
-      <p class="mt-2 text-[12px] text-neutral-600 dark:text-neutral-300">New terminals use the selected shell. Den must be installed on this host.</p>
+      <p class="mt-2 break-words text-[12px] text-neutral-600 dark:text-neutral-300">System shell uses the host default or its <code>HARNESS_TERMINAL_SHELL</code> executable. Select Den to use the host’s Den installation.</p>
       <p data-host-settings-note class="mt-3 mb-2 text-[12px] text-neutral-600 dark:text-neutral-300">These apply to every client of this host. Appearance and keyboard shortcuts stay with this browser.</p>
       <p data-project-settings-note :hidden="!projectSettingsId" :text="projectSettingsNote()" class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-300"></p>
       <p data-settings-error role="alert" :hidden="!settingsSaveError()" :text="settingsSaveError()" class="mb-2 text-[12px] text-red-700 dark:text-red-300"></p>

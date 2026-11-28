@@ -1810,6 +1810,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const rows = Number.isFinite(frame.rows) ? Math.min(200, Math.max(5, Math.floor(frame.rows!))) : 24
         try {
           terminals.open(socket, scope, shellKind, { cwd: cwd ?? workspace.path, cols, rows, shell,
+            useHostShellOverride: shellKind === 'system' && !frame.projectScriptId,
             denIntegration: shellKind === 'den', command: script?.command }, saved, script)
         }
         catch {

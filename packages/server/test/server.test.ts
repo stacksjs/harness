@@ -3925,7 +3925,11 @@ describe('harness serve — HTTP', () => {
 
     const openScript = { t: 'term-open', workspaceId, sessionId, resumeKey: crypto.randomUUID(), projectScriptId: script.id }
     const client = await TestClient.connect(url())
+    const terminalOverride = process.env.HARNESS_TERMINAL_SHELL
+    const interactiveShell = join(dir, 'interactive only')
+    writeFileSync(interactiveShell, '#!/bin/sh\nexit 42\n', { mode: 0o700 })
     try {
+      process.env.HARNESS_TERMINAL_SHELL = interactiveShell
       client.send(openScript)
       const opened = await client.until('term-opened', 'term-error')
       expect(opened).toMatchObject({ t: 'term-opened', openPreview: previewUrl })
@@ -3946,7 +3950,11 @@ describe('harness serve — HTTP', () => {
       expect(await client.until('term-exit')).toMatchObject({ termId: running.termId, code: null })
       expect((await post({ action: 'remove', id: liveScript.id })).status).toBe(204)
     }
-    finally { client.close() }
+    finally {
+      if (terminalOverride === undefined) delete process.env.HARNESS_TERMINAL_SHELL
+      else process.env.HARNESS_TERMINAL_SHELL = terminalOverride
+      client.close()
+    }
 
     harness.stop()
     harness = await serve({ port, databasePath: join(dir, 'test.sqlite') })
@@ -6145,6 +6153,79 @@ describe('terminals over the socket', () => {
     }
     finally {
       executable.mockRestore()
+    }
+  })
+
+  it('uses the host terminal shell executable for new panes and falls back to the system shell', async () => {
+    const shell = join(dir, 'interactive shell')
+    const broken = join(dir, 'broken interactive shell')
+    writeFileSync(shell, '#!/bin/sh\nprintf "Harness custom shell launched\\n"\nexec /bin/sh\n', { mode: 0o700 })
+    writeFileSync(broken, '#!' + join(dir, 'missing-interpreter') + '\n', { mode: 0o700 })
+    const override = process.env.HARNESS_TERMINAL_SHELL
+    const client = await TestClient.connect(url())
+    try {
+      await client.until('ready')
+      const workspaceId = await openWorkspace(client)
+      process.env.HARNESS_TERMINAL_SHELL = '  ' + shell + '  '
+      client.send({ t: 'term-open', workspaceId })
+      const custom = await client.until('term-opened')
+      expect((await client.until('term-data')).data).toContain('Harness custom shell launched')
+      client.send({ t: 'term-close', termId: custom.termId })
+      await client.until('term-closed')
+
+      // macOS detects an exec failure in the native PTY before publishing its
+      // output. Linux's setsid wrapper reports errors after it has started.
+      for (const invalid of [shell + ' --invalid-argument', ...(process.platform === 'darwin' ? [broken] : [])]) {
+        process.env.HARNESS_TERMINAL_SHELL = invalid
+        client.send({ t: 'term-open', workspaceId })
+        const fallback = await client.until('term-opened')
+        client.send({ t: 'term-input', termId: fallback.termId, data: 'echo "system-$((40+2))"\n' })
+        let output = ''
+        while (!output.includes('system-42')) {
+          const frame = await client.next()
+          if (frame?.t === 'timeout') break
+          if (frame?.t === 'term-data' && frame.termId === fallback.termId) output += frame.data
+        }
+        expect(output).toContain('system-42')
+        expect(output).not.toContain('Harness custom shell launched')
+        client.send({ t: 'term-close', termId: fallback.termId })
+        await client.until('term-closed')
+      }
+    }
+    finally {
+      if (override === undefined) delete process.env.HARNESS_TERMINAL_SHELL
+      else process.env.HARNESS_TERMINAL_SHELL = override
+      client.close()
+    }
+  })
+
+  it('resolves a shell on the host path and preserves explicit fish terminal query preferences', async () => {
+    writeFileSync(join(dir, 'fish'), '#!/bin/sh\nprintf "fish_features=%s\\n" "$fish_features"\nexec /bin/sh\n', { mode: 0o700 })
+    const { PATH, HARNESS_TERMINAL_SHELL, fish_features } = process.env
+    const client = await TestClient.connect(url())
+    try {
+      await client.until('ready')
+      const workspaceId = await openWorkspace(client)
+      process.env.PATH = dir + delimiter + PATH
+      process.env.HARNESS_TERMINAL_SHELL = 'fish'
+      for (const [input, expected] of [
+        ['qmark-noglob', 'qmark-noglob,no-query-term'],
+        ['qmark-noglob,query-term', 'qmark-noglob,query-term'],
+      ]) {
+        process.env.fish_features = input
+        client.send({ t: 'term-open', workspaceId })
+        const terminal = await client.until('term-opened')
+        expect((await client.until('term-data')).data).toContain('fish_features=' + expected)
+        client.send({ t: 'term-close', termId: terminal.termId })
+        await client.until('term-closed')
+      }
+    }
+    finally {
+      for (const [name, value] of Object.entries({ PATH, HARNESS_TERMINAL_SHELL, fish_features })) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      client.close()
     }
   })
 

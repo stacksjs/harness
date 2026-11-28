@@ -33,11 +33,18 @@ extern int fork(void);
 extern int login_tty(int fd);
 extern int chdir(const char *path);
 extern int execve(const char *path, char *const argv[], char *const envp[]);
+extern int pipe(int fds[2]);
+extern long read(int fd, void *buf, unsigned long count);
+extern long write(int fd, const void *buf, unsigned long count);
+extern int *__error(void);
 extern void _exit(int code);
 
 #define O_RDWR_L 0x0002
 #define O_NOCTTY_L 0x00020000
 #define F_SETFL_L 4
+#define F_SETFD_L 2
+#define FD_CLOEXEC_L 1
+#define EINTR_L 4
 #define WNOHANG_L 1
 
 int harness_open_pty_master(void) {
@@ -68,6 +75,13 @@ int harness_set_nonblocking(int fd, int nonblock_flag) {
   return fcntl(fd, F_SETFL_L, nonblock_flag);
 }
 
+static void failed_launch(int reporter, int code) {
+  char failure = 1;
+  long result;
+  do { result = write(reporter, &failure, 1); } while (result < 0 && *__error() == EINTR_L);
+  _exit(code);
+}
+
 /*
  * Spawn `shell` on the pty's slave as its controlling terminal — the classic
  * forkpty shape: fork, then in the child login_tty(slave), which does
@@ -87,22 +101,43 @@ int harness_spawn_on_pty(int master, const char *shell, const char *cwd, char *c
   if (!slave_path) return -1;
   int slave = open(slave_path, O_RDWR_L | O_NOCTTY_L);
   if (slave < 0) return -1;
+  // The reporter closes on exec. A byte tells the caller that the first
+  // executable could not start and it can try the next configured shell.
+  int report[2];
+  if (pipe(report) != 0) { close(slave); return -1; }
+  if (fcntl(report[1], F_SETFD_L, FD_CLOEXEC_L) != 0) {
+    close(report[0]);
+    close(report[1]);
+    close(slave);
+    return -1;
+  }
   int pid = fork();
   if (pid == 0) {
+    close(report[0]);
     if (login_tty(slave) != 0) {
       // A host can deny a controlling terminal. Keep the shell's standard
       // streams on the PTY even there, never on Harness's own descriptors.
       if (dup2(slave, 0) < 0 || dup2(slave, 1) < 0 || dup2(slave, 2) < 0)
-        _exit(126);
+        failed_launch(report[1], 126);
       if (slave > 2) close(slave);
     }
     close(master);
-    if (cwd && cwd[0] && chdir(cwd) != 0) _exit(126);
+    if (cwd && cwd[0] && chdir(cwd) != 0) failed_launch(report[1], 126);
     char *argv[] = { (char *)shell, command ? "-c" : 0, (char *)command, 0 };
     execve(shell, argv, envp && envp[0] ? envp : environ);
-    _exit(127);
+    failed_launch(report[1], 127);
   }
   close(slave);
+  close(report[1]);
+  if (pid < 0) { close(report[0]); return -1; }
+  char failure;
+  long result;
+  do { result = read(report[0], &failure, 1); } while (result < 0 && *__error() == EINTR_L);
+  close(report[0]);
+  if (result > 0) {
+    while (waitpid(pid, 0, 0) < 0 && *__error() == EINTR_L) {}
+    return -1;
+  }
   return pid;
 }
 
