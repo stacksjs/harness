@@ -90,15 +90,15 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     if (group) group.push(item)
     else groups.set(key, [item])
   }
-  const questionRuns = new Set(runner.questions(profile).map(question => question.runId))
-  const attention = (item: Run) => questionRuns.has(item.runId) || item.status === 'paused'
+  const questionsByRun = new Map(runner.questions(profile).map(question => [question.runId, question.request.title]))
+  const attention = (item: Run) => questionsByRun.has(item.runId) || item.status === 'paused'
   const primary = [...groups].filter(([, members]) => !workflow || members.some(item => item.workflow === workflow))
     .map(([id, members]) => {
       const root = visible.get(id)!
       const needsYou = members.some(attention)
       const running = members.some(item => item.status === 'running' || item.status === 'waiting')
       return { ...root, bucket: needsYou ? 'needs-you' : running ? 'running' : 'all',
-        word: members.some(item => questionRuns.has(item.runId) || (item.runId !== id && item.status === 'paused')) ? 'Needs you' : words[root.status],
+        word: members.some(item => questionsByRun.has(item.runId) || (item.runId !== id && item.status === 'paused')) ? 'Needs you' : words[root.status],
       }
     })
   const inferred = referenced ? primary.find(item => item.runId === topRun(referenced.run))
@@ -107,6 +107,7 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
   const rows = chosen.key === 'all' ? primary : primary.filter(item => item.bucket === chosen.key)
   const detail = requested ? referenced : rows[0] ? runner.show(profile, rows[0].runId) : null
   const selectedRoot = detail && topRun(detail.run)
+  const rootNeedsYou = primary.find(item => item.runId === detail?.run.runId)?.word === 'Needs you'
   const skippedCount = snapshot.runs.filter(item => item.status === 'skipped' && (!workflow || item.workflow === workflow)).length
   const listHref = workflowHref(profile, fields)
   const mode = query.get('page') === 'definitions' ? 'definitions' : query.get('page') === 'start' ? 'start' : 'runs'
@@ -162,7 +163,8 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       current: selectedRoot === row.runId, href: workflowHref(profile, { ...fields, filter: chosen.key, run: row.runId }),
     })),
     detail: detail && {
-      ...detail.run, word: detail.questions.length ? 'Needs you' : words[detail.run.status], started: date.format(new Date(detail.run.startedAt)),
+      ...detail.run, word: detail.questions.length || rootNeedsYou ? 'Needs you' : words[detail.run.status],
+      started: date.format(new Date(detail.run.startedAt)),
       detail: detail.steps.some(step => step.kind === 'invoke' && step.name === detail.run.detail && step.status === 'running') ? null : detail.run.detail,
       parentHref: detail.run.parentRunId ? workflowHref(profile, { ...fields, run: detail.run.parentRunId }) : '',
       scheduled: detail.run.schedule ? date.format(new Date(detail.run.schedule.scheduledAt)) : '',
@@ -178,7 +180,8 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       })),
       steps: detail.steps.map(step => ({ ...step, word: step.kind !== 'step' && step.status === 'running' ? 'Waiting' : words[step.status],
         child: step.kind !== 'step' && step.childRun && step.childRunId ? {
-          ...step.childRun, word: questionRuns.has(step.childRunId) ? 'Needs you' : words[step.childRun.status],
+          ...step.childRun, word: questionsByRun.has(step.childRunId) ? 'Needs you' : words[step.childRun.status],
+          question: questionsByRun.get(step.childRunId) ?? '',
           href: workflowHref(profile, { ...fields, run: step.childRunId }),
         } : null,
         result: preview(step.result),

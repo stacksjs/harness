@@ -97,12 +97,18 @@ writeFileSync(definition, `
     },
   }
   const child = { name: 'verify-draft', version: 1, async run(input, { title, ask }) {
-    title('Verify the draft and review the linked approval before handing off')
+    title(typeof input === 'object' ? input.title : 'Verify the draft and review the linked approval before handing off')
     return await ask('check', { title: 'Is the draft ready?', choices: ['Ready', 'Hold'], data: input })
   } }
   const parent = { name: 'publish-draft', version: 1, async run(input, { title, invoke, step }) {
     title('Publish the verified draft')
     await step('Prepare input', () => 'Use the latest review notes.')
+    if (input.title === 'Parallel review') {
+      return Promise.all([
+        invoke('Draft A', child, { title: 'Review draft A' }),
+        invoke('Draft B', child, { title: 'Review draft B' }),
+      ])
+    }
     return invoke('Verify draft', child, 'Use the latest review notes.')
   } }
   const skipped = { name: 'skip-draft', version: 1, run(input, { title, skip }) {
@@ -369,7 +375,7 @@ try {
   const childId = parentState.steps.find(step => step.kind === 'invoke').childRunId
   await wait(childId, 'waiting')
   const parentUrl = base + '/workflows?' + query({ view: 'workspace', run: parent })
-  const card = page.locator('[data-workflow-child-card]')
+  const card = page.locator('[data-workflow-child-card]:visible')
   const openChild = card.getByRole('link', { name: /^Open run Verify the draft/ })
   const goParent = page.getByRole('link', { name: 'Parent run', exact: true })
   const childQuestion = page.getByRole('form', { name: 'Is the draft ready?' })
@@ -377,6 +383,13 @@ try {
   for (const [width, height] of dimensions) {
     await page.setViewportSize({ width, height })
     await card.getByText('Needs you', { exact: true }).waitFor()
+    await card.getByText('Is the draft ready?', { exact: true }).waitFor()
+    if (width >= 1180) {
+      const timeline = page.locator('[data-workflow-child-pick]')
+      await timeline.press('Enter')
+      assert.equal(await timeline.getAttribute('aria-pressed'), 'true')
+      assert.ok((await timeline.boundingBox())!.x < (await card.boundingBox())!.x)
+    }
     await noOverflow()
     if (width < 720) assert.ok((await openChild.boundingBox())!.height >= 44)
     await capture('invocation-parent')
@@ -413,6 +426,26 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('run'), skippedRun)
   await page.locator('[data-workflow-run-meta]').getByText('Skipped', { exact: true }).waitFor()
   await capture('invocation-skipped')
+  fixtureTime += 1000
+  const parallel = await start('publish-draft', 'parallel-review', 'Parallel review')
+  const siblings = (await wait(parallel, 'waiting')).steps.filter(step => step.kind === 'invoke')
+  await Promise.all(siblings.map(step => wait(step.childRunId, 'waiting')))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(base + '/workflows?' + query({ view: 'workspace', run: parallel }))
+  const draftA = page.locator('[data-workflow-child-pick]').filter({ hasText: 'Review draft A' })
+  const draftB = page.locator('[data-workflow-child-pick]').filter({ hasText: 'Review draft B' })
+  await draftB.press('Enter')
+  assert.equal(await draftB.getAttribute('aria-pressed'), 'true')
+  assert.equal(await draftA.getAttribute('aria-pressed'), 'false')
+  const draftBLink = card.getByRole('link', { name: 'Open run Review draft B', exact: true })
+  await draftBLink.waitFor()
+  assert.equal(new URL((await draftBLink.getAttribute('href'))!, base).searchParams.get('run'), siblings[1].childRunId)
+  await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
+  await draftBLink.waitFor()
+  await draftA.press('Enter')
+  await card.getByRole('link', { name: 'Open run Review draft A', exact: true }).waitFor()
+  await noOverflow()
+  await capture('invocation-selection')
 
   const writes = JSON.parse(readFileSync(cli.state, 'utf8')).issueCreate.writes
   assert.equal(writes.length, 1)

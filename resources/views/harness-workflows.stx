@@ -30,6 +30,13 @@ export const refreshHref = $props.showDetail && $props.detail
 const workflowView = state(@json(initialView))
 const workflowRefreshPending = state(false)
 const workflowConnection = state('')
+const workflowSelectedChild = state('')
+const workflowChildPreview = derived(() => {
+  const children = (workflowView().detail?.steps || []).filter(step => step.child)
+  return children.find(step => step.name === workflowSelectedChild())
+    || children.find(step => step.child.question || step.child.status === 'paused')
+    || children.at(-1)
+})
 const cancelRunDialog = useRef('cancelRunDialog')
 const workflowRoot = useRef('workflowRoot')
 const workflowPollAddress = @json(pollHref)
@@ -261,7 +268,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
           <span class="inline-block size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>Back to runs
         </a>
         <template :if="workflowView().detail">
-          <article data-workflow-feed>
+          <article data-workflow-feed :data-workflow-has-child="workflowChildPreview() ? '' : null">
             <div data-workflow-run-header>
               <div class="min-w-0">
                 <p data-workflow-name :text="workflowView().detail?.workflow"></p>
@@ -334,16 +341,24 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
             </section>
             <h3>Steps</h3>
             <p :if="!workflowView().detail?.steps.length" data-workflow-step-empty>Waiting for the first step.</p>
+            <div data-workflow-step-layout>
             <ol data-workflow-steps>
               <template :for="entry in (workflowView().detail?.steps || [])" :key="entry.name">
                 <li data-workflow-step>
                   <span aria-hidden="true" data-workflow-step-dot :data-status="entry.status"></span>
-                  <div :if="entry.child" data-workflow-step-card data-workflow-child-card>
+                  <button :if="entry.child" type="button" data-workflow-child-pick
+                    :aria-pressed="entry.name === workflowChildPreview()?.name"
+                    @click="workflowSelectedChild.set(entry.name)">
+                    <strong :text="entry.child?.title"></strong>
+                    <span :text="entry.child?.question || entry.child?.word"></span>
+                  </button>
+                  <div :if="entry.child" data-workflow-step-card data-workflow-child-card data-workflow-child-inline>
                     <div data-workflow-child-head>
                       <div class="min-w-0">
                         <span data-workflow-name :text="entry.child?.workflow"></span>
                         <strong :text="entry.child?.title"></strong>
                         <span data-workflow-status :data-status="entry.child?.status" :text="entry.child?.word"></span>
+                        <span :if="entry.child?.question" data-workflow-child-question :text="entry.child?.question"></span>
                       </div>
                       <a :href="entry.child?.href" :aria-label="'Open run ' + entry.child?.title" data-workflow-button>Open run</a>
                     </div>
@@ -376,6 +391,26 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                 </li>
               </template>
             </ol>
+            <aside :if="workflowChildPreview()" data-workflow-child-preview aria-label="Selected child run">
+              <div data-workflow-step-card data-workflow-child-card>
+                <div data-workflow-child-head>
+                  <div class="min-w-0">
+                    <span data-workflow-name :text="workflowChildPreview()?.child?.workflow"></span>
+                    <strong :text="workflowChildPreview()?.child?.title"></strong>
+                    <span data-workflow-status :data-status="workflowChildPreview()?.child?.status" :text="workflowChildPreview()?.child?.word"></span>
+                    <span :if="workflowChildPreview()?.child?.question" data-workflow-child-question :text="workflowChildPreview()?.child?.question"></span>
+                  </div>
+                  <a :href="workflowChildPreview()?.child?.href" :aria-label="'Open run ' + workflowChildPreview()?.child?.title" data-workflow-button>Open run</a>
+                </div>
+                <details :if="workflowChildPreview()?.result">
+                  <summary>Outcome</summary>
+                  <div data-workflow-step-body>
+                    <pre :text="workflowChildPreview()?.result" tabindex="0" aria-label="Child workflow outcome"></pre>
+                  </div>
+                </details>
+              </div>
+            </aside>
+            </div>
             <section :if="workflowView().detail?.result" data-workflow-output>
               <h3>Result</h3>
               <pre :text="workflowView().detail?.result" tabindex="0" aria-label="Workflow result"></pre>
@@ -535,8 +570,23 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
 [data-workflow-step-card] summary [data-workflow-status] { margin-inline-start: 9px; }
 [data-workflow-child-head] { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; }
 [data-workflow-child-head] strong { display: block; overflow-wrap: anywhere; line-height: 1.4; }
+[data-workflow-child-question] { display: block; color: var(--flow-muted); overflow-wrap: anywhere; }
 [data-workflow-child-head] a { flex-shrink: 0; }
 [data-workflow-child-card] details { border-block-start: 1px solid var(--flow-border); }
+[data-workflow-child-pick], [data-workflow-child-preview] { display: none; }
+@media (min-width: 1180px) {
+  [data-workflow-feed][data-workflow-has-child] { max-width: 1120px; }
+  [data-workflow-has-child] [data-workflow-step-layout] { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 18px; }
+  [data-workflow-has-child] [data-workflow-child-inline] { display: none; }
+  [data-workflow-child-preview] { display: block; min-width: 0; padding-inline-start: 16px; border-inline-start: 1px solid var(--flow-border); }
+  [data-workflow-child-pick] {
+    display: grid; gap: 3px; width: 100%; min-width: 0; padding: 7px 10px; overflow-wrap: anywhere;
+    border: 1px solid var(--flow-border); border-radius: 7px; color: var(--flow-ink); text-align: start;
+  }
+  [data-workflow-child-pick] span { color: var(--flow-muted); }
+  [data-workflow-child-pick][aria-pressed=true] { background: var(--flow-selected); border-color: var(--flow-accent); }
+  [data-workflow-child-pick]:hover { background: var(--flow-hover); }
+}
 [data-workflow-step-body] { padding: 0 10px 9px; color: var(--flow-muted); }
 [data-workflow-feed] pre { overflow: auto; max-height: 20rem; margin-block: 7px 0; padding: 9px; background: var(--flow-bg); color: var(--flow-ink); }
 [data-workflow-questions] { display: grid; gap: 8px; margin-block: 14px; }
