@@ -1173,21 +1173,19 @@ defineClientPayload({
         <h3 data-settings-section="keybindings" tabindex="-1">Keyboard</h3>
         <p class="mb-3 text-[12px] text-neutral-600 dark:text-neutral-300">Shortcuts apply to this browser only. Use Change to record a shortcut, or Unassign to free it for another command.</p>
         <ul data-keybinding-list class="my-0 list-none">
-          @foreach(keybindings as binding)
-            <li data-keybinding-row="{{ binding.id }}" class="flex flex-wrap gap-3 items-center py-2 border-b border-black/5 dark:border-white/10">
-              {{-- 12rem before the controls wrap: a phone gets two lines rather than a squeezed chord. --}}
-              <span class="flex-1 min-w-[12rem]">
-                <span class="block font-medium text-[13px]">{{ binding.label }}</span>
-                <span class="block text-[12px] text-neutral-600 dark:text-neutral-300">{{ binding.description }}</span>
-              </span>
-              <kbd data-keybinding-chord :text="chordLabel('{{ binding.id }}') || 'Unassigned'" class="shrink-0 px-[6px] py-[1px] font-mono leading-[18px] text-[12px] border border-black/10 rounded-[5px] dark:border-white/15 opacity-70">{{ binding.other || 'Unassigned' }}</kbd>
-              <span class="flex flex-wrap gap-2 items-center">
-                <button type="button" data-keybinding-record data-command="{{ binding.id }}" aria-label="Change shortcut for {{ binding.label }}" :aria-pressed="recordingKeybinding() === '{{ binding.id }}' ? 'true' : 'false'" @click="recordKeybinding('{{ binding.id }}')" :text="recordingKeybinding() === '{{ binding.id }}' ? 'Press keys…' : 'Change'" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Change</button>
-                <button type="button" data-keybinding-unassign aria-label="Unassign shortcut for {{ binding.label }}" :disabled="!keybindingTable()?.bindings?.['{{ binding.id }}']" @click="unassignKeybinding('{{ binding.id }}', $event)" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Unassign</button>
-                <button type="button" data-keybinding-reset data-command="{{ binding.id }}" aria-label="Reset shortcut for {{ binding.label }}" :disabled="keybindingOverrides()['{{ binding.id }}'] === undefined" @click="resetKeybinding('{{ binding.id }}', $event)" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Reset</button>
-              </span>
-            </li>
-          @endforeach
+          <li :for="binding in visibleKeybindings()" :key="binding.id" :data-keybinding-row="binding.id" class="flex flex-wrap gap-3 items-center py-2 border-b border-black/5 dark:border-white/10">
+            {{-- 12rem before the controls wrap: a phone gets two lines rather than a squeezed chord. --}}
+            <span class="flex-1 min-w-[12rem]">
+              <span class="block font-medium text-[13px]" :text="binding.label"></span>
+              <span class="block text-[12px] text-neutral-600 dark:text-neutral-300" :text="binding.description"></span>
+            </span>
+            <kbd data-keybinding-chord :text="chordLabel(binding.id) || 'Unassigned'" class="shrink-0 px-[6px] py-[1px] font-mono leading-[18px] text-[12px] border border-black/10 rounded-[5px] dark:border-white/15 opacity-70"></kbd>
+            <span class="flex flex-wrap gap-2 items-center">
+              <button type="button" data-keybinding-record :data-command="binding.id" :aria-label="'Change shortcut for ' + binding.label" :aria-pressed="recordingKeybinding() === binding.id ? 'true' : 'false'" @click="recordKeybinding(binding.id)" :text="recordingKeybinding() === binding.id ? 'Press keys…' : 'Change'" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Change</button>
+              <button type="button" data-keybinding-unassign :aria-label="'Unassign shortcut for ' + binding.label" :disabled="!keybindingTable()?.bindings?.[binding.id]" @click="unassignKeybinding(binding.id, $event)" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Unassign</button>
+              <button type="button" data-keybinding-reset :data-command="binding.id" :aria-label="'Reset shortcut for ' + binding.label" :disabled="keybindingOverrides()[binding.id] === undefined" @click="resetKeybinding(binding.id, $event)" class="shrink-0 px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Reset</button>
+            </span>
+          </li>
         </ul>
         <button type="button" data-keybinding-reset-all :disabled="!keybindingOverridden()" @click="resetAllKeybindings" class="mt-3 px-3 py-1 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Reset all shortcuts</button>
       </section>
@@ -2692,6 +2690,7 @@ defineClientPayload({
   const settingsDialogRef = useRef('settingsDialogBox')
   const settingsPanel = useRef('settingsPanelBox')
   const settingsSelection = state(initialSettingsSection || 'general')
+  const visibleKeybindings = derived(() => settingsSelection() === 'keybindings' ? keybindings : [])
   const settingsQuery = state('')
   const settingsResults = derived(() => {
     const query = settingsQuery().trim().toLowerCase()
@@ -2758,8 +2757,7 @@ defineClientPayload({
   })
 
   // The keyboard registry's live state. `keybindingTable` is null until the
-  // shared module loads; the rows fall back to the server-rendered defaults
-  // until it does, so the pane never paints a raw `Mod+K`.
+  // shared module loads; chordLabel uses the platform defaults until it does.
   const keybindingTable = state(null)
   const keybindingOverrides = derived(() => keybindingTable()?.overrides || {})
   const keybindingOverridden = derived(() => Object.keys(keybindingOverrides()).length > 0)

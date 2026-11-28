@@ -1371,9 +1371,10 @@ const settingsNavigation = settingsDialog.getByRole('navigation', { name: 'Setti
 // 9b. Keyboard: the registry renders every chord, refuses one another command
 // owns, keeps a rebind across loads, and the rebound chord is the one the
 // window actually answers.
+const keyboardRows = page.locator('[data-keybinding-row]')
+check('General settings does not mount the keyboard rows', await keyboardRows.count() === 0)
 await settingsNavigation.getByRole('button', { name: 'Keyboard' }).click()
 await page.waitForURL(url => url.pathname === '/settings/keybindings')
-const keyboardRows = page.locator('[data-keybinding-row]')
 const searchRow = page.locator('[data-keybinding-row="thread.search"]')
 const searchChord = searchRow.locator('[data-keybinding-chord]')
 const searchResetKey = searchRow.getByRole('button', { name: 'Reset shortcut for Search threads', exact: true })
@@ -1518,6 +1519,7 @@ await splitKeyRow.getByRole('button', { name: 'Reset shortcut for Split terminal
 
 await settingsNavigation.getByRole('button', { name: 'Access' }).click()
 await page.waitForURL(url => url.pathname === '/settings/access')
+await keyboardRows.first().waitFor({ state: 'detached' })
 check('settings navigation moves keyboard focus to the selected section',
   await settingsDialog.getByRole('heading', { name: 'Access' }).evaluate(heading => document.activeElement === heading))
 
