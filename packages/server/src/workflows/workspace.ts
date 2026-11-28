@@ -202,7 +202,7 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
           : step.kind === 'cleanup' && step.status === 'waiting' ? 'Queued'
           : step.kind !== 'step' && step.kind !== 'cleanup' && step.status === 'running' ? 'Waiting' : words[step.status],
         retryAt: 'retryAt' in step ? step.retryAt : null,
-        retryLabel: 'retryAt' in step && step.retryAt ? date.format(new Date(step.retryAt)) : '',
+        retryLabel: 'retryAt' in step && step.retryAt ? retryDate.format(new Date(step.retryAt)) : '',
         child: step.kind === 'invoke' && step.childRun && step.childRunId ? {
           ...step.childRun, word: questionsByRun.has(step.childRunId) ? 'Needs you' : words[step.childRun.status],
           question: questionsByRun.get(step.childRunId) ?? '',
