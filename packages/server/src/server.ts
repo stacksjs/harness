@@ -2748,6 +2748,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const cached = shared ? undefined : renderCache.get(cacheKey)
         if (cached !== undefined) return respond(cached, 'hit')
 
+        // A cold render can compile STX and CSS before writing response headers.
+        srv.timeout(request, 30)
         const pending = shared ? undefined : pendingRenders.get(cacheKey)
         let render = pending
         if (!render) {
