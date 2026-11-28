@@ -1530,6 +1530,7 @@ check('sending the staged switch keeps the URL and opens a fresh provider conver
 await page.goto(`${baseUrl}/?workspace=${workspaceId}`)
 const emptyStateShown = await page.evaluate(() => document.querySelector('[data-empty-state]') !== null)
 check('no-session page shows the empty state', emptyStateShown)
+check('a project draft omits the Changes pane', await page.locator('#harness-changes').count() === 0)
 await page.setViewportSize({ width: 390, height: 844 })
 await workspaceActions.click()
 await page.locator('[data-project-add]').click()
@@ -1562,6 +1563,7 @@ const newSessionId = Number(new URL(page.url()).pathname.split('/').at(-1))
 check('type-to-start delivers the prompt in the selected workspace', harness.engine.current.sessions.size === sessionCountBeforeHandoff + 1
   && harness.engine.current.sessions.get(newSessionId)?.workspaceId === secondWorkspaceId
   && harness.engine.current.sessions.get(newSessionId)?.providerInstanceId === 2)
+check('the new thread has its own Changes pane', await page.locator('#harness-changes').count() === 1)
 
 // 12. The account corner: the header's person icon opens the same settings.
 await page.click('[data-account-button]:visible')

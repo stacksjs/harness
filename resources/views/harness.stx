@@ -1140,7 +1140,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
           </div>
         @endif
       </div>
-        @include('../partials/harness-workspace-diff')
+        @includeWhen(activeSession, '../partials/harness-workspace-diff')
         @if(hasWorkspaceFiles)
           @include('../partials/harness-workspace-files')
         @endif
