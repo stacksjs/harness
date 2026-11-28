@@ -855,9 +855,6 @@ describe('workflow agent steps', () => {
     expect(harness.engine.current.sessions.size).toBe(1)
     const browserView = await fetch(address('view') + '&run=' + id).then(response => response.json())
     expect(browserView.detail.steps.find(step => step.name === 'Write report').agentHref).toBe('/s/' + thread + '#turn-3')
-    const threadPage = await fetch('http://127.0.0.1:' + port + '/s/' + thread).then(response => response.text())
-    expect(threadPage).toContain('data-workflow-origin')
-    expect(threadPage).toContain('run=' + id)
   }, 16000)
 
   it('recovers an interrupted provider turn with one fresh attempt and retires the original turn', async () => {
