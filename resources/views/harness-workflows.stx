@@ -295,10 +295,10 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                 </div>
               </div>
               <div data-workflow-run-actions>
-                <form :if="workflowView().detail?.canResume" action="{{ action }}" method="post">
+                <form :if="workflowView().detail?.resumeLabel" action="{{ action }}" method="post">
                   <input type="hidden" name="action" value="resume">
                   <input type="hidden" name="id" :value="workflowView().detail?.runId">
-                  <button type="submit" data-workflow-button data-workflow-primary>Resume</button>
+                  <button type="submit" data-workflow-button data-workflow-primary :text="workflowView().detail?.resumeLabel"></button>
                 </form>
                 <button :if="workflowView().detail?.canCancel" type="button" data-workflow-button @click="openCancelRun">Cancel run</button>
               </div>
@@ -371,8 +371,11 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                   </div>
                   <details :if="!entry.child" data-workflow-step-card>
                     <summary>
-                      <span :text="entry.name"></span>
+                      <span :text="entry.label"></span>
                       <span data-workflow-status :data-status="entry.status" :text="entry.word"></span>
+                      <span :if="entry.retryAt" data-workflow-retry-time>
+                        Retry at <time :datetime="entry.retryAt" :text="entry.retryLabel"></time>
+                      </span>
                     </summary>
                     <div data-workflow-step-body>
                       <p :text="entry.attempts + (entry.attempts === 1 ? ' attempt' : ' attempts')"></p>
@@ -568,6 +571,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
 [data-workflow-step-card], [data-workflow-feed] pre { border: 1px solid var(--flow-border); border-radius: 7px; }
 [data-workflow-step-card] summary { cursor: pointer; padding: 8px 10px; overflow-wrap: anywhere; }
 [data-workflow-step-card] summary [data-workflow-status] { margin-inline-start: 9px; }
+[data-workflow-retry-time] { display: inline-block; margin-inline-start: 9px; color: var(--flow-muted); font-size: 12px; }
 [data-workflow-child-head] { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; }
 [data-workflow-child-head] strong { display: block; overflow-wrap: anywhere; line-height: 1.4; }
 [data-workflow-child-question] { display: block; color: var(--flow-muted); overflow-wrap: anywhere; }

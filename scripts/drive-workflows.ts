@@ -23,6 +23,8 @@ const title = 'Review recovery for changes in the production draft handoff workf
 const databasePath = join(directory, 'fixture.sqlite')
 const project = join(directory, 'workbench')
 const gate = join(directory, 'allow-review')
+const cleanupGate = join(directory, 'allow-cleanup')
+const cleanupWork = join(directory, 'cleanup-body')
 const definition = join(directory, 'review.ts')
 const profile = String(derivedId('workflow-ui-profile'))
 mkdirSync(project)
@@ -37,7 +39,7 @@ writeFileSync(cli.state, JSON.stringify(fixture))
 const PATH = process.env.PATH
 process.env.PATH = [cli.bin, PATH].join(delimiter)
 writeFileSync(definition, `
-  import { existsSync } from 'node:fs'
+  import { appendFileSync, existsSync } from 'node:fs'
   const review = { name: 'review-changes', version: 1, async run(input, { title, step }) {
     title(input.title)
     const issue = await step('File issue', ({ issues }) => issues.create({ project: 'workbench', title: 'Review fixture draft', body: 'Recheck **draft** recovery.' }))
@@ -115,7 +117,18 @@ writeFileSync(definition, `
     title('Already reviewed draft')
     return skip('The draft was already reviewed.')
   } }
-  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped]
+  const cleanup = {
+    name: 'cleanup-draft', version: 1,
+    async run(input, { title, step }) {
+      title('Preserve the completed draft while its final cleanup retries')
+      appendFileSync(${JSON.stringify(cleanupWork)}, 'prepared\\n')
+      return step('Prepare draft', () => ({ prepared: true }))
+    },
+    onEnd() {
+      if (!existsSync(${JSON.stringify(cleanupGate)})) throw new Error('The cleanup fixture is waiting for input.')
+    },
+  }
+  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup]
 `)
 {
   using db = new Database(databasePath)
@@ -446,6 +459,50 @@ try {
   await card.getByRole('link', { name: 'Open run Review draft A', exact: true }).waitFor()
   await noOverflow()
   await capture('invocation-selection')
+
+  fixtureTime += 1000
+  const cleanupId = await start('cleanup-draft', 'cleanup-retry', 'Finish the draft')
+  const readCleanup = async (attempts: number) => {
+    const deadline = performance.now() + 5000
+    while (performance.now() < deadline) {
+      const detail = await fetch(base + '/workflows/run?' + query({ id: cleanupId })).then(response => response.json())
+      const step = detail.steps.find(item => item.kind === 'cleanup')
+      if (step?.status === 'failed' && step.attempts === attempts) return step
+      await Bun.sleep(30)
+    }
+    throw new Error('Cleanup did not record attempt ' + attempts)
+  }
+  const retry = await readCleanup(1)
+  await page.goto(base + '/workflows?' + query({ view: 'workspace', run: cleanupId }))
+  const cleanupCard = page.locator('[data-workflow-step-card]').filter({ has: page.getByText('Cleanup', { exact: true }) })
+  await cleanupCard.locator('summary').getByText('Failed', { exact: true }).waitFor()
+  assert.equal(await cleanupCard.locator('time').getAttribute('datetime'), retry.retryAt)
+  await cleanupCard.locator('summary').click()
+  await cleanupCard.getByText('1 attempt', { exact: true }).waitFor()
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    await capture('cleanup-retry')
+  }
+  for (const [index, delay] of [2000, 4000, 8000].entries()) {
+    fixtureTime += delay
+    const tick = await start('check-drafts', 'cleanup-tick-' + index, 'Inspect draft cleanup')
+    await wait(tick, 'completed')
+    await readCleanup(index + 2)
+  }
+  await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
+  const retryButton = page.getByRole('button', { name: 'Retry cleanup', exact: true })
+  await retryButton.waitFor()
+  assert.ok((await retryButton.boundingBox())!.height >= 44)
+  assert.equal(await cleanupCard.locator('[data-workflow-retry-time]').count(), 0)
+  await capture('cleanup-exhausted')
+  writeFileSync(cleanupGate, '')
+  await retryButton.press('Enter')
+  await page.getByText('Cleanup queued.', { exact: true }).waitFor()
+  await cleanupCard.locator('summary').getByText('Completed', { exact: true }).waitFor()
+  await page.getByLabel('Workflow result').filter({ hasText: '"prepared": true' }).waitFor()
+  assert.equal(readFileSync(cleanupWork, 'utf8'), 'prepared\n')
+  await capture('cleanup-completed')
 
   const writes = JSON.parse(readFileSync(cli.state, 'utf8')).issueCreate.writes
   assert.equal(writes.length, 1)

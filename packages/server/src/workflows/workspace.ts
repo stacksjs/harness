@@ -91,14 +91,16 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     else groups.set(key, [item])
   }
   const questionsByRun = new Map(runner.questions(profile).map(question => [question.runId, question.request.title]))
-  const attention = (item: Run) => questionsByRun.has(item.runId) || item.status === 'paused'
+  const cleanupNeedsYou = (item: Run) => item.cleanup?.status === 'failed' && !item.cleanup.retryAt
+  const attention = (item: Run) => questionsByRun.has(item.runId) || item.status === 'paused' || cleanupNeedsYou(item)
   const primary = [...groups].filter(([, members]) => !workflow || members.some(item => item.workflow === workflow))
     .map(([id, members]) => {
       const root = visible.get(id)!
       const needsYou = members.some(attention)
       const running = members.some(item => item.status === 'running' || item.status === 'waiting')
       return { ...root, bucket: needsYou ? 'needs-you' : running ? 'running' : 'all',
-        word: members.some(item => questionsByRun.has(item.runId) || (item.runId !== id && item.status === 'paused')) ? 'Needs you' : words[root.status],
+        word: cleanupNeedsYou(root) ? 'Cleanup failed'
+          : members.some(item => questionsByRun.has(item.runId) || (item.runId !== id && attention(item))) ? 'Needs you' : words[root.status],
       }
     })
   const inferred = referenced ? primary.find(item => item.runId === topRun(referenced.run))
@@ -108,12 +110,13 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
   const detail = requested ? referenced : rows[0] ? runner.show(profile, rows[0].runId) : null
   const selectedRoot = detail && topRun(detail.run)
   const rootNeedsYou = primary.find(item => item.runId === detail?.run.runId)?.word === 'Needs you'
+  const retryCleanup = Boolean(detail && cleanupNeedsYou(detail.run))
   const skippedCount = snapshot.runs.filter(item => item.status === 'skipped' && (!workflow || item.workflow === workflow)).length
   const listHref = workflowHref(profile, fields)
   const mode = query.get('page') === 'definitions' ? 'definitions' : query.get('page') === 'start' ? 'start' : 'runs'
   const notice = query.get('notice')
   const messages: Record<string, string> = {
-    resumed: 'Run resumed.', answered: 'Answer recorded.',
+    resumed: 'Run resumed.', 'cleanup-resumed': 'Cleanup queued.', answered: 'Answer recorded.',
     'answer-unavailable': 'This question changed or closed. Check the current run before answering again.', cancelled: 'Run cancelled.', reused: 'This start key already has a run.',
     conflict: 'The run changed or its original definition is unavailable. Refresh and check its status.',
     missing: 'This run is unavailable in the selected profile.',
@@ -159,7 +162,7 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     emptyText: chosen.empty,
     rows: rows.map(row => ({
       key: row.runId, title: row.title, workflow: row.workflow,
-      status: row.status, word: row.word, updatedAt: row.updatedAt, updated: date.format(new Date(row.updatedAt)),
+      status: cleanupNeedsYou(row) ? 'failed' : row.status, word: row.word, updatedAt: row.updatedAt, updated: date.format(new Date(row.updatedAt)),
       current: selectedRoot === row.runId, href: workflowHref(profile, { ...fields, filter: chosen.key, run: row.runId }),
     })),
     detail: detail && {
@@ -168,7 +171,8 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       detail: detail.steps.some(step => step.kind === 'invoke' && step.name === detail.run.detail && step.status === 'running') ? null : detail.run.detail,
       parentHref: detail.run.parentRunId ? workflowHref(profile, { ...fields, run: detail.run.parentRunId }) : '',
       scheduled: detail.run.schedule ? date.format(new Date(detail.run.schedule.scheduledAt)) : '',
-      result: preview(detail.run.result), references, trackerSource, canResume: detail.run.status === 'paused',
+      result: preview(detail.run.result), references, trackerSource,
+      resumeLabel: retryCleanup ? 'Retry cleanup' : detail.run.status === 'paused' ? 'Resume' : '',
       canCancel: ['paused', 'running', 'waiting'].includes(detail.run.status),
       questions: detail.questions.map(question => ({
         ...question,
@@ -178,8 +182,13 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
         data: typeof question.request.data !== 'string' ? preview(question.request.data) : '',
         expires: question.deadline ? date.format(new Date(question.deadline)) : '',
       })),
-      steps: detail.steps.map(step => ({ ...step, word: step.kind !== 'step' && step.status === 'running' ? 'Waiting' : words[step.status],
-        child: step.kind !== 'step' && step.childRun && step.childRunId ? {
+      steps: detail.steps.map(step => ({ ...step,
+        label: step.kind === 'cleanup' ? 'Cleanup' : step.name,
+        word: step.kind === 'cleanup' && step.status === 'waiting' ? 'Queued'
+          : step.kind !== 'step' && step.kind !== 'cleanup' && step.status === 'running' ? 'Waiting' : words[step.status],
+        retryAt: step.kind === 'cleanup' ? step.retryAt : null,
+        retryLabel: step.kind === 'cleanup' && step.retryAt ? date.format(new Date(step.retryAt)) : '',
+        child: step.kind === 'invoke' && step.childRun && step.childRunId ? {
           ...step.childRun, word: questionsByRun.has(step.childRunId) ? 'Needs you' : words[step.childRun.status],
           question: questionsByRun.get(step.childRunId) ?? '',
           href: workflowHref(profile, { ...fields, run: step.childRunId }),
@@ -194,7 +203,8 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     startHref: workflowHref(profile, { ...fields, page: 'start' }),
     pollHref: '/workflows/view?' + new URLSearchParams({ profile: String(profile), ...fields, ...(requested && { run: run || '_' }) }),
     action: '/workflows/action?' + new URLSearchParams({ profile: String(profile), ...fields }),
-    pending: snapshot.runs.some(item => item.status === 'running'),
+    pending: snapshot.runs.some(item => item.status === 'running' || item.cleanup?.status === 'running'
+      || item.cleanup?.status === 'waiting' || item.cleanup?.retryAt),
     message: notice ? messages[notice] ?? '' : '',
     draft: draft ?? { workflow: workflow || snapshot.workflows[0]?.name || '', key: crypto.randomUUID(), payload: '{}' },
   }
@@ -234,5 +244,7 @@ export async function workflowForm(runner: WorkflowRunner, profile: number, requ
   }
   if ((action !== 'resume' && action !== 'cancel') || !workflowRunId.test(id)) return { response: new Response(null, { status: 400 }) }
   const result = action === 'resume' ? runner.resume(profile, id) : runner.cancel(profile, id)
-  return redirect({ run: id, notice: 'error' in result ? result.error ?? 'conflict' : action === 'resume' ? 'resumed' : 'cancelled' })
+  const notice = 'error' in result ? result.error ?? 'conflict' : action === 'cancel' ? 'cancelled'
+    : result.run.cleanup?.status === 'waiting' ? 'cleanup-resumed' : 'resumed'
+  return redirect({ run: id, notice })
 }
