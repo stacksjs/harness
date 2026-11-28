@@ -269,7 +269,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
           <span class="inline-block size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>Back to runs
         </a>
         <template :if="workflowView().detail">
-          <article data-workflow-feed :data-workflow-has-preview="workflowChildPreview() || workflowCleanupFailure() ? '' : null">
+          <article data-workflow-feed :data-workflow-preview="workflowCleanupFailure() ? 'cleanup' : workflowChildPreview() ? 'child' : null">
             <div data-workflow-run-header>
               <div class="min-w-0">
                 <p data-workflow-name :text="workflowView().detail?.workflow"></p>
@@ -590,22 +590,22 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
 [data-workflow-child-head] a { flex-shrink: 0; }
 [data-workflow-child-card] details { border-block-start: 1px solid var(--flow-border); }
 [data-workflow-child-pick], [data-workflow-child-preview] { display: none; }
-[data-workflow-cleanup-panel] { min-width: 0; border: 1px solid var(--flow-border); border-inline-start: 3px solid var(--flow-amber); border-radius: 7px; padding: 9px 12px; }
+[data-workflow-cleanup-panel] { min-width: 0; border: 1px solid var(--flow-border); border-inline-start: 3px solid var(--flow-amber); border-radius: 7px; margin-block-start: 6px; padding: 9px 12px; }
 [data-workflow-cleanup-panel] h3 { margin: 0; }
 [data-workflow-cleanup-panel] p { margin: 5px 0 0; overflow-wrap: anywhere; }
 @media (min-width: 1024px) {
-  [data-workflow-feed][data-workflow-has-preview] { max-width: 1120px; }
-  [data-workflow-has-preview] [data-workflow-step-layout] { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 18px; align-items: start; }
-  [data-workflow-has-preview]:has([data-workflow-child-preview]) [data-workflow-child-inline] { display: none; }
+  [data-workflow-feed][data-workflow-preview] { max-width: 1120px; }
+  [data-workflow-preview] [data-workflow-step-layout] { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 18px; align-items: start; }
+  [data-workflow-preview=child] [data-workflow-child-inline] { display: none; }
   [data-workflow-child-preview] { display: block; min-width: 0; padding-inline-start: 16px; border-inline-start: 1px solid var(--flow-border); }
-  [data-workflow-child-pick] {
+  [data-workflow-preview=child] [data-workflow-child-pick] {
     display: grid; gap: 3px; width: 100%; min-width: 0; padding: 7px 10px; overflow-wrap: anywhere;
     border: 1px solid var(--flow-border); border-radius: 7px; color: var(--flow-ink); text-align: start;
   }
   [data-workflow-child-pick] span { color: var(--flow-muted); }
   [data-workflow-child-pick][aria-pressed=true] { background: var(--flow-selected); border-color: var(--flow-accent); }
   [data-workflow-child-pick]:hover { background: var(--flow-hover); }
-  [data-workflow-has-preview]:has([data-workflow-cleanup-panel]) [data-workflow-child-pick] { display: none; }
+  [data-workflow-cleanup-panel] { margin-block-start: 0; }
 }
 [data-workflow-step-body] { padding: 0 10px 9px; color: var(--flow-muted); }
 [data-workflow-feed] pre { overflow: auto; max-height: 20rem; margin-block: 7px 0; padding: 9px; background: var(--flow-bg); color: var(--flow-ink); }
