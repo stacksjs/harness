@@ -642,6 +642,30 @@ try {
     await capture('sleep-completed')
   }
 
+  await page.waitForFunction(() => document.querySelector('[aria-label="Refresh runs"]')?.getAttribute('aria-busy') !== 'true')
+  const pollLifecycle = await page.evaluate(async () => {
+    const signalForPoll = Promise.withResolvers<AbortSignal>()
+    const originalFetch = window.fetch
+    window.fetch = (input, init) => {
+      if (typeof input === 'string' && input.startsWith('/workflows/view?') && init?.signal)
+        signalForPoll.resolve(init.signal)
+      return originalFetch(input, init)
+    }
+    try {
+      document.querySelector<HTMLAnchorElement>('[aria-label="Refresh runs"]')!.click()
+      const signal = await Promise.race([signalForPoll.promise, new Promise<null>(resolve => setTimeout(() => resolve(null), 2000))])
+      if (!signal) return { started: false, cancelled: false }
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+      return { started: true, cancelled: signal.aborted }
+    }
+    finally {
+      window.fetch = originalFetch
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    }
+  })
+  assert.deepEqual(pollLifecycle, { started: true, cancelled: true })
+  await page.waitForFunction(() => document.querySelector('[aria-label="Refresh runs"]')?.getAttribute('aria-busy') !== 'true')
+
   const writes = JSON.parse(readFileSync(cli.state, 'utf8')).issueCreate.writes
   assert.equal(writes.length, 1)
   assert.deepEqual(errors, [])

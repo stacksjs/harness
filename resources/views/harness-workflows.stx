@@ -41,14 +41,16 @@ const cancelRunDialog = useRef('cancelRunDialog')
 const workflowRoot = useRef('workflowRoot')
 const workflowPollAddress = @json(pollHref)
 const workflowCanPoll = @json(mode === 'runs')
+let workflowDocument = new AbortController()
 
-async function readWorkflowView() {
-  if (workflowRefreshPending()) return
+async function readWorkflowView(lifetime = workflowDocument) {
+  if (lifetime.signal.aborted || workflowRefreshPending()) return
   workflowRefreshPending.set(true)
   try {
-    const response = await fetch(workflowPollAddress, { cache: 'no-store', signal: AbortSignal.timeout(7000) })
+    const response = await fetch(workflowPollAddress, { cache: 'no-store', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(7000)]) })
     if (!response.ok) throw new Error('Could not refresh workflow runs.')
     const data = await response.json()
+    if (lifetime.signal.aborted) return
     const current = workflowView()
     const next = {
       rows: data.rows, tabs: data.tabs, detail: data.detail, pending: data.pending, emptyText: data.emptyText,
@@ -59,15 +61,18 @@ async function readWorkflowView() {
     workflowConnection.set('')
   }
   catch {
-    workflowConnection.set('Could not refresh run status. Your last loaded view is still here.')
+    if (!lifetime.signal.aborted) workflowConnection.set('Could not refresh run status. Your last loaded view is still here.')
   }
-  finally { workflowRefreshPending.set(false) }
+  finally {
+    if (lifetime === workflowDocument) workflowRefreshPending.set(false)
+  }
 }
 
-async function tickWorkflowView() {
-  if (!workflowRoot.current?.isConnected) return
-  await readWorkflowView()
-  if (workflowRoot.current?.isConnected) useTimeout(tickWorkflowView, workflowView().pending ? 1500 : 5000)
+async function tickWorkflowView(lifetime) {
+  if (lifetime.signal.aborted || !workflowRoot.current?.isConnected) return
+  await readWorkflowView(lifetime)
+  if (!lifetime.signal.aborted && workflowRoot.current?.isConnected)
+    useTimeout(() => tickWorkflowView(lifetime), workflowView().pending ? 1500 : 5000)
 }
 
 function refreshWorkflowView(event) {
@@ -81,7 +86,17 @@ function openCancelRun(event) {
 }
 function closeCancelRun() { cancelRunDialog.current?.close() }
 
-if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 : 5000)
+if (workflowCanPoll) {
+  const lifetime = workflowDocument
+  useTimeout(() => tickWorkflowView(lifetime), workflowView().pending ? 1000 : 5000)
+  useEventListener('pagehide', () => workflowDocument.abort())
+  useEventListener('pageshow', (event) => {
+    if (!event.persisted) return
+    workflowDocument = new AbortController()
+    workflowRefreshPending.set(false)
+    void tickWorkflowView(workflowDocument)
+  })
+}
 </script>
 
 <main data-harness-shell data-workflows-workspace ref="workflowRoot" class="text-neutral-900 dark:text-neutral-100">
