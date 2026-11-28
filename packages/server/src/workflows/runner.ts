@@ -723,7 +723,8 @@ export class WorkflowRunner {
           }
           turn.session_id = launched.sessionId
           turn.turn_id = launched.turnId
-          launched.launch()
+          if (entry.deadline === null || entry.deadline > Date.now()) launched.launch()
+          else queueMicrotask(() => this.wake())
         }
         thread = { sessionId: turn.session_id! }
         const outcome = await wait(agentWait(turn)) as WorkflowAgentEnding
@@ -741,7 +742,9 @@ export class WorkflowRunner {
         try { value = JSON.parse(fenced?.[1] ?? text) as WorkflowJson }
         catch {}
         if (value !== undefined && validate(value)) return finish({ outcome: 'done', value, thread })
-        brief = 'Your last reply did not match the requested result. Return the corrected result from the same work.' + schemaInstruction
+        const issue = value === undefined ? 'The reply did not contain JSON.' : validate.errors?.[0]?.message
+        brief = 'Your last reply did not match the requested result. ' + (issue ? issue + ' ' : '')
+          + 'Return the corrected result from the same work.' + schemaInstruction
       }
       if (!retry) return finish({ outcome: 'failed', reason: 'The agent did not return a result that matches the schema.', ...(thread && { thread }) })
     }

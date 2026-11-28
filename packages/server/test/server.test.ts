@@ -876,6 +876,26 @@ describe('workflow agent steps', () => {
     expect(fake.launched).toHaveLength(2)
   }, 16000)
 
+  it('pauses after two failed turns and resumes the same run with a fresh budget', async () => {
+    const fake = fixtures((_prompt, count) => count < 3 ? 'fail' : 'Ready after resume.')
+    await setup(`
+      export default { name: 'again', version: 1, resumeAfterMs: [], async run(input, { agent }) {
+        return (await agent('Run checks', { brief: 'Run fixture checks.', project: ${workspace}, driver: 'codex' })).value
+      } }
+    `, fake.resolveDriver)
+    const id = await start('again', 'again')
+    const paused = await until(id, view => view.run.status === 'paused')
+    expect(paused.run.detail).toBe('Fixture provider disconnected.')
+    expect(paused.steps[0]).toMatchObject({ status: 'failed', attempts: 2 })
+    expect(harness.engine.current.sessions.size).toBe(2)
+    expect((await post('resume', { id })).ok).toBe(true)
+    const done = await until(id, view => view.run.status === 'completed')
+    expect(done.run).toMatchObject({ runId: id, result: 'Ready after resume.' })
+    expect(done.steps[0]).toMatchObject({ status: 'completed', attempts: 1, turnId: 1 })
+    expect(fake.launched).toHaveLength(3)
+    expect(harness.engine.current.sessions.size).toBe(3)
+  }, 16000)
+
   it('drops the worker while agents wait and stops only workflow-owned turns on cancellation or timeout', async () => {
     const fake = fixtures(() => 'hold')
     await setup(`
