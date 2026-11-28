@@ -101,7 +101,7 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       const running = members.some(item => item.status === 'running' || item.status === 'waiting')
       return { ...root, bucket: needsYou ? 'needs-you' : running ? 'running' : 'all',
         word: cleanupNeedsYou(root) ? 'Cleanup failed'
-          : members.some(item => questionsByRun.has(item.runId) || (item.runId !== id && attention(item))) ? 'Needs you' : words[root.status],
+          : members.some(item => questionsByRun.has(item.runId) || (item.runId !== id && attention(item))) ? 'Needs you' : root.sleepingOn ? 'Sleeping' : words[root.status],
       }
     })
   const inferred = referenced ? primary.find(item => item.runId === topRun(referenced.run))
@@ -180,7 +180,7 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       current: selectedRoot === row.runId, href: workflowHref(profile, { ...fields, filter: chosen.key, run: row.runId }),
     })),
     detail: detail && {
-      ...detail.run, word: detail.questions.length || rootNeedsYou ? 'Needs you' : words[detail.run.status],
+      ...detail.run, word: detail.questions.length || rootNeedsYou ? 'Needs you' : detail.run.sleepingOn ? 'Sleeping' : words[detail.run.status],
       started: date.format(new Date(detail.run.startedAt)),
       detail: paused || detail.steps.some(step => step.kind === 'invoke' && step.name === detail.run.detail && step.status === 'running')
         || (failedCleanup && detail.run.status === 'running') ? null : detail.run.detail,

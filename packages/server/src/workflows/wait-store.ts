@@ -37,6 +37,10 @@ export function sleepWait(name: string) {
   return sleepPrefix + name
 }
 
+export function sleepName(key: string | null) {
+  return key?.startsWith(sleepPrefix) ? key.slice(sleepPrefix.length) : null
+}
+
 export function stepRetryWait(name: string) {
   return stepRetryPrefix + name
 }
@@ -175,8 +179,10 @@ export class WorkflowWaitStore {
       const invocation = names.length === 1 && this.db.query<{ wait_name: string }, [string, string]>(
         'SELECT wait_name FROM harness_workflow_children WHERE parent_run_id = ? AND wait_name = ?',
       ).get(id, names[0]!)
+      const sleeping = names.every(name => name.startsWith(sleepPrefix))
+      const detail = sleeping ? names[0]! : invocation ? invocation.wait_name : null
       this.db.query(`UPDATE harness_workflow_runs SET status = 'waiting', updated_at = ?, detail = ?, owner = NULL, lease_until = NULL
-        WHERE id = ?`).run(now, invocation ? invocation.wait_name : null, id)
+        WHERE id = ?`).run(now, detail, id)
       return 'parked'
     }).immediate()
   }

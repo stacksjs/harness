@@ -619,6 +619,7 @@ try {
   const sleepTitle = 'Let the draft checks settle before reading their result'
   const sleepId = await start('let-checks-settle', 'draft-sleep', sleepTitle)
   const sleeping = await wait(sleepId, 'waiting')
+  assert.equal(sleeping.run.sleepingOn, 'Let the checks settle')
   const sleepStep = page.locator('[data-workflow-step-card]').filter({ hasText: 'Let the checks settle' })
   await page.goto(base + '/workflows?' + query({ view: 'workspace', run: sleepId }))
   await sleepStep.getByText('Sleeping', { exact: true }).waitFor()

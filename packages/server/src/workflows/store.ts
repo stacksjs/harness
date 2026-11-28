@@ -6,7 +6,7 @@ import { Database } from 'bun:sqlite'
 import { hashToken, mintToken } from '../access'
 import { WorkflowCleanupStore } from './cleanup-store'
 import { nextScheduleAt, shouldFireSchedule } from './schedules'
-import { WorkflowWaitStore } from './wait-store'
+import { sleepName, WorkflowWaitStore } from './wait-store'
 
 export type WorkflowStatus = 'running' | 'waiting' | 'paused' | 'completed' | 'cancelled' | 'stopped' | 'skipped'
 
@@ -57,6 +57,7 @@ type IssueIntent = { target: string, scope: string, intent: string }
 export function presentRun(row: RunRow) {
   const schedule = /^\nscheduled:([^:]+):/u.exec(row.start_key)
   const webhook = /^\nwebhook:([^:]+):/u.exec(row.start_key)
+  const sleepingOn = row.status === 'waiting' ? sleepName(row.detail) : null
   const tracker = /^\ntracker:([^:]+):/u.exec(row.start_key)
   return {
     ...(tracker && { tracker: { id: tracker[1]!, ...trackerReference(JSON.parse(row.payload)) } }),
@@ -66,7 +67,9 @@ export function presentRun(row: RunRow) {
     ...(row.cleanup_status && { cleanup: { status: row.cleanup_status,
       retryAt: row.cleanup_status === 'failed' && row.cleanup_next_at != null ? new Date(row.cleanup_next_at).toISOString() : null,
     } }),
-    runId: row.id, workflow: row.name, version: row.version, title: row.title, status: row.status, detail: row.detail,
+    ...(sleepingOn && { sleepingOn }),
+    runId: row.id, workflow: row.name, version: row.version, title: row.title, status: row.status,
+    detail: sleepingOn ? null : row.detail,
     pauses: row.pauses, resumesAt: row.resumes_at === null ? null : new Date(row.resumes_at).toISOString(),
     result: row.result === null ? null : JSON.parse(row.result) as unknown,
     startedAt: new Date(row.started_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
