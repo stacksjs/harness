@@ -1524,6 +1524,9 @@ describe('automatic workflow recovery', () => {
             ])
             return { signal, value }
           } },
+          { name: 'invalid', version: 1, resumeAfterMs: [], run(input, { wait }) {
+            return Promise.all([wait('Open'), wait('Invalid', { timeoutMs: -1 })])
+          } },
           { name: 'tick', version: 1, run() { return null } },
         ]
       `)
@@ -1541,6 +1544,8 @@ describe('automatic workflow recovery', () => {
       readBack = await until(id, view => view.run.status === 'completed')
       expect(readBack.run.result).toEqual({ signal: 'kept', value: 17 })
       expect(readBack.steps.find(step => step.name === 'Check').attempts).toBe(2)
+      const invalid = await until(await start('invalid', 'invalid'), view => view.run.status === 'paused')
+      expect(invalid.run.detail).toContain('positive timeout')
     }
     finally { clock.mockRestore() }
   })

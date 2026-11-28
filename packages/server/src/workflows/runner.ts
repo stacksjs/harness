@@ -330,13 +330,14 @@ export class WorkflowRunner {
     const wakes = new Map<string, PromiseWithResolvers<WorkflowJson | undefined>>()
     const barrier = Promise.withResolvers<typeof suspended>()
     let activeSteps = 0
+    let parking: ReturnType<typeof setTimeout> | undefined
     const observe = <T>(operation: Promise<T>) => {
       pending.add(operation)
-      void operation.catch(() => {})
+      void operation.catch(error => barrier.reject(error))
       return operation
     }
     const valueOf = (outcome: WaitOutcome) => outcome.expired ? undefined : outcome.value
-    const check = () => {
+    const check = (readyToPark = false) => {
       if (signal.aborted || !wakes.size) return
       try {
         let delivered = false
@@ -347,8 +348,15 @@ export class WorkflowRunner {
           outcome.resolve(valueOf(result))
           delivered = true
         }
-        // Let the resumed body enqueue its next activity before considering a park.
         if (delivered || activeSteps > 0 || !wakes.size) return
+        // Recheck on the next turn so sibling promise failures can pause the run before it parks.
+        if (!readyToPark) {
+          parking ??= setTimeout(() => {
+            parking = undefined
+            check(true)
+          }, 0)
+          return
+        }
         const status = this.store.waits.park(id, this.owner, [...wakes.keys()], Date.now())
         if (status === 'parked') barrier.resolve(suspended)
         else if (status === 'ready') queueMicrotask(check)
@@ -357,6 +365,7 @@ export class WorkflowRunner {
       catch (error) { barrier.reject(error) }
     }
     signal.addEventListener('abort', () => {
+      if (parking !== undefined) clearTimeout(parking)
       for (const outcome of wakes.values()) outcome.reject(signal.reason)
       wakes.clear()
     }, { once: true })
@@ -430,16 +439,10 @@ export class WorkflowRunner {
       skip: reason => end('skipped', reason),
       step: <T>(name: string, work: Parameters<WorkflowContext['step']>[1]) => {
         activeSteps++
-        const operation = stepExecution.run(id, () => this.step(id, profile, name, work, alive, signal, used))
-          .catch((error) => {
-            // Publish the failure before the step's finalizer can park its still-waiting siblings.
-            barrier.reject(error)
-            throw error
-          })
-          .finally(() => {
-            activeSteps--
-            queueMicrotask(check)
-          })
+        const operation = stepExecution.run(id, () => this.step(id, profile, name, work, alive, signal, used)).finally(() => {
+          activeSteps--
+          queueMicrotask(check)
+        })
         return observe(operation) as Promise<T>
       },
     }
