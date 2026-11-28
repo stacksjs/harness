@@ -11,7 +11,7 @@ import type { CommandEnvelope, DriverKind, GitBranchAttempt, HarnessEvent } from
 import type { Server, ServerWebSocket } from 'bun'
 import type { Driver, DriverConfig, ProbeResult } from '@harness/drivers'
 import { createHash } from 'node:crypto'
-import { access as checkAccess, constants, realpath, stat } from 'node:fs/promises'
+import { access as checkAccess, constants, lstat, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { ChatGptCredentialStore, driverKinds, resolveDriver as resolveRegisteredDriver } from '@harness/drivers'
@@ -24,6 +24,7 @@ import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from '.
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
 import { isWorkspaceGitRoot, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision, workspaceReviewOptions } from './diff'
+import { workspaceGitEnvironment } from './git-environment'
 import { AttachmentError, QuestionAttachments } from './question-attachments'
 import { openCombinedRepository } from './combined-worktree'
 import { submitIssueReaction } from './issue-activity'
@@ -571,7 +572,63 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   }
 
   const repositoryActions = new Set<string>()
-  type RepositoryAction = 'commit' | 'pull-request' | 'pull-request-checks' | RepositorySyncAction
+  type RepositoryAction = 'init' | 'commit' | 'pull-request' | 'pull-request-checks' | RepositorySyncAction
+
+  async function initializeRepository(sessionId: number, respond: (body: object, status?: number) => Response): Promise<Response> {
+    const session = engine.current.sessions.get(sessionId)
+    const workspace = session && engine.current.workspaces.get(session.workspaceId)
+    if (!session || !workspace?.trusted || workspace.scratch || session.isolate || session.worktreePath || session.navigation?.archivedAt)
+      return respond({ error: 'Open a trusted project folder to initialize Git.' }, 404)
+    const root = await projectDirectory(workspace.path).catch(() => null)
+    // macOS scratch paths can retain the system /var alias after promotion.
+    if (!root || (root !== workspace.path && !(process.platform === 'darwin'
+      && workspace.path.startsWith('/var/') && root === '/private' + workspace.path)))
+      return respond({ error: 'The registered project folder is unavailable.' }, 404)
+    if (repositoryActions.has(root)) return respond({ error: 'A Git action is already running in this project.' }, 409)
+
+    repositoryActions.add(root)
+    try {
+      const metadata = await lstat(join(root, '.git')).catch((error) => {
+        if (error.code !== 'ENOENT') throw error
+        return null
+      })
+      if (metadata) {
+        if (!metadata.isSymbolicLink() && await isWorkspaceGitRoot(root)) {
+          invalidateRenders()
+          return respond({ created: false })
+        }
+        return respond({ error: 'The project already contains Git metadata that Harness cannot use.' }, 409)
+      }
+
+      const state = engine.current
+      const current = state.sessions.get(sessionId)
+      const project = current && state.workspaces.get(current.workspaceId)
+      if (!current || project?.path !== workspace.path || !project.trusted || project.scratch
+        || current.isolate || current.worktreePath || current.navigation?.archivedAt)
+        return respond({ error: 'The trusted project folder is no longer available.' }, 409)
+      if ([...state.sessions.values()].some(thread => sharesCheckout(state, current, thread)
+        && (isTurnActive(thread.state) || thread.gitBranchAttempt)))
+        return respond({ error: 'Wait for the active turn or Git action to finish.' }, 409)
+
+      const git = Bun.spawn(['git', 'init', '--quiet'], {
+        cwd: root,
+        env: workspaceGitEnvironment(),
+        stdin: 'ignore',
+        stdout: 'ignore',
+        stderr: 'ignore',
+        signal: AbortSignal.timeout(10000),
+      })
+      if (await git.exited !== 0) return respond({ error: 'Git could not initialize this project folder.' }, 500)
+      invalidateRenders()
+      return respond({ created: true }, 201)
+    }
+    catch {
+      return respond({ error: 'Could not initialize Git. Check that Git is installed and the project folder is writable.' }, 500)
+    }
+    finally {
+      repositoryActions.delete(root)
+    }
+  }
 
   function repositoryTextProfile(session: SessionState, profileId: number, root: string) {
     const driver = resolveDriver(session.driverKind)
@@ -625,6 +682,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     const site = request.headers.get('sec-fetch-site')
     if (site === 'cross-site' || site === 'same-site' || !canUseHostPrivileges(request, url))
       return new Response(null, { status: 403, headers })
+    if (action === 'init') {
+      if (request.method !== 'POST') return new Response(null, { status: 405, headers })
+      extendTimeout(15)
+      return initializeRepository(sessionId, respond)
+    }
     const readingChecks = action === 'pull-request-checks'
     if (request.method !== 'GET' && (readingChecks || request.method !== 'POST'))
       return new Response(null, { status: 405, headers })
@@ -1232,6 +1294,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const pendingRenders = new Map<string, Promise<string | null>>()
   const RENDER_CACHE_CAP = 16
 
+  function invalidateRenders(): void {
+    stateRev++
+    renderCache.clear()
+    pendingRenders.clear()
+  }
+
   function sidebarSnapshot(profileId: number, pinsOnly: boolean) {
     if (pinsOnly)
       return { t: 'pin-order', profileId, sessionIds: profilePinnedThreads(engine.current, profileId).filter(isVisiblePin).map(session => session.id) }
@@ -1252,11 +1320,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
    * relevant to every open client, and none of them subscribe to it.
    */
   function broadcast(events: Awaited<ReturnType<Engine['dispatch']>>['events']): void {
-    if (events.length > 0) {
-      stateRev++
-      renderCache.clear()
-      pendingRenders.clear()
-    }
+    if (events.length > 0) invalidateRenders()
     const changedProfiles = new Set<number>()
     let reschedule = false
     for (const event of events) {
@@ -2121,7 +2185,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           }))
       }
 
-      const gitRoute = /^\/s\/([1-9]\d*)\/git\/(commit|pull|push|pull-request|pull-request-checks)$/u.exec(url.pathname)
+      const gitRoute = /^\/s\/([1-9]\d*)\/git\/(init|commit|pull|push|pull-request|pull-request-checks)$/u.exec(url.pathname)
       if (gitRoute) {
         if (!isLoopbackHost(srv.requestIP(request)?.address ?? '')) return new Response(null, { status: 403 })
         return respondRepositoryAction(request, url, Number(gitRoute[1]), gitRoute[2] as RepositoryAction, seconds => srv.timeout(request, seconds ?? 150))

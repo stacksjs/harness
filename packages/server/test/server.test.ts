@@ -3968,6 +3968,48 @@ describe('harness serve — HTTP', () => {
     finally { restored.close() }
   })
 
+  it('initializes a trusted project root once without staging files or moving the thread', async () => {
+    const root = realpathSync(dir)
+    const project = join(root, 'plain project')
+    mkdirSync(project)
+    await Bun.write(join(project, 'kept.txt'), 'Existing file\n')
+    expect(Bun.spawnSync(['git', 'init', '--quiet'], { cwd: root }).exitCode).toBe(0)
+    const dispatch = (id: string, command: Parameters<typeof harness.engine.dispatch>[0]['command']) =>
+      harness.engine.dispatch({ id, at: Date.now(), command })
+    await dispatch('init-profile', { type: 'profile.create', name: 'Git init fixture' })
+    const workspaceId = derivedId('init-workspace')
+    const sessionId = derivedId('init-session')
+    await dispatch('init-workspace', { type: 'workspace.add', profileId: derivedId('init-profile'), path: project })
+    await dispatch('init-trust', { type: 'workspace.trust', workspaceId, trusted: true })
+    await dispatch('init-session', { type: 'session.create', workspaceId, driverKind: 'claude' })
+    const base = `http://127.0.0.1:${port}/s/${sessionId}`
+    const endpoint = base + '/git/init'
+    const initialize = () => fetch(endpoint, { method: 'POST' })
+
+    expect((await fetch(endpoint)).status).toBe(405)
+    await dispatch('init-untrust', { type: 'workspace.trust', workspaceId, trusted: false })
+    expect((await initialize()).status).toBe(404)
+    await dispatch('init-retrust', { type: 'workspace.trust', workspaceId, trusted: true })
+    expect((await fetch(endpoint, { method: 'POST', headers: { origin: 'https://example.invalid' } })).status).toBe(403)
+    symlinkSync(join(root, '.git'), join(project, '.git'))
+    expect((await initialize()).status).toBe(409)
+    rmSync(join(project, '.git'))
+
+    const first = await initialize()
+    expect(first.status).toBe(201)
+    expect(await first.json()).toEqual({ created: true })
+    expect(harness.engine.current.sessions.get(sessionId)?.workspaceId).toBe(workspaceId)
+    expect(await Bun.file(join(project, 'kept.txt')).text()).toBe('Existing file\n')
+    expect(Bun.spawnSync(['git', 'status', '--porcelain'], { cwd: project }).stdout.toString().trim()).toBe('?? kept.txt')
+    expect(Bun.spawnSync(['git', 'rev-parse', '--verify', 'HEAD'], { cwd: project, stderr: 'ignore' }).exitCode).not.toBe(0)
+
+    expect(Bun.spawnSync(['git', 'add', 'kept.txt'], { cwd: project }).exitCode).toBe(0)
+    const retry = await initialize()
+    expect(retry.status).toBe(200)
+    expect(await retry.json()).toEqual({ created: false })
+    expect(Bun.spawnSync(['git', 'status', '--porcelain'], { cwd: project }).stdout.toString().trim()).toBe('A  kept.txt')
+  }, 15000)
+
   it('reviews only repositories discovered inside a trusted project', async () => {
     const project = join(dir, 'project repos')
     const outside = join(dir, 'outside')

@@ -133,6 +133,7 @@ export const canExpandDiffContext = Boolean(activeWorkspace?.trusted && !activeS
 export const projectCloneAllowed = Boolean($props.canLaunchWorkspaceEditor)
 export const workflowManagementAllowed = Boolean($props.workflowsEnabled)
 export const workspaceEditorAllowed = Boolean(canExpandDiffContext && $props.canLaunchWorkspaceEditor)
+export const canInitializeGit = Boolean($props.canInitializeGit)
 export const previewDiscoveryAllowed = Boolean(activeSession && $props.canLaunchWorkspaceEditor)
 export const canCompose = !missingThread && Boolean(activeSession || draftProject?.trusted || draftWithoutProject)
 export const profileProjects = Object.fromEntries(profiles.map(profile => {
@@ -1160,6 +1161,13 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
         </button>
         @if(activeScratchSession)
           <button type="button" data-promote-scratch @click="promoteScratchProject" :disabled="projectBusy()" class="px-2 h-8 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Turn into project</button>
+        @endif
+        @if(canInitializeGit)
+          <button type="button" data-git-init @click="initializeGit" :disabled="projectBusy() || uiBusy() || Boolean(threadNavigation().archivedAt)" :hidden="gitInitialized()">
+            <span class="size-4 i-hugeicons-git-branch" aria-hidden="true"></span><span :text="projectBusy() ? 'Initializing Git…' : 'Initialize Git'">Initialize Git</span>
+          </button>
+          <p role="status" data-git-init-status class="px-2 py-1 text-neutral-600 text-xs dark:text-neutral-300"
+            :class="{ 'sr-only': !gitInitialized() }" :text="gitInitialized() ? 'Git initialized' : ''"></p>
         @endif
         @if(draftProject || activeSession || draftWithoutProject)
         <button type="button" data-project-add @click="openProjectPicker" class="flex gap-1.5 items-center shrink-0 px-2 h-8 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15" aria-label="Add project" title="Add project">
@@ -2548,6 +2556,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   const startPending = state(false)
   const projectBusy = state(false)
   const projectError = state('')
+  const gitInitialized = state(false)
   const visibleProfile = state(activeProfile)
   const nativeDesktop = useNativeDesktop()
   const desktop = () => workflowThreadPane ? null : nativeDesktop()
@@ -4108,6 +4117,27 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     }
     catch (error) {
       stxAlert(error.message || 'Could not turn this folder into a project.')
+    }
+    finally {
+      projectBusy.set(false)
+    }
+  }
+
+  async function initializeGit() {
+    if (!canInitializeGit || gitInitialized() || projectBusy() || uiBusy() || threadNavigation().archivedAt) return
+    projectBusy.set(true)
+    try {
+      const response = await fetch('/s/' + sessionId + '/git/init', { method: 'POST' })
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        throw new Error(data.error || 'Could not initialize Git.')
+      }
+      gitInitialized.set(true)
+      refreshWorkspaceDiff()
+      workspaceActionsToggle.current?.focus()
+    }
+    catch (error) {
+      stxAlert(error.message || 'Could not initialize Git.')
     }
     finally {
       projectBusy.set(false)

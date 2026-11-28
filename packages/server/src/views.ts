@@ -57,6 +57,7 @@ export interface ViewProps {
   /** Whether this server accepts paired devices, which gates the pairing UI. */
   remoteEnabled: boolean
   canLaunchWorkspaceEditor: boolean
+  canInitializeGit: boolean
   workflowsEnabled: boolean
   workflowThreadPane?: boolean
   settingsSection: SettingsSection | null
@@ -187,7 +188,8 @@ export function viewProps(state: HarnessState, options: {
     if (point.kind === 'turn-start' && !checkpointStarts.has(point.turnId)) checkpointStarts.set(point.turnId, point)
     if (point.kind === 'turn-end') checkpointEnds.set(point.turnId, point)
   }
-  const activeWorkspaceTrusted = active && state.workspaces.get(active.workspaceId)?.trusted
+  const activeWorkspace = active && state.workspaces.get(active.workspaceId)
+  const activeWorkspaceTrusted = activeWorkspace?.trusted
   const requestedWorkspace = !active && options.workspaceId ? state.workspaces.get(options.workspaceId) : undefined
   const selectedProfile = profiles.find(p => p.id === (requestedWorkspace?.profileId ?? options.profileId))
     ?? profiles.find(p => active && p.sessions.some(session => session.id === active.id))
@@ -212,6 +214,8 @@ export function viewProps(state: HarnessState, options: {
     })),
     remoteEnabled: options.remoteEnabled === true,
     canLaunchWorkspaceEditor: options.canLaunchWorkspaceEditor === true,
+    canInitializeGit: Boolean(options.canLaunchWorkspaceEditor && active && activeWorkspaceTrusted && !activeWorkspace.scratch
+      && !active.isolate && !active.worktreePath && !active.navigation?.archivedAt && !existsSync(join(activeWorkspace.path, '.git'))),
     workflowsEnabled: options.workflowsEnabled === true,
     workflowThreadPane: options.workflowThreadPane === true,
     settingsSection: options.settingsSection ?? null,

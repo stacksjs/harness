@@ -1797,17 +1797,40 @@ check('the first projectless prompt uses its own scratch folder and hides Change
   && scratch.profileId === providerProfileId && readFileSync(join(scratch.path, 'kept.txt'), 'utf8') === 'scratch fixture'
   && await page.locator('[data-diff-toggle]').count() === 0))
 await capture('projectless-thread-mobile')
+const promptBox = page.locator('[data-prompt]')
+const scratchDraft = 'Draft for the scratch thread\nSecond line'
+await promptBox.fill(scratchDraft)
 await workspaceActions.click()
+check('scratch folders offer promotion before Git initialization', await page.locator('[data-git-init]').count() === 0
+  && (await page.request.post(`${baseUrl}/s/${scratchSessionId}/git/init`)).status() === 404)
 await page.getByRole('button', { name: 'Turn into project' }).click()
-await page.locator('[data-diff-toggle]').waitFor({ state: 'attached', timeout: 4000 })
-check('turning a scratch folder into a project keeps the session and files in place', Boolean(scratch
+const gitInit = page.getByRole('button', { name: 'Initialize Git', exact: true })
+await page.locator('[data-git-init]').waitFor({ state: 'attached', timeout: 12000 })
+await page.waitForFunction(text => (document.querySelector('[data-prompt]') as HTMLTextAreaElement)?.value === text, scratchDraft)
+check('turning a scratch folder into a project keeps the session, draft and files in place', Boolean(scratch
+  && new URL(page.url()).pathname === `/s/${scratchSessionId}`
   && !harness.engine.current.workspaces.get(scratchSessionId)?.scratch
   && harness.engine.current.sessions.get(scratchSessionId)?.workspaceId === scratchSessionId
   && readFileSync(join(scratch.path, 'kept.txt'), 'utf8') === 'scratch fixture'))
 
-const promptBox = page.locator('[data-prompt]')
-const scratchDraft = 'Draft for the scratch thread\nSecond line'
-await promptBox.fill(scratchDraft)
+await workspaceActions.click()
+await gitInit.waitFor({ state: 'visible' })
+await capture('promoted-project-git-setup-mobile')
+const [initialized] = await Promise.all([
+  page.waitForResponse(response => response.url().endsWith('/git/init') && response.request().method() === 'POST'),
+  gitInit.click(),
+])
+await page.waitForFunction(text => (document.querySelector('[data-prompt]') as HTMLTextAreaElement)?.value === text, scratchDraft)
+await gitInit.waitFor({ state: 'hidden' })
+check('initializing Git announces success and returns focus to workspace actions',
+  await page.locator('[data-git-init-status]').textContent() === 'Git initialized'
+  && await workspaceActions.evaluate(button => button === document.activeElement))
+check('initializing Git keeps the thread and unsent draft while leaving existing files untracked',
+  initialized.status() === 201 && new URL(page.url()).pathname === `/s/${scratchSessionId}`
+  && await promptBox.inputValue() === scratchDraft && Boolean(scratch
+    && execFileSync('git', ['status', '--porcelain'], { cwd: scratch.path, encoding: 'utf8' }).includes('?? kept.txt')))
+await capture('promoted-project-git-ready-mobile')
+
 await promptBox.evaluate((box: HTMLTextAreaElement) => {
   box.setSelectionRange(14, 21, 'backward')
   box.dispatchEvent(new Event('select', { bubbles: true }))
@@ -1817,6 +1840,7 @@ check('a different thread starts with its own empty composer', await promptBox.i
 await promptBox.fill('A separate draft in another project')
 await page.goto(`${baseUrl}/s/${scratchSessionId}`)
 await page.waitForFunction(text => (document.querySelector('[data-prompt]') as HTMLTextAreaElement)?.value === text, scratchDraft)
+check('the refreshed project no longer offers Git initialization', await page.locator('[data-git-init]').count() === 0)
 check('switching threads restores the draft and selection', await promptBox.evaluate((box: HTMLTextAreaElement) =>
   box.selectionStart === 14 && box.selectionEnd === 21 && box.selectionDirection === 'backward'))
 await page.reload()
