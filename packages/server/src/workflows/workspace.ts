@@ -111,6 +111,7 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
   const selectedRoot = detail && topRun(detail.run)
   const rootNeedsYou = primary.find(item => item.runId === detail?.run.runId)?.word === 'Needs you'
   const retryCleanup = Boolean(detail && cleanupNeedsYou(detail.run))
+  const failedCleanup = detail?.steps.find(step => step.kind === 'cleanup' && step.status === 'failed')
   const skippedCount = snapshot.runs.filter(item => item.status === 'skipped' && (!workflow || item.workflow === workflow)).length
   const listHref = workflowHref(profile, fields)
   const mode = query.get('page') === 'definitions' ? 'definitions' : query.get('page') === 'start' ? 'start' : 'runs'
@@ -168,7 +169,8 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     detail: detail && {
       ...detail.run, word: detail.questions.length || rootNeedsYou ? 'Needs you' : words[detail.run.status],
       started: date.format(new Date(detail.run.startedAt)),
-      detail: detail.steps.some(step => step.kind === 'invoke' && step.name === detail.run.detail && step.status === 'running') ? null : detail.run.detail,
+      detail: detail.steps.some(step => step.kind === 'invoke' && step.name === detail.run.detail && step.status === 'running')
+        || (failedCleanup && (detail.run.status === 'running' || detail.run.detail === failedCleanup.detail)) ? null : detail.run.detail,
       parentHref: detail.run.parentRunId ? workflowHref(profile, { ...fields, run: detail.run.parentRunId }) : '',
       scheduled: detail.run.schedule ? date.format(new Date(detail.run.schedule.scheduledAt)) : '',
       result: preview(detail.run.result), references, trackerSource,

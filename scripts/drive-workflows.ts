@@ -491,11 +491,16 @@ try {
     await readCleanup(index + 2)
   }
   await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
-  const retryButton = page.getByRole('button', { name: 'Retry cleanup', exact: true })
+  const failure = page.getByRole('region', { name: 'Cleanup failure' })
+  const retryButton = failure.getByRole('button', { name: 'Retry cleanup', exact: true })
   await retryButton.waitFor()
   assert.ok((await retryButton.boundingBox())!.height >= 44)
   assert.equal(await cleanupCard.locator('[data-workflow-retry-time]').count(), 0)
-  await capture('cleanup-exhausted')
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    await capture('cleanup-exhausted')
+  }
   writeFileSync(cleanupGate, '')
   await retryButton.press('Enter')
   await page.getByText('Cleanup queued.', { exact: true }).waitFor()
