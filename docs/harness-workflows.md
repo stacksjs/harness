@@ -226,6 +226,20 @@ Failed cleanup after completion, stop, or skip retries after 2, 4, and 8 seconds
 
 A process can stop after a hook performs an action and before it saves success. Use the run ID and outcome as stable keys for external effects. The name `onEnd` is reserved for cleanup on workflows that define this hook.
 
+## Sleep until the workflow can continue
+
+Use a named sleep in the workflow body when work needs to resume after a delay.
+
+```ts
+await step('Prepare draft', prepareDraft)
+await sleep('Let the checks settle', '5 minutes')
+return step('Read checks', readChecks)
+```
+
+Supply a finite nonnegative duration such as a number of milliseconds, a phrase such as `'5 seconds'`, or components such as `{ minutes: 1, seconds: 30 }`. Durations in nanosecond bigints and `[seconds, nanoseconds]` tuples are also accepted. Fractional milliseconds round up for the saved wake time.
+
+The first execution saves the deadline. Harness releases the worker when the run is waiting, and the timeline shows the wake time. On restart or replay, the same sleep retains its deadline. External signals cannot complete a sleep. Use `wait` or `ask` for input. Cancellation ends a sleeping run and removes it from the scheduler.
+
 ## Retry one step or handle its failure
 
 A step runs once by default. Give a retry-safe operation a retry budget to try it again before pausing the entire run.
