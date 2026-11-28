@@ -367,7 +367,8 @@ function resolveView(): string | null {
 export async function renderHarnessView(props: ViewProps): Promise<string | null> {
   const path = resolveView()
   if (!path) return null
-  const html = await renderHarnessTemplate(path, props as unknown as Record<string, unknown>)
+  // Keep request data in the document and let browsers cache the shared workspace setup.
+  const html = await renderHarnessTemplate(path, props as unknown as Record<string, unknown>, { externalizePageSetup: true })
   const responses = props.activeSession?.turns.filter(turn => turn.response)
   if (!responses?.length) return html
 
@@ -389,7 +390,7 @@ export async function renderHarnessView(props: ViewProps): Promise<string | null
   }).transform(html)
 }
 
-export async function renderHarnessTemplate(path: string, props: Record<string, unknown>, options: { autoShell?: boolean } = {}) {
+export async function renderHarnessTemplate(path: string, props: Record<string, unknown>, options: { autoShell?: boolean, externalizePageSetup?: boolean } = {}) {
   // Socket-only hosts never need the renderer. Web requests load its STX
   // subpath directly so rendering does not also load the other SDK features.
   const { renderView } = await import('@stacksjs/stx/build-views')

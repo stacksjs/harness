@@ -6567,6 +6567,9 @@ describe('the render cache', () => {
         .toEqual(['coalesced', 'miss'])
       const body = await first.text()
       expect(await duplicate.text()).toBe(body)
+      const factoryPath = (html: string) => /data-stx-page-factory src="([^"]+)"/u.exec(html)?.[1]
+      const sharedFactory = factoryPath(body)
+      expect(sharedFactory).toMatch(/^\/_stx\/modules\.[0-9a-f]{16}\.js$/u)
       const assets = [...new Set(Array.from(
         body.matchAll(/(?:src|href)="(\/_stx\/(?:runtime|router|modules|css)\.[0-9a-f]{16}\.(?:js|css))"/gu),
         match => match[1]!,
@@ -6594,7 +6597,7 @@ describe('the render cache', () => {
       await client.until('ready')
       client.send({
         t: 'dispatch',
-        envelope: { id: 'rc_1', at: Date.now(), command: { type: 'profile.create', name: 'Cache' } },
+        envelope: { id: 'rc_1', at: Date.now(), command: { type: 'profile.create', name: 'Private render cache fixture' } },
       })
       await client.until('dispatched')
       client.close()
@@ -6602,7 +6605,12 @@ describe('the render cache', () => {
       const third = await fetch(`${base}/`)
       expect(third.headers.get('x-render-cache')).toBe('miss')
       // The invalidation was not ceremonial: the new state is in the page.
-      expect(await third.text()).toContain('Cache')
+      const updatedBody = await third.text()
+      expect(updatedBody).toContain('Private render cache fixture')
+      expect(factoryPath(updatedBody)).toBe(sharedFactory)
+      const factory = await fetch(`${base}${sharedFactory}`)
+      expect(factory.status).toBe(200)
+      expect(await factory.text()).not.toContain('Private render cache fixture')
 
       const fresh = await fetch(`${base}/?project=none&draft=web_cache_one`)
       const freshBody = await fresh.text()
