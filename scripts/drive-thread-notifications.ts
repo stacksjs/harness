@@ -19,6 +19,7 @@ const databasePath = join(dir, 'fixture.sqlite')
   db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
 }
 const approval = Promise.withResolvers<void>()
+const input = Promise.withResolvers<void>()
 const host = await serve({ port: 0, databasePath, resolveDriver: () => ({
   kind: 'codex',
   async probe() { return { status: 'ready' } },
@@ -33,12 +34,25 @@ const host = await serve({ port: 0, databasePath, resolveDriver: () => ({
           yield { type: 'approval-request', requestId: 'fixture-approval', toolName: 'Read', args: {}, detail: 'Private approval detail' }
           await approval.promise
         }
+        if (text === 'Ask for input') {
+          yield { type: 'input-request', requestId: 'fixture-input', questions: [{
+            id: 'write-something', question: 'Private fixture question', kind: 'text', options: [],
+          }] }
+          await input.promise
+        }
         yield { type: 'assistant-delta', text: 'Fixture reply' }
         yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
       },
       async respondApproval() { approval.resolve() },
-      async interrupt() { approval.resolve() },
-      async stop() { approval.resolve() },
+      async respondInput() { input.resolve() },
+      async interrupt() {
+        approval.resolve()
+        input.resolve()
+      },
+      async stop() {
+        approval.resolve()
+        input.resolve()
+      },
     }
   },
 }) })
@@ -223,6 +237,14 @@ try {
   await dispatch({ type: 'session.turn.start', sessionId: background, text: 'Complete sound fixture' })
   await wait(heardSound.promise, 'a sound cue')
   assert.equal(messages.length, 1)
+  await page.evaluate(() => sessionStorage.removeItem('simulate-background'))
+  await dispatch({ type: 'session.turn.start', sessionId: background, text: 'Ask for input' })
+  await card.getByText('Input needed', { exact: true }).waitFor()
+  assert.ok(!(await card.textContent())?.includes('Private fixture question'))
+  await card.getByRole('link', { name: 'Open thread' }).click()
+  await page.waitForURL(base + '/s/' + background)
+  await page.getByText('Private fixture question', { exact: true }).first().waitFor()
+  assert.equal(await card.isVisible(), false)
   assert.deepEqual(errors, [])
   console.log('PASS thread notifications', browserKind.name(), scheme)
 }
