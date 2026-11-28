@@ -198,10 +198,11 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       })),
       steps: detail.steps.map(step => ({ ...step,
         label: step.kind === 'cleanup' ? 'Cleanup' : step.name,
-        word: step.kind === 'cleanup' && step.status === 'waiting' ? 'Queued'
+        word: step.kind === 'step' && step.retryAt ? 'Retry scheduled'
+          : step.kind === 'cleanup' && step.status === 'waiting' ? 'Queued'
           : step.kind !== 'step' && step.kind !== 'cleanup' && step.status === 'running' ? 'Waiting' : words[step.status],
-        retryAt: step.kind === 'cleanup' ? step.retryAt : null,
-        retryLabel: step.kind === 'cleanup' && step.retryAt ? date.format(new Date(step.retryAt)) : '',
+        retryAt: 'retryAt' in step ? step.retryAt : null,
+        retryLabel: 'retryAt' in step && step.retryAt ? date.format(new Date(step.retryAt)) : '',
         child: step.kind === 'invoke' && step.childRun && step.childRunId ? {
           ...step.childRun, word: questionsByRun.has(step.childRunId) ? 'Needs you' : words[step.childRun.status],
           question: questionsByRun.get(step.childRunId) ?? '',

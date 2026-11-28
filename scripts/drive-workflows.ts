@@ -145,7 +145,18 @@ writeFileSync(definition, `
     name: 'hold-draft', version: 1, resumeAfterMs: [],
     run(input, { step }) { return step('Check dependency', () => { throw new Error('Wait for the operator.') }) },
   }
-  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup, auto, held]
+  const retry = {
+    name: 'retry-checks', version: 1,
+    async run(input, { title, step }) {
+      title(input.title)
+      await step('Prepare draft', () => ({ ready: true }))
+      const result = await step.try('Read optional checks', { retry: { times: 1, delayMs: 4000 } }, () => {
+        throw new Error('Checks are temporarily unavailable.')
+      })
+      return { summary: result.outcome === 'failed' ? 'Continue with the existing draft' : result.value }
+    },
+  }
+  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup, auto, held, retry]
 `)
 {
   using db = new Database(databasePath)
@@ -565,6 +576,34 @@ try {
   assert.equal(readFileSync(autoWork, 'utf8'), 'prepared\n')
   assert.deepEqual(recovered.steps.map(entry => entry.attempts), [1, 2])
   await capture('resume-completed')
+
+  fixtureTime += 1000
+  const retryTitle = 'Read optional checks before publishing the draft'
+  const retryId = await start('retry-checks', 'retry-checks', retryTitle)
+  const waitingStep = await wait(retryId, 'waiting')
+  const retryStep = page.locator('[data-workflow-step-card]').filter({ hasText: 'Read optional checks' })
+  await page.goto(base + '/workflows?' + query({ view: 'workspace', run: retryId }))
+  await retryStep.getByText('Retry scheduled', { exact: true }).waitFor()
+  assert.equal(await retryStep.locator('time').getAttribute('datetime'), waitingStep.steps[1].retryAt)
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    await capture('step-retry-scheduled')
+  }
+  fixtureTime = Date.parse(waitingStep.steps[1].retryAt)
+  const handled = await wait(retryId, 'completed')
+  assert.deepEqual(handled.steps.map(entry => entry.attempts), [1, 2])
+  assert.equal(handled.run.pauses, 0)
+  await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
+  await page.getByLabel('Workflow result').filter({ hasText: 'Continue with the existing draft' }).waitFor()
+  await retryStep.locator('summary').click()
+  await retryStep.getByLabel('Saved step result').filter({ hasText: 'Checks are temporarily unavailable.' }).waitFor()
+  assert.equal(await retryStep.locator('time').count(), 0)
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    await capture('step-try-handled')
+  }
 
   const writes = JSON.parse(readFileSync(cli.state, 'utf8')).issueCreate.writes
   assert.equal(writes.length, 1)
