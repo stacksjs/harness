@@ -1049,6 +1049,38 @@ describe('durable workflow signals', () => {
     expect((await details(inner)).run.status).toBe('cancelled')
     expect((await list()).filter(run => run.parentRunId === surviving).map(run => run.runId)).toEqual([middle])
   })
+
+  it('leaves its parent waiting while a child is paused and resumes the same invocation', async () => {
+    const gate = join(dir, 'ready')
+    await setup(`
+      import { existsSync } from 'node:fs'
+      const leaf = { name: 'leaf', version: 1, run(input, { step }) {
+        return step('Check input', () => {
+          if (!existsSync(${JSON.stringify(gate)})) throw new Error('Missing input')
+          return 3
+        })
+      } }
+      const parent = { name: 'root', version: 1, run(input, { invoke }) { return invoke('child', leaf, null) } }
+      const collision = { name: 'collision', version: 1, async run(input, { step, invoke }) {
+        await step('child', () => 1)
+        return invoke('child', leaf, null)
+      } }
+      export default [parent, leaf, collision]
+    `)
+    const parent = await start('root', 'resume-child')
+    const pending = await status(parent, 'waiting')
+    const child = pending.steps[0].childRunId as string
+    await status(child, 'paused')
+    expect((await details(parent)).run.status).toBe('waiting')
+    writeFileSync(gate, '')
+    expect((await post('resume', { id: child })).status).toBe(200)
+    expect((await status(parent, 'completed')).run.result).toEqual({ outcome: 'completed', value: 3 })
+    expect((await details(child)).steps[0].attempts).toBe(2)
+    const duplicate = await status(await start('collision', 'duplicate-name'), 'paused')
+    expect(duplicate.run.detail).toBe('Each workflow invocation needs a unique name in this run.')
+    const runs = (await fetch(endpoint('')).then(response => response.json())).runs
+    expect(runs.filter(run => run.parentRunId === duplicate.run.runId)).toEqual([])
+  })
 })
 
 describe('manual workflows', () => {
