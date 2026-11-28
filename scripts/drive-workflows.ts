@@ -1,6 +1,6 @@
 import type { ProviderEvent } from '@harness/drivers'
 import { strict as assert } from 'node:assert'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { release, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { Database } from 'bun:sqlite'
@@ -235,7 +235,8 @@ try {
       if (result.run.status === status && result.steps.length) return result
       await Bun.sleep(60)
     }
-    throw new Error('Run did not reach ' + status)
+    const latest = await fetch(base + '/workflows/run?' + query({ id })).then(response => response.json())
+    throw new Error('Run did not reach ' + status + ': ' + JSON.stringify({ run: latest.run, steps: latest.steps }))
   }
   await wait(paused, 'paused')
   await wait(running, 'running')
