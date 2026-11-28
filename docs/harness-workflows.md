@@ -222,9 +222,17 @@ export default {
 
 Harness saves the intended outcome before running cleanup. Completion, stop, and skip publish their final outcome after cleanup succeeds. Cancellation takes effect immediately and cleanup waits for the run’s active work to settle. A paused body has yet to reach cleanup.
 
-Failed cleanup after completion, stop, or skip retries after 2, 4, and 8 seconds. Cancellation cleanup retries after 5, 20, and 80 minutes, then after 5 hours. The timeline shows each attempt and its next retry time. If those attempts are exhausted, **Retry cleanup** and `./buddy harness:workflow:resume` retry the saved cleanup. Keep the original definition available until cleanup finishes and register a new version when changing the hook.
+Failed cleanup after completion, stop, or skip retries after 2, 4, and 8 seconds. If those attempts are exhausted, the run pauses and follows the workflow’s resume schedule. Cancellation cleanup retries after 5, 20, and 80 minutes, then after 5 hours. **Retry cleanup** and `./buddy harness:workflow:resume` retry the saved cleanup. Keep the original definition available until cleanup finishes and register a new version when changing the hook.
 
 A process can stop after a hook performs an action and before it saves success. Use the run ID and outcome as stable keys for external effects. The name `onEnd` is reserved for cleanup on workflows that define this hook.
+
+## Recover a paused run
+
+When a run pauses after a failure, Harness saves its next resume time. The default delays are 5, 20, and 80 minutes after consecutive pauses. The run waits for manual action when it uses up those delays. Completing a new step resets the consecutive pause count. Completed steps return their saved results during each retry.
+
+Set `resumeAfterMs` on the definition to choose a delay for each consecutive pause. For example, `resumeAfterMs: [30_000, 120_000]` retries after 30 seconds and two minutes. An empty list keeps the run paused until you act. Register a new version when changing the schedule for future runs.
+
+The timeline shows when the run will retry. Select **Resume** to try sooner. Cancellation removes the pending retry. If the original definition becomes unavailable, restore the saved version to continue. A restarted host resumes a run whose saved time has passed as soon as a worker becomes available.
 
 ## Save step results and file issues
 
@@ -244,4 +252,4 @@ const issue = await step('File issue', ({ issues }) =>
 
 The host supports GitHub, GitLab, and Forgejo through their configured host accounts. On first execution, Harness records the account scope and request intent before posting. If a reply is lost, resuming checks the original intent. A changed account pauses the step until the original connection is available.
 
-A failure pauses the run with its saved steps intact. After a crash, the restarted host takes over once the previous lease expires. Cancellation is terminal. Hosted webhook relay, agent steps, native mobile questions, and editing workflow definitions in the app are tracked in the parity backlog. [P31](https://github.com/stacksjs/harness/issues/41)
+After a crash during an active step, the restarted host takes over once the previous lease expires. Hosted webhook relay, agent steps, native mobile questions, and editing workflow definitions in the app are tracked in the parity backlog. [P31](https://github.com/stacksjs/harness/issues/41)
