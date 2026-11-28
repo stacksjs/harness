@@ -236,6 +236,8 @@ The stx literal scanner now walks ordinary ASCII JavaScript text directly and pr
 
 A separate disposable trial enabled stx source’s shared page setup option. It reduced the draft response from 647,942 to 325,284 bytes and median uncached SSR from 291.5 to 262.2 ms. Median 20-session RSS moved from 651.4 to 677.9 MB. The browsers restored the saved draft, returned from Settings, and produced 24 identical screenshots. This was a source-build comparison with the same unmodified performance budgets. [Shared setup source](https://github.com/stacksjs/stx/commit/80ace05ee58) · [P34](https://github.com/stacksjs/harness/issues/44)
 
+Workspace drafts now render the Changes pane only after a thread exists. In the seeded project fixture the draft and its Settings route each shipped 20,863 fewer HTML bytes. All 28 paired Chromium and WebKit captures matched across both appearances, six draft viewports, and the active Changes pane. The browsers restored the draft, returned from Settings, and opened a real uncommitted Git diff in the thread. The page drive also checks for the pane before and after the first send. Three paired HTTP runs showed variable timing and RSS, leaving the 150 ms and 350 MB budgets open. [Harness change](https://github.com/stacksjs/harness/commit/e9d2d26c58252087ab338a232a3daf0ec295d3b6) · [P34](https://github.com/stacksjs/harness/issues/44)
+
 ## Named provider accounts on the host
 
 Run `./buddy migrate` before adding accounts to a database that predates provider settings. Use `./buddy profiles:list` to get your profile ID. Add a Claude config directory or Codex session home and select the account in the composer of a project in that profile.
