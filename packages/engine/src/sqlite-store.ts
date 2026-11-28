@@ -9,6 +9,7 @@
  */
 
 import type { EventPayload, HarnessEvent } from '@harness/contract'
+import { createHash } from 'node:crypto'
 import { Database } from 'bun:sqlite'
 import { GLOBAL_SESSION_ID } from '@harness/contract'
 import type { AppendableEvent, CommandIdentity, EngineStore } from './store'
@@ -21,6 +22,11 @@ interface EventRow {
   command_id: string
   at: number | null
   recorded_at: number | null
+}
+
+export interface EventLogCursor {
+  position: number
+  stamp: string | null
 }
 
 const eventColumns = "session_id, seq, payload, command_id, at, CAST(unixepoch(created_at) * 1000 AS INTEGER) AS recorded_at"
@@ -136,6 +142,30 @@ export class SqliteStore implements EngineStore {
       .all()
 
     return rows.map(fromRow)
+  }
+
+  /** Identify a position across restarts and detect a replaced or rewound database. */
+  eventLogCursor(): EventLogCursor
+  eventLogCursor(position: number): EventLogCursor | undefined
+  eventLogCursor(position?: number): EventLogCursor | undefined {
+    if (position === 0) return { position: 0, stamp: null }
+    const columns = 'id AS position, uuid, command_id'
+    type CursorRow = { position: number, uuid: string | null, command_id: string | null }
+    const row = position === undefined
+      ? this.db.query<CursorRow, []>(`SELECT ${columns} FROM events ORDER BY id DESC LIMIT 1`).get()
+      : this.db.query<CursorRow, [number]>(`SELECT ${columns} FROM events WHERE id = ?`).get(position)
+    if (!row) return position === undefined ? { position: 0, stamp: null } : undefined
+    return { position: row.position, stamp: row.uuid ?? createHash('sha256').update(row.command_id ?? '').digest('hex') }
+  }
+
+  /** Read relevant rows in append order, without decoding transcript events. */
+  readEventWindow(after: number, through: number, types: readonly EventPayload['type'][]): HarnessEvent[] {
+    if (after >= through || !types.length) return []
+    const placeholders = types.map(() => '?').join(', ')
+    return this.db.query<EventRow, [number, number, ...string[]]>(
+      `SELECT ${eventColumns} FROM events WHERE id > ? AND id <= ?
+       AND session_id IS NOT NULL AND type IN (${placeholders}) ORDER BY id ASC`,
+    ).all(after, through, ...types).map(fromRow)
   }
 
   async sessionIds(): Promise<number[]> {
