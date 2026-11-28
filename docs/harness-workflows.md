@@ -226,6 +226,31 @@ Failed cleanup after completion, stop, or skip retries after 2, 4, and 8 seconds
 
 A process can stop after a hook performs an action and before it saves success. Use the run ID and outcome as stable keys for external effects. The name `onEnd` is reserved for cleanup on workflows that define this hook.
 
+## Call an agent in a linked thread
+
+An agent step starts a normal provider turn in a trusted Harness project. It saves the thread and turn so the run can wait without occupying a workflow worker. The timeline opens the exact turn, and the thread links back to the run that created it.
+
+```ts
+const review = await agent('Review the draft', {
+  project: 'workbench',
+  driver: 'codex',
+  brief: 'Summarize the draft state without editing files.',
+  returns: { type: 'object', properties: { ready: { type: 'boolean' } }, required: ['ready'] },
+  timeout: '5 minutes',
+})
+
+return agent('Summarize the result', {
+  thread: review.thread,
+  brief: 'Summarize your findings for a reviewer.',
+})
+```
+
+A new step can choose a saved `providerInstanceId`, `model`, `codexTurnOptions`, `isolate` for a worktree, and a linked `issue`. The project defaults to the trigger's project or the profile's only trusted project. A continued step keeps the existing thread's settings.
+
+Without `returns`, the step returns the assistant reply. With a Draft 2020-12 JSON Schema, Harness validates the reply as JSON and asks for a correction on the same thread up to twice. A failed provider turn gets one more attempt. The original timeout applies to the whole step. Cancelling the workflow stops its own active turns.
+
+`agent.try` gives the workflow an explicit failure outcome so it can decide how to proceed. Completed results replay without sending another prompt. A paused agent step gets a new attempt budget when the run resumes.
+
 ## Sleep until the workflow can continue
 
 Use a named sleep in the workflow body when work needs to resume after a delay.
