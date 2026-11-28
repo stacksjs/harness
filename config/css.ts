@@ -269,6 +269,9 @@ const RESPONSIVE_SHELL = `
 [data-session-state][data-state="running"] { color: var(--workspace-accent); background: var(--workspace-hover); }
 [data-header-actions] { display: flex; gap: 4px; align-items: center; flex: 0 0 auto; }
 [data-workspace-content] { display: flex; position: relative; min-height: 0; min-width: 0; }
+[data-workflow-thread-pane] [data-workspace-layout] { grid-template-rows: minmax(0, 1fr); }
+[data-workflow-thread-pane] [data-workspace-lane] { --workspace-gutter: clamp(10px, 3vw, 20px); }
+
 [data-workspace-lane] { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 [data-workspace-draft] { justify-content: safe center; overflow-y: auto; padding-block: 12px; }
 [data-workspace-draft]:has([data-composer]) { padding-block-end: min(16dvh, 128px); }

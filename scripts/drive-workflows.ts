@@ -177,6 +177,7 @@ writeFileSync(definition, `
         brief: 'Inspect the draft fixture.', project: 'workbench', driver: 'codex',
         returns: { type: 'object', properties: { ready: { const: true } }, required: ['ready'] },
       })
+      await agent('Confirm related notes', { brief: 'Check the notes fixture.', project: 'workbench', driver: 'codex' })
       return result.value
     },
   }
@@ -196,16 +197,32 @@ const host = await serve({
     async probe() { return { status: 'ready' } },
     async create() {
       let stopped = false
+      const followUpApproval = Promise.withResolvers<boolean>()
       return {
         async *startTurn({ text }): AsyncIterable<ProviderEvent> {
-          while (!existsSync(agentGate) && !stopped) await Bun.sleep(30)
-          if (stopped) return
-          yield { type: 'assistant-delta', text: text.startsWith('Inspect') ? 'The draft is ready.' : '{"ready":true}' }
+          if (text.startsWith('Inspect')) {
+            yield { type: 'assistant-delta', text: 'Checking the latest draft.' }
+            while (!existsSync(agentGate) && !stopped) await Bun.sleep(30)
+            if (stopped) return
+          }
+          if (text === 'Review the fixture again.') {
+            yield { type: 'approval-request', requestId: 'fixture-transcript-approval', toolName: 'Read', args: { path: 'notes.txt' } }
+            const allowed = await followUpApproval.promise
+            if (stopped) return
+            yield { type: 'assistant-delta', text: allowed ? 'The follow-up is recorded.' : 'The review was denied.' }
+            yield { type: 'turn-complete', tokensIn: 2, tokensOut: 2, costMicros: 0 }
+            return
+          }
+          const reply = text.startsWith('Inspect') ? ' The draft is ready.'
+            : text.startsWith('Check the notes') ? 'The notes are in order.' : '{"ready":true}'
+          yield { type: 'assistant-delta', text: reply }
           yield { type: 'turn-complete', tokensIn: 2, tokensOut: 2, costMicros: 0 }
         },
-        async interrupt() { stopped = true },
-        async respondApproval() {},
-        async stop() { stopped = true },
+        async interrupt() { stopped = true; followUpApproval.resolve(false) },
+        async respondApproval(id, allowed) {
+          if (id === 'fixture-transcript-approval') followUpApproval.resolve(allowed)
+        },
+        async stop() { stopped = true; followUpApproval.resolve(false) },
       }
     },
   } : null,
@@ -689,32 +706,80 @@ try {
   await page.goto(agentUrl)
   const workingStep = page.locator('[data-workflow-step-item]').filter({ hasText: 'Inspect draft quality' })
   await workingStep.getByText('Agent working', { exact: true }).waitFor()
-  const agentThread = page.getByRole('link', { name: 'Open thread for Inspect draft quality' })
-  assert.equal(await agentThread.getAttribute('href'), '/s/' + workingAgent.steps[0].sessionId + '#turn-1')
+  const watch = page.getByRole('button', { name: 'Watch live for Inspect draft quality' })
+  const threadId = workingAgent.steps[0].sessionId
+  const pane = page.getByRole('complementary', { name: 'Workflow transcripts' })
+  const closePane = page.getByRole('button', { name: 'Close transcript pane' })
+  const firstFrame = page.frameLocator('iframe[title="Transcript for Inspect draft quality"]')
+  const firstTab = page.getByRole('tab', { name: 'Inspect draft quality' })
+  const frameRequest = page.waitForResponse(response => new URL(response.url()).pathname === '/workflows/thread')
+  await watch.click()
+  await pane.waitFor()
+  await firstFrame.getByText('Checking the latest draft.', { exact: true }).waitFor()
+  assert.equal(await firstFrame.locator('[data-harness-sidebar]').count(), 0)
+  const fullThread = page.getByRole('link', { name: 'Open as a full thread' })
+  assert.equal(await fullThread.getAttribute('href'), '/s/' + threadId + '#turn-1')
+  const frameResponse = await frameRequest
+  assert.equal(frameResponse.status(), 200)
+  assert.equal(frameResponse.headers()['content-security-policy'], "frame-ancestors 'self'")
+  assert.equal(frameResponse.headers()['x-frame-options'], 'SAMEORIGIN')
   for (const [width, height] of dimensions) {
     await page.setViewportSize({ width, height })
     await noOverflow()
-    const button = await agentThread.boundingBox()
+    const button = await closePane.boundingBox()
+    const composer = await firstFrame.getByRole('textbox', { name: 'Message', exact: true }).boundingBox()
     assert.ok(button && button.x >= 0 && button.x + button.width <= width)
-    await capture('agent-working')
+    assert.ok(composer && composer.x >= 0 && composer.x + composer.width <= width && composer.y + composer.height <= height)
+    await capture('agent-working-pane')
   }
-  await agentThread.click()
-  await page.getByRole('navigation', { name: 'Workflow origin' }).getByRole('link', { name: 'Workflow run ' + agentTitle }).waitFor()
-  await capture('agent-linked-thread')
-  await page.getByRole('navigation', { name: 'Workflow origin' }).getByRole('link').click()
-  await page.getByRole('heading', { name: agentTitle, exact: true }).waitFor()
+  await closePane.click()
+  await pane.waitFor({ state: 'hidden' })
+  assert.equal(await watch.evaluate(element => element.ownerDocument.activeElement === element), true)
+  await watch.click()
+  await firstFrame.getByRole('region', { name: 'Conversation' }).press('Escape')
+  await pane.waitFor({ state: 'hidden' })
+  await watch.click()
+  await page.reload()
+  await firstFrame.getByText('Checking the latest draft.', { exact: true }).waitFor()
+  assert.equal(await firstTab.getAttribute('aria-selected'), 'true')
   writeFileSync(agentGate, '')
   const resolvedAgent = await wait(agentId, 'completed')
   assert.deepEqual(resolvedAgent.run.result, { ready: true })
   assert.equal(resolvedAgent.steps[0].attempts, 2)
-  assert.equal(resolvedAgent.steps[0].sessionId, workingAgent.steps[0].sessionId)
+  assert.equal(resolvedAgent.steps[0].sessionId, threadId)
+  await firstFrame.getByText('{"ready":true}', { exact: true }).waitFor()
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
   await page.getByLabel('Workflow result').filter({ hasText: '"ready": true' }).waitFor()
+  const notes = page.getByRole('button', { name: 'Transcript for Confirm related notes' })
+  await notes.click()
+  const secondTab = page.getByRole('tab', { name: 'Confirm related notes' })
+  const secondFrame = page.frameLocator('iframe[title="Transcript for Confirm related notes"]')
+  await secondFrame.getByText('The notes are in order.', { exact: true }).waitFor()
+  assert.equal(await page.locator('iframe').count(), 1)
+  await secondTab.press('ArrowLeft')
+  await firstFrame.getByText('Checking the latest draft. The draft is ready.', { exact: true }).waitFor()
+  assert.equal(await firstTab.getAttribute('aria-selected'), 'true')
+  const composer = firstFrame.getByRole('textbox', { name: 'Message', exact: true })
+  const inert = await composer.evaluate(element => element.closest('[inert]')?.tagName)
+  assert.equal(inert, undefined, 'The embedded composer must remain interactive.')
+  await composer.fill('Review the fixture again.')
+  await firstFrame.getByRole('button', { name: 'Send', exact: true }).click()
+  await firstFrame.locator('[data-approve]').click()
+  await firstFrame.getByText('The follow-up is recorded.', { exact: true }).waitFor()
   for (const [width, height] of dimensions) {
     await page.setViewportSize({ width, height })
     await noOverflow()
-    await capture('agent-completed')
+    await capture('agent-completed-pane')
   }
+  await page.getByRole('button', { name: 'Close transcript for Confirm related notes' }).click()
+  assert.equal(await page.getByRole('tab').count(), 1)
+  const fullResponse = await Promise.all([page.waitForResponse(response => new URL(response.url()).pathname === '/s/' + threadId), fullThread.click()]).then(([response]) => response)
+  assert.equal(fullResponse.headers()['x-frame-options'], 'DENY')
+  await page.getByRole('navigation', { name: 'Workflow origin' }).getByRole('link', { name: 'Workflow run ' + agentTitle }).waitFor()
+  await capture('agent-linked-thread')
+  await page.getByRole('navigation', { name: 'Workflow origin' }).getByRole('link').click()
+  await page.getByRole('heading', { name: agentTitle, exact: true }).waitFor()
 
   for (const exit of ['pagehide', 'link', 'form'] as const) {
     await page.waitForFunction(() => document.querySelector('[aria-label="Refresh runs"]')?.getAttribute('aria-busy') !== 'true')

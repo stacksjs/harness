@@ -228,7 +228,9 @@ A process can stop after a hook performs an action and before it saves success. 
 
 ## Call an agent in a linked thread
 
-An agent step starts a normal provider turn in a trusted Harness project. It saves the thread and turn so the run can wait without occupying a workflow worker. The timeline opens the exact turn, and the thread links back to the run that created it.
+An agent step starts a normal provider turn in a trusted Harness project. It saves the thread and turn so the run can wait without occupying a workflow worker.
+
+Choose **Watch live** while the agent runs or **Transcript** after it finishes. The pane shows the same chat composer and approval controls as the full thread. Open several agent transcripts as tabs, switch with the arrow keys, or close the selected tab with Delete. An open pane fills the available width on phones. **Open as a full thread** takes you to the saved turn, and the full thread links back to the workflow run.
 
 ```ts
 const review = await agent('Review the draft', {

@@ -853,8 +853,19 @@ describe('workflow agent steps', () => {
     expect(done.steps.find(step => step.name === 'Write report')).toMatchObject({ kind: 'agent', sessionId: thread, turnId: 3, attempts: 1 })
     expect(fake.launched).toHaveLength(3)
     expect(harness.engine.current.sessions.size).toBe(1)
-    const browserView = await fetch(address('view') + '&run=' + id).then(response => response.json())
-    expect(browserView.detail.steps.find(step => step.name === 'Write report').agentHref).toBe('/s/' + thread + '#turn-3')
+    const browserView = await fetch(address('view') + '&run=' + id + '&transcript=' + thread + '&transcript=999999').then(response => response.json())
+    const source = '/workflows/thread?profile=' + profile + '&run=' + id + '&session=' + thread
+    expect(browserView.detail.steps.find(step => step.name === 'Write report').agent).toEqual({
+      id: thread, label: 'Write report', href: '/s/' + thread + '#turn-3', source,
+    })
+    expect(browserView.threadTabs).toEqual([{ id: thread, label: 'Write report', href: '/s/' + thread + '#turn-3', source }])
+    expect(browserView.activeThread).toBe(thread)
+    expect((await fetch(address('thread', other) + '&run=' + id + '&session=' + thread)).status).toBe(404)
+    expect((await fetch(address('thread') + '&run=' + id + '&session=999999')).status).toBe(404)
+    expect((await fetch(address('thread') + '&run=' + id + '&session=' + thread, { method: 'POST' })).status).toBe(405)
+    expect((await fetch(address('thread') + '&run=' + id + '&session=' + thread, {
+      headers: { 'sec-fetch-site': 'cross-site' },
+    })).status).toBe(403)
   }, 16000)
 
   it('recovers an interrupted provider turn with one fresh attempt and retires the original turn', async () => {

@@ -47,6 +47,19 @@ function workflowHref(profile: number, values: Record<string, string> = {}) {
   return '/workflows?' + new URLSearchParams({ view: 'workspace', profile: String(profile), ...values })
 }
 
+export function workflowThreadId(value: string | null) {
+  const id = Number(value)
+  return /^[1-9]\d*$/u.test(value ?? '') && Number.isSafeInteger(id) ? id : 0
+}
+
+function agentTab(state: HarnessState, profile: number, run: string, id: number, step: string, turnId: number | null) {
+  const session = state.sessions.get(id)
+  if (!session || state.workspaces.get(session.workspaceId)?.profileId !== profile) return null
+  const anchor = turnId === null ? '' : '#turn-' + turnId
+  const query = new URLSearchParams({ profile: String(profile), run, session: String(id) })
+  return { id, label: step, href: '/s/' + id + anchor, source: '/workflows/thread?' + query }
+}
+
 function activeFilter(query: URLSearchParams) {
   const filter = query.get('filter') ?? ''
   return statuses.some(status => status.key === filter) ? filter : ''
@@ -70,8 +83,14 @@ function queryFields(values: { filter: string, workflow: string, skipped?: boole
   }
 }
 
+function modeFromQuery(query: URLSearchParams) {
+  const page = query.get('page')
+  return page === 'definitions' || page === 'start' ? page : 'runs'
+}
+
 export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, profile: number, query: URLSearchParams, draft?: StartDraft) {
   const { filter, workflow, run, requested, skipped } = selection(query)
+  const mode = modeFromQuery(query)
   const fields = queryFields({ filter, workflow, skipped })
   const snapshot = runner.list(profile, true)
   const available = [...new Set([...snapshot.workflows.map(definition => definition.name), ...snapshot.runs.map(item => item.workflow)])].sort()
@@ -109,6 +128,15 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
   const chosen = statuses.find(item => item.key === filter) ?? statuses.find(item => item.key === inferred?.bucket) ?? statuses[2]!
   const rows = chosen.key === 'all' ? primary : primary.filter(item => item.bucket === chosen.key)
   const detail = requested ? referenced : rows[0] ? runner.show(profile, rows[0].runId) : null
+  const threadTabs = detail && requested && mode === 'runs'
+    ? [...new Set(query.getAll('transcript').map(workflowThreadId).filter(Boolean))].flatMap((id) => {
+        const thread = runner.agentThread(profile, detail.run.runId, id)
+        const tab = thread && agentTab(state, profile, detail.run.runId, id, thread.step, thread.turnId)
+        return tab ? [tab] : []
+      })
+    : []
+  const requestedTab = workflowThreadId(query.get('tab'))
+  const activeThread = threadTabs.some(tab => tab.id === requestedTab) ? requestedTab : threadTabs.at(-1)?.id ?? 0
   const selectedRoot = detail && topRun(detail.run)
   const rootNeedsYou = primary.find(item => item.runId === detail?.run.runId)?.word === 'Needs you'
   const retryCleanup = Boolean(detail && cleanupNeedsYou(detail.run))
@@ -127,7 +155,6 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
   } : null
   const skippedCount = snapshot.runs.filter(item => item.status === 'skipped' && (!workflow || item.workflow === workflow)).length
   const listHref = workflowHref(profile, fields)
-  const mode = query.get('page') === 'definitions' ? 'definitions' : query.get('page') === 'start' ? 'start' : 'runs'
   const notice = query.get('notice')
   const messages: Record<string, string> = {
     resumed: 'Run resumed.', 'cleanup-resumed': 'Cleanup queued.', answered: 'Answer recorded.',
@@ -147,7 +174,7 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     return href ? [{ ...reference, issueHref: href }] : []
   }) ?? []
   return {
-    mode, profile, workflow, skipped, showDetail: requested, missingRun: requested && !detail,
+    mode, profile, workflow, skipped, threadTabs, activeThread, showDetail: requested, missingRun: requested && !detail,
     skippedToggle: skippedCount || skipped ? {
       label: skipped ? 'Hide skipped' : 'Show ' + skippedCount + ' skipped',
       href: workflowHref(profile, { ...queryFields({ filter: 'all', workflow, skipped: !skipped }), ...(run && { run }) }),
@@ -216,9 +243,8 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
           question: questionsByRun.get(step.childRunId) ?? '',
           href: workflowHref(profile, { ...fields, run: step.childRunId }),
         } : null,
-        agentHref: step.kind === 'agent' && step.sessionId !== null && state.sessions.has(step.sessionId)
-          && state.workspaces.get(state.sessions.get(step.sessionId)!.workspaceId)?.profileId === profile
-          ? '/s/' + step.sessionId + (step.turnId === null ? '' : '#turn-' + step.turnId) : '',
+        agent: step.kind === 'agent' && step.sessionId !== null
+          ? agentTab(state, profile, detail.run.runId, step.sessionId, step.name, step.turnId) : null,
         result: preview(step.result),
         references: references.filter(reference => reference.step === step.name),
       })),

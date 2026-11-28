@@ -2,7 +2,7 @@ import type { WorkflowRunner } from './runner'
 import { readRepositoryBody } from '../repository-commit'
 import { workflowRunId } from './signals'
 
-export const workflowRoutes = new Set(['/workflows', '/workflows/hooks', '/workflows/run', '/workflows/questions', '/workflows/signal', '/workflows/start', '/workflows/resume', '/workflows/cancel', '/workflows/view', '/workflows/action'])
+export const workflowRoutes = new Set(['/workflows', '/workflows/hooks', '/workflows/run', '/workflows/questions', '/workflows/signal', '/workflows/start', '/workflows/resume', '/workflows/cancel', '/workflows/view', '/workflows/action', '/workflows/thread'])
 
 const headers = { 'cache-control': 'private, no-store', 'x-frame-options': 'DENY', 'vary': 'Accept' }
 

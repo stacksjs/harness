@@ -15,6 +15,7 @@ export const profiles = $props.profiles || []
 export const sessions = $props.sessions || []
 export const activeProfile = $props.activeProfile || (profiles[0] && profiles[0].id) || ''
 export const activeSession = $props.activeSession || null
+export const workflowThreadPane = $props.workflowThreadPane === true
 export const initialSettingsSection = $props.settingsSection || ''
 export const settingsSections = $props.settingsSections || []
 // The keyboard registry, with both platform spellings of every default chord.
@@ -175,7 +176,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
 @if(codecUrl)
   <link rel="modulepreload" href="{{ codecUrl }}">
 @endif
-<div data-harness-shell :data-sidebar-collapsed="sidebarCollapsed()" :data-terminal-keyboard-visible="Boolean(terminalKeyboardViewport())"
+<div data-harness-shell @if(workflowThreadPane)data-workflow-thread-pane@endif :data-sidebar-collapsed="sidebarCollapsed()" :data-terminal-keyboard-visible="Boolean(terminalKeyboardViewport())"
   :style="{ height: workspaceKeyboardViewport() ? workspaceKeyboardViewport() + 'px' : '100dvh',
     position: composerKeyboardTop() ? 'relative' : '', top: composerKeyboardTop() ? composerKeyboardTop() + 'px' : '' }"
   class="flex overflow-hidden h-[100dvh] w-full text-neutral-900 dark:text-neutral-100">
@@ -186,6 +187,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     palette was being written to this wrapper instead of the pane — it reached
     the pane by inheritance and worked by luck.
   --}}
+  @if(!workflowThreadPane)
   <aside id="harness-sidebar" ref="sidebarBox" tabindex="-1" aria-label="Workspace navigation" class="shrink-0 border-black/5 border-r dark:border-white/5" data-harness-sidebar :data-open="sidebarOpen() ? 'true' : 'false'" :style="'--harness-sidebar-width: ' + sidebarWidth() + 'px'">
     <div data-navigation-chrome>
       <div data-brand-bar class="flex gap-2 items-center h-11 px-3">
@@ -288,7 +290,10 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     @pointercancel="cancelSidebarResize"
   ></div>
 
-  <main data-workspace-layout data-details-open="true" :data-details-open="workspaceDetailsOpen()" :data-diff-open="diffOpen()" :data-files-open="workspaceFilesOpen()" :data-preview-open="browserPreviewOpen()" :inert="!desktopSidebar() && sidebarOpen()" class="flex-1 min-w-0">
+  @endif
+
+  <main data-workspace-layout data-details-open="true" :data-details-open="workspaceDetailsOpen()" :data-diff-open="diffOpen()" :data-files-open="workspaceFilesOpen()" :data-preview-open="browserPreviewOpen()" @if(!workflowThreadPane) :inert="!desktopSidebar() && sidebarOpen()" @endif class="flex-1 min-w-0">
+    @if(!workflowThreadPane)
     <header data-workspace-header class="flex relative items-center shrink-0">
       <button type="button" data-sidebar-toggle class="harness-icon-button" ref="sidebarToggleBox" @click="toggleSidebar" aria-label="Open navigation" aria-controls="harness-sidebar" aria-expanded="false" :aria-expanded="sidebarOpen() ? 'true' : 'false'">
         <span class="inline-block size-4 i-hugeicons-sidebar-left" aria-hidden="true"></span>
@@ -389,6 +394,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     <div data-compact-thread-undo :hidden="sidebarOpen() || arrangementOpen()">
       @include('../partials/harness-thread-undo')
     </div>
+    @endif
     <div data-workspace-content>
     <div data-workspace-lane @if(!activeSession)data-workspace-draft@endif :inert="workspaceActionsOpen()">
     @if(activeSession)
@@ -405,7 +411,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       you actually scroll. The live tail hydrates eagerly — it is the only part
       the socket writes to.
     --}}
-    @if(activeSession?.workflowOrigin)
+    @if(activeSession?.workflowOrigin && !workflowThreadPane)
       <nav aria-label="Workflow origin" class="px-4 border-b border-black/10 dark:border-white/10">
         <a href="{{ activeSession.workflowOrigin.href }}" data-workflow-origin class="inline-flex gap-2 items-center px-2 max-w-full min-h-11 text-neutral-600 text-xs dark:text-neutral-300 hover:bg-black/5 dark:hover:bg-white/10 rounded-md">
           <span class="inline-block shrink-0 size-4 i-hugeicons-workflow-square-01" aria-hidden="true"></span>
@@ -964,7 +970,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
         @endif
       </div>
     @endif
-    @if(activeWorkspaceId)
+    @if(activeWorkspaceId && !workflowThreadPane)
     <section id="harness-terminal" data-terminal hidden :hidden="!termOpen()" :style="{ '--terminal-dock-height': terminalHeight() + 'dvh' }" aria-label="Terminal" class="terminal-panel">
       <div data-terminal-resize role="separator" tabindex="0" aria-label="Resize terminal dock" aria-orientation="horizontal" aria-controls="harness-terminal-output"
         aria-valuemin="22" aria-valuemax="58" :aria-valuenow="String(terminalHeight())" :aria-valuetext="terminalHeight() + '% of window'"
@@ -1072,7 +1078,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     </section>
   @endif
     </div>
-    @if(draftProject || activeSession || draftWithoutProject)
+    @if(!workflowThreadPane && (draftProject || activeSession || draftWithoutProject))
       <button type="button" data-workspace-actions-scrim hidden tabindex="-1" :hidden="!workspaceActionsOpen()" @click="closeWorkspaceActions" aria-label="Close workspace actions"></button>
       <aside data-workspace-rail aria-label="Workspace tools">
         <div id="harness-workspace-actions" data-workspace-actions :data-open="workspaceActionsOpen() ? 'true' : 'false'">
@@ -1155,11 +1161,9 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     @includeWhen(activeSession, '../partials/harness-project-scripts')
   @endif
 
-  @if(activeSession)
-    @include('../partials/harness-thread-actions')
-    @include('../partials/harness-thread-arrangement')
-    @include('../partials/harness-conversation-rewind')
-  @endif
+  @includeWhen(activeSession && !workflowThreadPane, '../partials/harness-thread-actions')
+  @includeWhen(activeSession && !workflowThreadPane, '../partials/harness-thread-arrangement')
+  @includeWhen(activeSession, '../partials/harness-conversation-rewind')
 
   @if(activeSessionId)
     @include('../partials/harness-sent-image')
@@ -1547,6 +1551,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
 </div>
 
 
+@if(!workflowThreadPane)
 <script client>
   // Native diagnostics, in a script of their own. The main island below uses
   // signals, which makes stx defer it to the mount queue — after the Sidebar
@@ -1609,6 +1614,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     })
   }, 2500)
 </script>
+@endif
 
 <script client>
   // The live island. Everything above this is static HTML; this wires the
@@ -1733,13 +1739,17 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   function canForkResponse(turnId) {
     return forkableTurns().includes(turnId) && forkStatus() === 'ready' && !threadNavigation().archivedAt
   }
+  function navigateFromThread(href) {
+    if (!workflowThreadPane) { navigate(href); return }
+    transcriptRef.current?.ownerDocument.defaultView?.parent.location.assign(href)
+  }
   async function forkResponse(turnId) {
     if (!canForkResponse(turnId) || forkingResponseId()) return
     forkingResponseId.set(turnId)
     const commandId = newCommandId()
     try {
       await sendCommand({ type: 'session.fork', sessionId, turnId }, commandId)
-      navigate(`/s/${derivedSessionId(commandId)}`)
+      navigateFromThread(`/s/${derivedSessionId(commandId)}`)
     }
     catch (error) {
       stxAlert(error.message || 'Could not fork this response.')
@@ -2502,9 +2512,10 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   const projectBusy = state(false)
   const projectError = state('')
   const visibleProfile = state(activeProfile)
-  const desktop = useNativeDesktop()
+  const nativeDesktop = useNativeDesktop()
+  const desktop = () => workflowThreadPane ? null : nativeDesktop()
   const hasFolderPicker = state(typeof desktop()?.dialog?.showOpenDialog === 'function')
-  desktop.onReady((craft) => {
+  if (!workflowThreadPane) nativeDesktop.onReady((craft) => {
     hasFolderPicker.set(typeof craft.dialog?.showOpenDialog === 'function')
   })
   const projectDialog = useRef('projectDialogBox')
@@ -2907,7 +2918,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   const keybindingStatus = state('')
   const terminalInputFocused = state(false)
   const craftMenuReady = state(typeof desktop()?.menu?.set === 'function')
-  desktop.onReady(craft => craftMenuReady.set(typeof craft.menu?.set === 'function'))
+  if (!workflowThreadPane) nativeDesktop.onReady(craft => craftMenuReady.set(typeof craft.menu?.set === 'function'))
   // Which spelling of a chord this keyboard uses. `userAgentData` first — it
   // is the only one of the three that is not deprecated — then the two older
   // fields, because Safari and WebKit still answer only those.
@@ -6094,6 +6105,10 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   }
 
   function openTurnDiff(turnId, event, selectedRepository, path) {
+    if (workflowThreadPane) {
+      navigateFromThread('/s/' + sessionId + '#turn-' + turnId)
+      return
+    }
     const repositories = turnDiffs()[turnId]
     if (!repositories?.length) return
     const preferred = selectedRepository ?? diffRepository()
@@ -8066,6 +8081,13 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
         event.preventDefault()
         toggleDiff()
       }
+      else if (workflowThreadPane && !editable) {
+        const context = transcriptRef.current?.ownerDocument.defaultView
+        if (context && context.parent !== context) {
+          event.preventDefault()
+          context.parent.postMessage('harness-workflow-close-transcript', context.location.origin)
+        }
+      }
       return
     }
     // A command whose precondition fails is left unhandled rather than
@@ -8076,6 +8098,8 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
       openTranscriptFind(event.target)
       return
     }
+    if (workflowThreadPane && (command === 'settings.open' || command === 'thread.search'
+      || command === 'thread.startWithoutProject' || command === 'terminal.toggle')) return
     if (command === 'settings.open') {
       event.preventDefault()
       openSettings()

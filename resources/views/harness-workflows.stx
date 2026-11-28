@@ -15,6 +15,8 @@ export const pollHref = $props.pollHref
 export const action = $props.action
 export const startDraft = $props.draft
 export const pageMessage = $props.message
+export const initialThreadTabs = $props.threadTabs || []
+export const initialThread = $props.activeThread || 0
 export const initialView = {
   rows: $props.rows, tabs: $props.tabs, detail: $props.detail,
   pending: $props.pending, emptyText: $props.emptyText,
@@ -42,12 +44,102 @@ const workflowRoot = useRef('workflowRoot')
 const workflowPollAddress = @json(pollHref)
 const workflowCanPoll = @json(mode === 'runs')
 let workflowDocument = new AbortController()
+const workflowThreadTabs = state(@json(initialThreadTabs))
+const workflowThreadId = state(@json(initialThread))
+const workflowThread = derived(() => workflowThreadTabs().find(tab => tab.id === workflowThreadId()) || null)
+const workflowThreadFrame = useRef('workflowThreadFrame')
+const workflowThreadLoaded = state(false)
+let workflowThreadTrigger = null
+
+function rememberWorkflowThreads() {
+  const view = workflowRoot.current?.ownerDocument.defaultView
+  if (!view) return
+  const address = new URL(view.location.href)
+  const run = workflowView().detail?.runId
+  if (run) address.searchParams.set('run', run)
+  address.searchParams.delete('transcript')
+  for (const tab of workflowThreadTabs()) address.searchParams.append('transcript', String(tab.id))
+  if (workflowThreadId()) address.searchParams.set('tab', String(workflowThreadId()))
+  else address.searchParams.delete('tab')
+  view.history.replaceState(view.history.state, '', address)
+}
+
+function selectWorkflowThread(id) {
+  if (workflowThreadId() !== id) workflowThreadLoaded.set(false)
+  workflowThreadId.set(id)
+  rememberWorkflowThreads()
+  if (id) void nextTick(() => workflowRoot.current?.querySelector('[data-workflow-thread-tab="' + id + '"]')?.focus())
+}
+
+function openWorkflowThread(agent, event) {
+  if (workflowThreadId() === agent.id) { closeWorkflowThread(agent.id); return }
+  workflowThreadTrigger = event.currentTarget
+  if (!workflowView().showDetail) workflowView.update(view => ({ ...view, showDetail: true }))
+  const tabs = workflowThreadTabs()
+  workflowThreadTabs.set(tabs.some(tab => tab.id === agent.id)
+    ? tabs.map(tab => tab.id === agent.id ? agent : tab) : [...tabs, agent])
+  selectWorkflowThread(agent.id)
+}
+
+function closeWorkflowThreads() {
+  const closed = workflowThreadId()
+  workflowThreadTabs.set([])
+  selectWorkflowThread(0)
+  void nextTick(() => {
+    const trigger = workflowThreadTrigger?.isConnected ? workflowThreadTrigger
+      : workflowRoot.current?.querySelector('[data-workflow-agent-thread="' + closed + '"]')
+    const focus = trigger || workflowRoot.current?.querySelector('[data-workflow-row][aria-current="page"]')
+    focus?.focus()
+  })
+}
+
+function closeWorkflowThread(id) {
+  const tabs = workflowThreadTabs()
+  if (tabs.length === 1) { closeWorkflowThreads(); return }
+  const at = tabs.findIndex(tab => tab.id === id)
+  const remaining = tabs.filter(tab => tab.id !== id)
+  workflowThreadTabs.set(remaining)
+  selectWorkflowThread(id === workflowThreadId() ? remaining[Math.min(at, remaining.length - 1)].id : workflowThreadId())
+}
+
+function workflowTabKeys(event) {
+  const tabs = workflowThreadTabs()
+  const at = tabs.findIndex(tab => tab.id === workflowThreadId())
+  if (event.key === 'Delete') {
+    event.preventDefault()
+    closeWorkflowThread(workflowThreadId())
+    return
+  }
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+    : event.key === 'ArrowRight' ? (at + 1) % tabs.length
+    : event.key === 'ArrowLeft' ? (at + tabs.length - 1) % tabs.length : -1
+  if (next < 0) return
+  event.preventDefault()
+  selectWorkflowThread(tabs[next].id)
+}
+
+function workflowPaneEscape(event) {
+  if (!workflowThread() || event.defaultPrevented || event.key !== 'Escape' || cancelRunDialog.current?.open) return
+  event.preventDefault()
+  closeWorkflowThreads()
+}
+
+useEventListener('message', (event) => {
+  const frame = workflowThreadFrame.current
+  if (frame && event.source === frame.contentWindow && event.origin === frame.ownerDocument.location.origin
+    && event.data === 'harness-workflow-close-transcript') closeWorkflowThreads()
+})
+
 
 async function readWorkflowView(lifetime = workflowDocument) {
   if (lifetime.signal.aborted || workflowRefreshPending()) return
   workflowRefreshPending.set(true)
   try {
-    const response = await fetch(workflowPollAddress, {
+    const location = workflowRoot.current?.ownerDocument.location
+    const run = location && new URL(location.href).searchParams.get('run')
+    const address = new URL(workflowPollAddress, location?.origin)
+    if (run) address.searchParams.set('run', run)
+    const response = await fetch(address.pathname + address.search, {
       mode: 'same-origin',
       cache: 'no-store',
       signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(7000)]),
@@ -113,7 +205,7 @@ if (workflowCanPoll) {
 }
 </script>
 
-<main data-harness-shell data-workflows-workspace ref="workflowRoot" @click="leaveWorkflowView" @submit="leaveWorkflowView" class="text-neutral-900 dark:text-neutral-100">
+<main data-harness-shell data-workflows-workspace ref="workflowRoot" @click="leaveWorkflowView" @submit="leaveWorkflowView" @keydown="workflowPaneEscape" class="text-neutral-900 dark:text-neutral-100">
   <header data-workflows-header>
     <a href="{{ workspaceHref }}" data-workflows-back>
       <span class="inline-block size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>Workspace
@@ -233,7 +325,7 @@ if (workflowCanPoll) {
     @if(problems.length)
       <p data-workflow-notice role="status">A workflow definition needs attention. <a href="{{ definitionsHref }}">View definitions</a></p>
     @endif
-    <div data-workflow-columns data-show-detail="{{ initialView.showDetail }}" :data-show-detail="workflowView().showDetail ? 'true' : 'false'">
+    <div data-workflow-columns :data-thread-pane="workflowThread() ? 'open' : null" data-show-detail="{{ initialView.showDetail }}" :data-show-detail="workflowView().showDetail ? 'true' : 'false'">
       <section data-workflow-list aria-label="Workflow runs">
         <div data-workflow-filters>
           <nav aria-label="Run status" data-workflow-tabs>
@@ -419,7 +511,11 @@ if (workflowCanPoll) {
                       <pre :if="entry.result && !entry.handledFailure" :text="entry.result" tabindex="0" aria-label="Saved step result"></pre>
                     </div>
                   </details>
-                  <a :if="entry.agentHref" :href="entry.agentHref" :aria-label="'Open thread for ' + entry.label" data-workflow-button data-workflow-agent-link>Open thread</a>
+                  <button :if="entry.agent" type="button" :data-workflow-agent-thread="entry.agent?.id"
+                    :aria-label="(entry.status === 'running' ? 'Watch live for ' : 'Transcript for ') + entry.label"
+                    :aria-pressed="workflowThreadId() === entry.agent?.id"
+                    :text="entry.status === 'running' ? 'Watch live' : 'Transcript'"
+                    @click="openWorkflowThread(entry.agent, $event)" data-workflow-button data-workflow-agent-link></button>
                   </div>
                 </li>
               </template>
@@ -468,6 +564,39 @@ if (workflowCanPoll) {
         <p :if="!workflowView().detail && workflowView().missingRun" data-workflow-detail-empty>This run is unavailable in the selected profile.</p>
         <p :if="!workflowView().detail && !workflowView().missingRun" data-workflow-detail-empty>Select a run to see its steps.</p>
       </section>
+      <aside :if="workflowThread()" data-workflow-thread-panel aria-label="Workflow transcripts">
+        <div data-workflow-thread-toolbar>
+          <div data-workflow-thread-tabs role="tablist" aria-label="Open transcripts" @keydown="workflowTabKeys">
+            <template :for="tab in workflowThreadTabs()" :key="tab.id">
+              <div data-workflow-thread-tab-group :data-current="workflowThreadId() === tab.id ? 'true' : 'false'">
+                <button type="button" role="tab" :data-workflow-thread-tab="tab.id" :id="'workflow-thread-tab-' + tab.id"
+                  :aria-selected="workflowThreadId() === tab.id" :tabindex="workflowThreadId() === tab.id ? 0 : -1"
+                  aria-controls="workflow-thread-content" :title="tab.label"
+                  @click="selectWorkflowThread(tab.id)">
+                  <span class="inline-block shrink-0 size-4 i-hugeicons-ai-chat-02" aria-hidden="true"></span>
+                  <span :text="tab.label"></span>
+                </button>
+                <button type="button" data-workflow-thread-icon :aria-label="'Close transcript for ' + tab.label"
+                  @click="closeWorkflowThread(tab.id)">
+                  <span class="inline-block size-3 i-hugeicons-cancel-01" aria-hidden="true"></span>
+                </button>
+              </div>
+            </template>
+          </div>
+          <a :href="workflowThread()?.href" data-workflow-thread-icon aria-label="Open as a full thread" title="Open as a full thread">
+            <span class="inline-block size-4 i-hugeicons-arrow-up-right-01" aria-hidden="true"></span>
+          </a>
+          <button type="button" data-workflow-thread-icon @click="closeWorkflowThreads"
+            aria-label="Close transcript pane" title="Close transcript pane">
+            <span class="inline-block size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div id="workflow-thread-content" role="tabpanel" :aria-labelledby="'workflow-thread-tab-' + workflowThreadId()">
+          <p :if="!workflowThreadLoaded()" data-workflow-thread-loading role="status">Loading transcript</p>
+          <iframe ref="workflowThreadFrame" :src="workflowThread()?.source"
+            :title="'Transcript for ' + (workflowThread()?.label || 'workflow agent')" @load="workflowThreadLoaded.set(true)"></iframe>
+        </div>
+      </aside>
     </div>
     <dialog ref="cancelRunDialog" data-workflow-dialog aria-labelledby="workflow-cancel-heading">
       <h2 id="workflow-cancel-heading">Cancel this run?</h2>
@@ -558,6 +687,35 @@ if (workflowCanPoll) {
 [data-workflow-notice] { margin: 0; padding: 7px 16px; color: var(--flow-muted); border-bottom: 1px solid var(--flow-border); }
 [data-workflow-notice] a { color: var(--flow-accent); text-decoration: underline; }
 [data-workflow-columns] { display: grid; grid-template-columns: clamp(275px, 31vw, 23rem) minmax(0, 1fr); flex: 1; min-height: 0; }
+[data-workflow-thread-panel] { display: flex; min-height: 0; min-width: 0; flex-direction: column; background: var(--flow-pane); }
+[data-workflow-thread-toolbar] { display: flex; align-items: center; gap: 3px; padding: 4px 5px; flex: 0 0 auto; border-block-end: 1px solid var(--flow-border); }
+[data-workflow-thread-tabs] { display: flex; gap: 3px; flex: 1; min-width: 0; overflow-x: auto; padding: 3px; }
+[data-workflow-thread-tab-group] { display: flex; align-items: center; min-width: 0; max-width: min(14rem, 85%); flex: 0 0 auto; border-radius: 6px; color: var(--flow-muted); }
+[data-workflow-thread-tab-group][data-current=true] { background: var(--flow-selected); color: var(--flow-ink); }
+[data-workflow-thread-tab-group] [role=tab] { display: flex; align-items: center; min-width: 0; flex: 1; padding: 0 4px 0 8px; min-height: 32px; gap: 5px; text-align: start; }
+[data-workflow-thread-tab-group] [role=tab] span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-workflow-thread-icon] { display: inline-grid; place-items: center; flex: 0 0 auto; width: 32px; height: 32px; border-radius: 6px; }
+[data-workflow-thread-icon]:hover, [data-workflow-thread-tab-group]:hover { background: var(--flow-hover); }
+[data-workflow-agent-link][aria-pressed=true] { background: var(--flow-selected); border-color: var(--flow-accent); }
+#workflow-thread-content { position: relative; flex: 1; min-height: 0; }
+#workflow-thread-content iframe { width: 100%; height: 100%; border: 0; display: block; }
+[data-workflow-thread-loading] { position: absolute; inset: 12px auto auto 12px; color: var(--flow-muted); pointer-events: none; }
+@media (min-width: 768px) {
+  [data-workflow-thread-panel] { border-inline-start: 1px solid var(--flow-border); }
+}
+@media (min-width: 1280px) {
+  [data-workflow-columns][data-thread-pane=open] { grid-template-columns: clamp(210px, 19vw, 19rem) minmax(0, 1fr) minmax(340px, 40%); }
+}
+@media (768px <= width < 1280px) {
+  [data-workflow-columns][data-thread-pane=open] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  [data-workflow-columns][data-thread-pane=open] [data-workflow-list] { display: none; }
+}
+@media (width < 768px) {
+  [data-workflow-columns][data-thread-pane=open] { grid-template-columns: minmax(0, 1fr); }
+  [data-workflow-columns][data-thread-pane=open] :is([data-workflow-list], [data-workflow-detail]) { display: none; }
+  [data-workflow-thread-icon], [data-workflow-thread-tab-group] [role=tab] { min-height: 44px; }
+  [data-workflow-thread-icon] { min-width: 44px; }
+}
 [data-workflow-list] { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-inline-end: 1px solid var(--flow-border); }
 [data-workflow-filters] { padding: 10px 10px 6px; }
 [data-workflow-tabs] { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }

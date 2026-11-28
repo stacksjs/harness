@@ -99,6 +99,14 @@ export class WorkflowAgentStore {
     }) } : null
   }
 
+  thread(profile: number, runId: string, sessionId: number) {
+    return this.db.query<{ step: string, turnId: number }, [string, number, number]>(`
+      SELECT t.name AS step, t.turn_id AS turnId FROM harness_workflow_agent_turns t
+      JOIN harness_workflow_runs r ON r.id = t.run_id
+      WHERE t.run_id = ? AND t.session_id = ? AND r.profile = ? AND t.turn_id IS NOT NULL
+      ORDER BY t.rowid DESC LIMIT 1`).get(runId, sessionId, profile)
+  }
+
   pending() {
     return this.db.query<AgentTurn & { deadline: number | null, ended: number | null, profile: number }, []>(`
       SELECT t.*, a.deadline, r.ended_at AS ended, r.profile FROM harness_workflow_agent_turns t

@@ -73,8 +73,9 @@ import { loadWorkspaceReviewComments, pullRequestWorkspace, renderPullRequestMar
 import type { PullRequestLabelDraft, PullRequestLabelEditor, PullRequestLifecycleDraft, PullRequestReplyDraft, PullRequestReviewerDraft, PullRequestReviewerEditor } from './pull-request-workspace'
 import { TerminalHistoryStore } from './terminal-history'
 import { WorkspaceTerminals } from './workspace-terminals'
-import { workflowForm, workflowWorkspace } from './workflows/workspace'
+import { workflowForm, workflowThreadId, workflowWorkspace } from './workflows/workspace'
 import { respondWorkflows, workflowRoutes } from './workflows/http'
+import { workflowRunId } from './workflows/signals'
 import { respondWorkflowWebhook, workflowHookPrefix } from './workflows/webhooks'
 import type { TerminalScope } from './workspace-terminals'
 
@@ -2320,6 +2321,23 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (!canUseHostPrivileges(request, url) || !isLoopbackHost(srv.requestIP(request)?.address ?? '')
           || site === 'cross-site' || site === 'same-site') return new Response(null, { status: 403 })
         const profile = Number(url.searchParams.get('profile'))
+        if (url.pathname === '/workflows/thread') {
+          const headers = { 'cache-control': 'private, no-store', 'x-frame-options': 'SAMEORIGIN',
+            'content-security-policy': "frame-ancestors 'self'", 'content-type': 'text/html; charset=utf-8' }
+          if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+          const run = url.searchParams.get('run') ?? ''
+          const id = workflowThreadId(url.searchParams.get('session'))
+          const session = id && engine.current.sessions.get(id)
+          if (!session || engine.current.workspaces.get(session.workspaceId)?.profileId !== profile
+            || !workflowRunId.test(run) || !workflows?.agentThread(profile, run, id))
+            return new Response('This workflow thread is unavailable.', { status: 404, headers })
+          srv.timeout(request, 65)
+          return renderHarnessView(viewProps(engine.current, {
+            sessionId: id, profileId: profile, workflowThreadPane: true, codecUrl,
+            serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
+          })).then(html => new Response(html ?? 'This workflow thread is unavailable.', { status: html === null ? 404 : 200, headers }))
+            .catch(() => new Response('Could not load the workflow thread.', { status: 503, headers }))
+        }
         const workspaceView = url.pathname === '/workflows/view' || url.pathname === '/workflows/action'
           || (url.pathname === '/workflows' && (url.searchParams.get('view') === 'workspace'
             || request.headers.get('accept')?.includes('text/html')))
@@ -2330,6 +2348,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           const headers = { 'cache-control': 'private, no-store', 'x-frame-options': 'DENY',
             'content-security-policy': "frame-ancestors 'none'", 'vary': 'Accept' }
           const serveView = async () => {
+            if (url.pathname !== '/workflows/view') srv.timeout(request, 65)
             if (url.pathname === '/workflows/action') {
               const result = await workflowForm(workflows, selectedProfile, request, query)
               if (result.response) return result.response

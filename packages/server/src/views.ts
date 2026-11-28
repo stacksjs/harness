@@ -58,6 +58,7 @@ export interface ViewProps {
   remoteEnabled: boolean
   canLaunchWorkspaceEditor: boolean
   workflowsEnabled: boolean
+  workflowThreadPane?: boolean
   settingsSection: SettingsSection | null
   settingsSections: typeof settingsSections
   /**
@@ -138,6 +139,7 @@ export function viewProps(state: HarnessState, options: {
   remoteEnabled?: boolean
   canLaunchWorkspaceEditor?: boolean
   workflowsEnabled?: boolean
+  workflowThreadPane?: boolean
   workflowOrigin?: { title: string, step: string, href: string } | null
   settingsSection?: SettingsSection
 }): ViewProps {
@@ -211,6 +213,7 @@ export function viewProps(state: HarnessState, options: {
     remoteEnabled: options.remoteEnabled === true,
     canLaunchWorkspaceEditor: options.canLaunchWorkspaceEditor === true,
     workflowsEnabled: options.workflowsEnabled === true,
+    workflowThreadPane: options.workflowThreadPane === true,
     settingsSection: options.settingsSection ?? null,
     settingsSections,
     hostSettings: { ...state.settings },

@@ -234,6 +234,10 @@ export class WorkflowRunner {
     return this.store.agents.origin(profile, sessionId)
   }
 
+  agentThread(profile: number, runId: string, sessionId: number) {
+    return this.store.agents.thread(profile, runId, sessionId)
+  }
+
   questions(profile: number) {
     return this.store.waits.questions(profile, Date.now())
   }
