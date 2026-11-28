@@ -223,31 +223,35 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
         data: typeof question.request.data !== 'string' ? preview(question.request.data) : '',
         expires: question.deadline ? date.format(new Date(question.deadline)) : '',
       })),
-      steps: detail.steps.map(step => ({ ...step,
-        label: step.kind === 'cleanup' ? 'Cleanup' : step.name,
-        handledFailure: (step.kind === 'step' || step.kind === 'agent') && step.status === 'completed' && Boolean(step.detail),
-        word: step.kind === 'agent' && step.status === 'running' ? 'Agent working'
-          : step.kind === 'agent' && step.status === 'completed' && step.detail ? 'Failure handled'
-          : step.kind === 'sleep' && step.status === 'running' ? 'Sleeping'
-          : step.kind === 'sleep' && step.status === 'completed' ? 'Slept'
-          : step.kind === 'step' && step.retryAt ? 'Retry scheduled'
-          : step.kind === 'step' && step.status === 'completed' && step.detail ? 'Failure handled'
-          : step.kind === 'cleanup' && step.status === 'waiting' ? 'Queued'
-          : step.kind !== 'step' && step.kind !== 'cleanup' && step.status === 'running' ? 'Waiting' : words[step.status],
-        wakeAt: 'wakesAt' in step && step.status === 'running' ? step.wakesAt : null,
-        wakeLabel: 'wakesAt' in step && step.wakesAt ? retryDate.format(new Date(step.wakesAt)) : '',
-        retryAt: 'retryAt' in step ? step.retryAt : null,
-        retryLabel: 'retryAt' in step && step.retryAt ? retryDate.format(new Date(step.retryAt)) : '',
-        child: step.kind === 'invoke' && step.childRun && step.childRunId ? {
-          ...step.childRun, word: questionsByRun.has(step.childRunId) ? 'Needs you' : words[step.childRun.status],
-          question: questionsByRun.get(step.childRunId) ?? '',
-          href: workflowHref(profile, { ...fields, run: step.childRunId }),
-        } : null,
-        agent: step.kind === 'agent' && step.sessionId !== null
-          ? agentTab(state, profile, detail.run.runId, step.sessionId, step.name, step.turnId) : null,
-        result: preview(step.result),
-        references: references.filter(reference => reference.step === step.name),
-      })),
+      steps: detail.steps.map((step) => {
+        const agent = step.kind === 'agent' && step.sessionId !== null
+          ? agentTab(state, profile, detail.run.runId, step.sessionId, step.name, step.turnId) : null
+        return {
+          ...step,
+          label: step.kind === 'cleanup' ? 'Cleanup' : step.name,
+          handledFailure: (step.kind === 'step' || step.kind === 'agent') && step.status === 'completed' && Boolean(step.detail),
+          word: step.kind === 'agent' && step.status === 'running' ? 'Agent working'
+            : step.kind === 'agent' && step.status === 'completed' && step.detail ? 'Failure handled'
+            : step.kind === 'sleep' && step.status === 'running' ? 'Sleeping'
+            : step.kind === 'sleep' && step.status === 'completed' ? 'Slept'
+            : step.kind === 'step' && step.retryAt ? 'Retry scheduled'
+            : step.kind === 'step' && step.status === 'completed' && step.detail ? 'Failure handled'
+            : step.kind === 'cleanup' && step.status === 'waiting' ? 'Queued'
+            : step.kind !== 'step' && step.kind !== 'cleanup' && step.status === 'running' ? 'Waiting' : words[step.status],
+          wakeAt: 'wakesAt' in step && step.status === 'running' ? step.wakesAt : null,
+          wakeLabel: 'wakesAt' in step && step.wakesAt ? retryDate.format(new Date(step.wakesAt)) : '',
+          retryAt: 'retryAt' in step ? step.retryAt : null,
+          retryLabel: 'retryAt' in step && step.retryAt ? retryDate.format(new Date(step.retryAt)) : '',
+          child: step.kind === 'invoke' && step.childRun && step.childRunId ? {
+            ...step.childRun, word: questionsByRun.has(step.childRunId) ? 'Needs you' : words[step.childRun.status],
+            question: questionsByRun.get(step.childRunId) ?? '',
+            href: workflowHref(profile, { ...fields, run: step.childRunId }),
+          } : null,
+          agent, agentHref: agent?.href ?? '',
+          result: preview(step.result),
+          references: references.filter(reference => reference.step === step.name),
+        }
+      }),
     },
     workspaceHref: '/?profile=' + profile,
     listHref,

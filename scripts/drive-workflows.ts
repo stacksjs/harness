@@ -734,7 +734,7 @@ try {
   }
   await closePane.click()
   await pane.waitFor({ state: 'hidden' })
-  assert.equal(await watch.evaluate(element => element.ownerDocument.activeElement === element), true)
+  await page.waitForFunction(() => document.activeElement?.matches('[data-workflow-agent-thread]'))
   await watch.click()
   await firstFrame.getByRole('region', { name: 'Conversation' }).press('Escape')
   await pane.waitFor({ state: 'hidden' })
@@ -787,8 +787,13 @@ try {
       const signalForPoll = Promise.withResolvers<AbortSignal>()
       const originalFetch = window.fetch
       window.fetch = (input, init) => {
-        if (typeof input === 'string' && input.startsWith('/workflows/view?') && init?.signal)
-          signalForPoll.resolve(init.signal)
+        if (typeof input === 'string' && input.startsWith('/workflows/view?') && init?.signal) {
+          const signal = init.signal
+          signalForPoll.resolve(signal)
+          return new Promise<Response>((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          })
+        }
         return originalFetch(input, init)
       }
       try {

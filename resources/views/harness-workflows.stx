@@ -85,12 +85,12 @@ function closeWorkflowThreads() {
   const closed = workflowThreadId()
   workflowThreadTabs.set([])
   selectWorkflowThread(0)
-  void nextTick(() => {
+  useTimeout(() => {
     const trigger = workflowThreadTrigger?.isConnected ? workflowThreadTrigger
       : workflowRoot.current?.querySelector('[data-workflow-agent-thread="' + closed + '"]')
     const focus = trigger || workflowRoot.current?.querySelector('[data-workflow-row][aria-current="page"]')
     focus?.focus()
-  })
+  }, 0)
 }
 
 function closeWorkflowThread(id) {

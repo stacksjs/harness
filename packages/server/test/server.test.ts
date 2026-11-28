@@ -855,8 +855,9 @@ describe('workflow agent steps', () => {
     expect(harness.engine.current.sessions.size).toBe(1)
     const browserView = await fetch(address('view') + '&run=' + id + '&transcript=' + thread + '&transcript=999999').then(response => response.json())
     const source = '/workflows/thread?profile=' + profile + '&run=' + id + '&session=' + thread
-    expect(browserView.detail.steps.find(step => step.name === 'Write report').agent).toEqual({
-      id: thread, label: 'Write report', href: '/s/' + thread + '#turn-3', source,
+    expect(browserView.detail.steps.find(step => step.name === 'Write report')).toMatchObject({
+      agentHref: '/s/' + thread + '#turn-3',
+      agent: { id: thread, label: 'Write report', href: '/s/' + thread + '#turn-3', source },
     })
     expect(browserView.threadTabs).toEqual([{ id: thread, label: 'Write report', href: '/s/' + thread + '#turn-3', source }])
     expect(browserView.activeThread).toBe(thread)
