@@ -1277,6 +1277,66 @@ describe('durable workflow signals', () => {
     }
     finally { clock.mockRestore() }
   }, 14000)
+
+  it.skipIf(process.platform === 'win32')('replays a cleanup issue receipt after a cancelled run restarts', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    const priorPath = process.env.PATH
+    try {
+      const project = join(dir, 'workbench')
+      mkdirSync(project)
+      const repository = 'fixture/cleanup'
+      for (const args of [['init', '-qb', 'main'], ['remote', 'add', 'origin', 'https://github.com/' + repository + '.git']])
+        expect(Bun.spawnSync(['git', ...args], { cwd: project }).success).toBe(true)
+      const cli = fixtureGitHubCli(dir, { [repository]: { bare: join(project, '.git') } })
+      const state = JSON.parse(readFileSync(cli.state, 'utf8'))
+      state.issueCreate = { push: true, writes: [] }
+      writeFileSync(cli.state, JSON.stringify(state))
+      process.env.PATH = cli.bin + delimiter + priorPath
+      const gate = join(dir, 'cleanup-complete')
+      const file = await setup(`
+        import { existsSync } from 'node:fs'
+        export default {
+          name: 'cleanup-issue', version: 1, run(input, { wait }) { return wait('hold') },
+          async onEnd(input, end, { issues }) {
+            await issues.create({ project: 'workbench', title: 'Record ' + end.outcome })
+            if (!existsSync(${JSON.stringify(gate)})) throw new Error('Fixture failure after the write')
+          },
+        }
+      `)
+      const workspaceId = derivedId('cleanup-project')
+      await harness.engine.dispatch({ id: 'cleanup-project', at: 1, command: {
+        type: 'workspace.add', profileId: profile, path: realpathSync(project),
+      } })
+      await harness.engine.dispatch({ id: 'cleanup-trust', at: 1, command: { type: 'workspace.trust', workspaceId, trusted: true } })
+      const id = await start('cleanup-issue', 'cleanup-issue')
+      await status(id, 'waiting')
+      expect((await post('cancel', { id })).status).toBe(200)
+      const readAttempt = async (status: string) => {
+        const deadline = performance.now() + 6000
+        while (performance.now() < deadline) {
+          const view = await details(id)
+          if (view.steps.find(step => step.kind === 'cleanup')?.status === status) return view
+          await Bun.sleep(30)
+        }
+        throw new Error('Cleanup did not reach ' + status)
+      }
+      const failed = await readAttempt('failed')
+      expect(failed.references).toEqual([expect.objectContaining({ step: 'onEnd', displayKey: '#101' })])
+      writeFileSync(gate, '')
+      now += 5 * 60_000
+      await restart(file)
+      const done = await readAttempt('completed')
+      expect(done.run.status).toBe('cancelled')
+      expect(done.references).toEqual(failed.references)
+      expect(done.steps.find(step => step.kind === 'cleanup')?.attempts).toBe(2)
+      expect(JSON.parse(readFileSync(cli.state, 'utf8')).issueCreate.writes).toHaveLength(1)
+    }
+    finally {
+      process.env.PATH = priorPath
+      clock.mockRestore()
+    }
+  }, 17000)
 })
 
 describe('manual workflows', () => {
