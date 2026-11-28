@@ -66,6 +66,7 @@ import { respondWorkspaceEditor } from './workspace-editors'
 import { createWorkspaceFileSearch } from './workspace-file-search'
 import { respondWorkspaceFile } from './workspace-files'
 import { threadSidebarLayout } from './thread-sidebar'
+import { threadAttention } from './thread-attention'
 import { escapeTranscriptText } from './transcript-markdown'
 import { open as openTunnel } from './tunnel'
 import { parseFreshDraftId, renderHarnessTemplate, renderHarnessView, viewProps } from './views'
@@ -153,6 +154,7 @@ type ClientFrame =
   | { t: 'unsubscribe', sessionId: number }
   | { t: 'watch-pins', profileId: number }
   | { t: 'watch-sidebar', profileId: number }
+  | { t: 'watch-thread-attention', enabled: boolean }
   | { t: 'read-settings', workspaceId?: number }
   | { t: 'ping' }
   | { t: 'term-open', workspaceId: number, sessionId?: number, resumeKey?: string, resumeOnly?: true, cols?: number, rows?: number, projectScriptId?: string }
@@ -1169,6 +1171,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
   const searchWorkspaceFiles = createWorkspaceFileSearch()
   const sockets = new Set<HarnessSocket>()
+  const attentionSockets = new Set<HarnessSocket>()
   const terminals = new WorkspaceTerminals<HarnessSocket>(send, new TerminalHistoryStore(databasePath))
   const previewScans = new Map<string, ReturnType<typeof readPreviewServers>>()
   const terminalScopeExists = (scope: TerminalScope) => engine.current.workspaces.has(scope.workspaceId)
@@ -1347,6 +1350,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const revoked = event.payload.deviceId
         for (const socket of sockets) {
           if (socket.data.deviceId !== revoked) continue
+          attentionSockets.delete(socket)
           // 4001: application-defined. The client treats it as terminal rather
           // than reconnecting into a rejection loop.
           try {
@@ -1408,6 +1412,15 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (event.seq <= seen) continue
         send(socket, { t: 'event', event })
         socket.data.cursors.set(event.sessionId, event.seq)
+      }
+      if (attentionSockets.size && event.sessionId) {
+        const thread = engine.current.sessions.get(event.sessionId)
+        if (thread) {
+          const notice = threadAttention(event, thread)
+          if (notice) {
+            for (const socket of attentionSockets) send(socket, notice)
+          }
+        }
       }
     }
     if (reschedule) scheduleThreadMaintenance()
@@ -1789,6 +1802,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (socket.data.sidebarWatch) send(socket, sidebarSnapshot(frame.profileId, pinsOnly))
         return
       }
+
+      case 'watch-thread-attention':
+        if (frame.enabled === true) attentionSockets.add(socket)
+        else attentionSockets.delete(socket)
+        send(socket, { t: 'watching-thread-attention', enabled: attentionSockets.has(socket) })
+        return
 
       case 'term-open': {
         // A terminal is arbitrary execution with no approval step in front of
@@ -2836,6 +2855,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       },
       close(socket) {
         sockets.delete(socket)
+        attentionSockets.delete(socket)
         terminals.disconnect(socket)
       },
       message(socket, message) {

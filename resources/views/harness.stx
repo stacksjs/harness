@@ -985,6 +985,17 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     @include('../partials/harness-model-batch')
     @include('../partials/harness-prompt-stash')
     @endif
+    <p role="status" class="sr-only" :text="threadNotice() && inAppThreadNotices() ? threadNotice().label + '. ' + threadNotice().title : ''"></p>
+    <aside data-thread-attention hidden :hidden="!threadNotice() || !inAppThreadNotices() || Boolean(startedBackgroundThread() || modelBatchNotice()?.length || pendingModelBatches()?.length)" aria-label="Thread notification">
+      <div class="min-w-0">
+        <p class="m-0 font-medium" :text="threadNotice()?.label || ''"></p>
+        <p class="m-0 text-neutral-600 dark:text-neutral-300" data-thread-attention-title :text="threadNotice()?.title || ''"></p>
+      </div>
+      <a class="shrink-0" :href="threadNotice() ? '/s/' + threadNotice().sessionId : null">Open thread</a>
+      <button type="button" @click="dismissThreadNotice" aria-label="Dismiss thread notification" class="harness-icon-button">
+        <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
+      </button>
+    </aside>
     @if(!activeSession && draftProjectChoices.length)
       <div data-draft-context>
         <label class="flex gap-2 items-center text-[12px] text-neutral-600 dark:text-neutral-300">
@@ -1323,6 +1334,27 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
         </button>
       </header>
       <div data-settings-panel ref="settingsPanelBox">
+      <section :hidden="settingsSelection() !== 'notifications'" data-settings-pane>
+        <h3 data-settings-section="notifications" tabindex="-1">Notifications</h3>
+        <p class="mt-2 text-[13px] text-neutral-600 dark:text-neutral-300">Choose how this client alerts you when a thread finishes, fails, or needs a response.</p>
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between py-2 text-[13px]">
+          <label for="harness-thread-notification-mode">Thread notifications</label>
+          <select id="harness-thread-notification-mode" :value="threadNotificationMode()" @change="changeThreadNotificationMode" class="px-2 max-w-full min-h-11 bg-white dark:bg-neutral-950 border border-black/10 rounded-[6px] dark:border-white/15">
+            <option value="off">Off</option>
+            <option value="notifications">Notifications only</option>
+            <option value="sound">Sound only</option>
+            <option value="notifications-and-sound">Notifications with sound</option>
+          </select>
+        </div>
+        <label class="flex gap-2 items-center min-h-11 text-[13px]">
+          <input type="checkbox" :checked="inAppThreadNotices()" @change="inAppThreadNotices.set($event.currentTarget.checked)" class="accent-neutral-900 dark:accent-neutral-100" />
+          Show in-app notifications for other threads
+        </label>
+        <div :hidden="!threadNotificationMode().startsWith('notifications')" class="flex flex-wrap gap-2 items-center py-2 text-[13px]">
+          <p role="status" :text="threadNotificationPermissionLabel()" class="m-0 text-neutral-600 dark:text-neutral-300"></p>
+          <button type="button" :hidden="['granted', 'denied', 'unavailable'].includes(threadNotificationPermission())" :disabled="!threadAttentionController()" @click="threadAttentionController()?.requestPermission()" class="px-3 min-h-11 border border-black/10 rounded-[6px] dark:border-white/15">Allow notifications</button>
+        </div>
+      </section>
       <section :hidden="settingsSelection() !== 'appearance'" data-settings-pane>
         <h3 data-settings-section="appearance" tabindex="-1">Appearance</h3>
         <AppearancePicker v-model:value="appearancePreference" label="Appearance" :options="[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'auto', label: 'System' }]" />
@@ -2602,6 +2634,38 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   const workspaceActionsOpen = state(false)
   const workspaceDetailsOpen = useLocalStorage('harness.workspaceDetailsOpen', true)
   const showContextWindow = useLocalStorage('harness.showContextWindow', false)
+  const storedThreadNotificationMode = useLocalStorage('harness.thread-notification-mode', 'off')
+  const threadNotificationMode = derived(() => {
+    const mode = storedThreadNotificationMode()
+    return ['notifications', 'sound', 'notifications-and-sound'].includes(mode) ? mode : 'off'
+  })
+  const inAppThreadNotices = useLocalStorage('harness.thread-in-app-notices', false)
+  const threadNotice = state(null)
+  const threadNotificationPermission = state('unknown')
+  const threadAttentionController = state(null)
+  let watchThreadAttention = () => {}
+  const threadNotificationPermissionLabel = derived(() => {
+    const permission = threadNotificationPermission()
+    return permission === 'granted' ? 'Desktop notifications are allowed.'
+      : permission === 'denied' ? 'Enable notifications in your browser or system settings.'
+      : permission === 'unavailable' ? 'Desktop notifications are unavailable on this client.'
+      : 'Allow desktop notifications to receive alerts when Harness is in the background.'
+  })
+  effect(() => {
+    const inApp = inAppThreadNotices()
+    const enabled = threadNotificationMode() !== 'off' || inApp
+    watchThreadAttention(enabled)
+    if (!inApp) threadNotice.set(null)
+  })
+  function changeThreadNotificationMode(event) {
+    storedThreadNotificationMode.set(event.currentTarget.value)
+    threadAttentionController()?.preferencesChanged()
+  }
+  function dismissThreadNotice() {
+    threadNotice.set(null)
+    promptRef.current?.focus()
+  }
+  onUnmounted(() => threadAttentionController()?.dispose())
   const contextUsage = state(initialContextUsage)
   const idleCompactionCandidate = state(initialIdleCompaction)
   const idleCompactionClock = state(Date.now())
@@ -8396,6 +8460,18 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
   async function connectLiveSession() {
     const codec = await import(codecUrl)
     const { applyFollowUpEvent, approvalOutcomeLabel, claudeCompactionReturnAt, codexSelectionLabel, threadDisplayTitle, createFollowUpActions, createSessionSocket, createThreadSidebar, createTerminalDock, updateTranscriptMarkdown, createQuestionForm, paintQuestionFiles, useTranscriptControl, closeTranscriptMenu, createTranscriptHighlighter, watchWorkspaceChanges, loadWorkspaceReviewOptions, loadRepositoryStatus } = codec
+    const attention = workflowThreadPane ? null : codec.createThreadAttention({
+      sessionId,
+      mode: threadNotificationMode,
+      inApp: inAppThreadNotices,
+      show: notice => threadNotice.set(notice),
+      clear: id => { if (threadNotice()?.sessionId === id) threadNotice.set(null) },
+      open: id => { if (id !== sessionId) navigate('/s/' + id) },
+      desktop,
+      permission: value => threadNotificationPermission.set(value),
+    })
+    threadAttentionController.set(attention)
+    if (attention) nativeDesktop.onReady(() => attention.refreshDesktop())
     snoozeEditor.set({
       ...codec.createSnoozeEditor({
         initial: settings().snoozePresets ?? [],
@@ -8471,15 +8547,19 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
         const profileId = Number(arrangementOpen() ? providerProfileId : visibleProfile())
         if (profileId) connection.send({ t: 'watch-sidebar', profileId })
       }
+      watchThreadAttention = enabled => {
+        if (attention) connection.send({ t: 'watch-thread-attention', enabled })
+      }
     }
     if (!sessionId) {
       const connection = createSessionSocket({
         url: serverUrl, sessionId: null, cursor: () => 0,
         onSocket: socket => { liveSocket = socket },
-        onFrame: frame => receiveHostSettings(frame) || threadSidebar?.receive(frame),
+        onFrame: frame => attention?.receive(frame) || receiveHostSettings(frame) || threadSidebar?.receive(frame),
         onOnline: (online) => {
           if (!online) return
           watchSidebarOrder()
+          watchThreadAttention(threadNotificationMode() !== 'off' || inAppThreadNotices())
           connection.send({ t: 'read-settings', ...(projectSettingsId ? { workspaceId: projectSettingsId } : {}) })
         },
       })
@@ -8574,6 +8654,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     terminalController.set(terminal)
 
     function onMessage(frame) {
+      if (attention?.receive(frame)) return
       if (receiveHostSettings(frame)) return
       if (threadSidebar?.receive(frame)) return
       if (frame && terminal.receive(frame)) return
@@ -8873,6 +8954,7 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
         sessionConnecting.set(false)
         if (online) {
           watchSidebarOrder()
+          watchThreadAttention(threadNotificationMode() !== 'off' || inAppThreadNotices())
           connection.send({ t: 'read-settings', ...(projectSettingsId ? { workspaceId: projectSettingsId } : {}) })
           void followUpActions()?.flush()
           void refreshProjectSetup()

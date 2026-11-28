@@ -11,6 +11,7 @@ on:
       - 'resources/**'
       - 'scripts/drive-page.ts'
       - 'scripts/drive-issues.ts'
+      - 'scripts/drive-thread-notifications.ts'
       - 'scripts/drive-workflows.ts'
       - 'scripts/drive-stacked-pr.ts'
   pull_request:
@@ -23,6 +24,7 @@ on:
       - 'resources/**'
       - 'scripts/drive-page.ts'
       - 'scripts/drive-issues.ts'
+      - 'scripts/drive-thread-notifications.ts'
       - 'scripts/drive-workflows.ts'
       - 'scripts/drive-stacked-pr.ts'
 
@@ -56,6 +58,9 @@ jobs:
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity
       - run: bun --config=/dev/null scripts/drive-issues.ts
+        env:
+          HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity
+      - run: bun --config=/dev/null scripts/drive-thread-notifications.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity
       - run: bun --config=/dev/null scripts/drive-page.ts

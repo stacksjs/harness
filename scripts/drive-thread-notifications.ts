@@ -1,0 +1,234 @@
+import { strict as assert } from 'node:assert'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Database } from 'bun:sqlite'
+import { chromium, webkit } from 'playwright-core'
+import { decode, encode } from '../packages/contract/src/index'
+import type { ClientCommand } from '../packages/contract/src/index'
+import { derivedId } from '../packages/engine/src/index'
+import { serve } from '../packages/server/src/server'
+
+const dir = realpathSync(mkdtempSync(join(tmpdir(), 'harness-notification-drive-')))
+const databasePath = join(dir, 'fixture.sqlite')
+{
+  using db = new Database(databasePath)
+  db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+  db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+}
+const approval = Promise.withResolvers<void>()
+const host = await serve({ port: 0, databasePath, resolveDriver: () => ({
+  kind: 'codex',
+  async probe() { return { status: 'ready' } },
+  async create() {
+    return {
+      async *startTurn({ text }) {
+        if (text === 'Fail fixture') {
+          yield { type: 'error', message: 'Private failure detail' }
+          return
+        }
+        if (text === 'Ask for approval') {
+          yield { type: 'approval-request', requestId: 'fixture-approval', toolName: 'Read', args: {}, detail: 'Private approval detail' }
+          await approval.promise
+        }
+        yield { type: 'assistant-delta', text: 'Fixture reply' }
+        yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+      },
+      async respondApproval() { approval.resolve() },
+      async interrupt() { approval.resolve() },
+      async stop() { approval.resolve() },
+    }
+  },
+}) })
+
+const base = 'http://127.0.0.1:' + host.server.port
+const address = 'ws://127.0.0.1:' + host.server.port + '/ws'
+const browserKind = process.env.HARNESS_BROWSER === 'webkit' ? webkit : chromium
+const scheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
+const destination = process.env.HARNESS_SCREENSHOT_DIR
+if (destination) mkdirSync(destination, { recursive: true })
+const viewports = [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const
+const actor = new WebSocket(address)
+actor.binaryType = 'arraybuffer'
+const browser = await browserKind.launch()
+try {
+  if (actor.readyState !== WebSocket.OPEN) {
+    await new Promise<void>((resolve, reject) => {
+      actor.addEventListener('open', () => resolve(), { once: true })
+      actor.addEventListener('error', reject, { once: true })
+      AbortSignal.timeout(8000).addEventListener('abort', () => reject(new Error('Fixture socket did not open')), { once: true })
+    })
+  }
+  let serial = 0
+  function dispatch(command: ClientCommand): Promise<void> {
+    const id = 'notification-drive-' + (++serial)
+    const timer = AbortSignal.timeout(8000)
+    return new Promise<void>((resolve, reject) => {
+      timer.addEventListener('abort', () => reject(new Error('Command timed out: ' + command.type)), { once: true })
+      actor.addEventListener('message', (event) => {
+        const frame = decode(new Uint8Array(event.data)) as { t: string, id?: string, message?: string }
+        if (frame.id !== id) return
+        if (frame.t === 'dispatched') resolve()
+        else reject(new Error(frame.message || frame.t))
+      }, { signal: timer })
+      actor.send(encode({ t: 'dispatch', envelope: { id, at: Date.now(), command } }))
+    })
+  }
+
+  await host.engine.dispatch({ id: 'fixture-project', at: Date.now(), command: { type: 'workspace.register', path: dir, trusted: true } })
+  const workspaceId = derivedId('fixture-project')
+  for (const id of ['observed-thread', 'background-thread']) {
+    await host.engine.dispatch({ id, at: Date.now(), command: { type: 'session.create', workspaceId, driverKind: 'codex' } })
+  }
+  const foreground = derivedId('observed-thread')
+  const background = derivedId('background-thread')
+  await dispatch({ type: 'session.organize', sessionId: background, action: 'rename', title: 'Review the fixture before sending the next change' })
+  const settingsAddress = (sessionId: number) => base + '/settings/notifications?from=' + encodeURIComponent('/s/' + sessionId)
+  // Compile the workspace fixture before measuring browser interactions.
+  const warmup = await host.server.fetch(new Request(settingsAddress(foreground)))
+  assert.equal(warmup.status, 200)
+  await warmup.body?.cancel()
+
+  const page = await browser.newPage({ colorScheme: scheme, reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } })
+  page.setDefaultTimeout(20_000)
+  page.setDefaultNavigationTimeout(45_000)
+  const errors: string[] = []
+  page.on('pageerror', (error) => {
+    console.error('Page error', error.message)
+    errors.push(error.message)
+  })
+  const ready = Promise.withResolvers<void>()
+  let watching = Promise.withResolvers<void>()
+  const heardSound = Promise.withResolvers<void>()
+  const messages: Array<{ body: string, title: string, tag: string }> = []
+  await page.exposeFunction('recordThreadNotification', notification => { messages.push(notification) })
+  await page.exposeFunction('recordThreadSound', () => heardSound.resolve())
+  await page.addInitScript(() => {
+    Object.defineProperty(Document.prototype, 'hasFocus', {
+      configurable: true, value: () => !sessionStorage.getItem('simulate-background'),
+    })
+    class FixtureNotification extends EventTarget {
+      static permission = 'default'
+      static async requestPermission() { return this.permission = 'granted' }
+      constructor(title: string, options: NotificationOptions) {
+        super()
+        void (globalThis as any).recordThreadNotification({ title, body: options.body, tag: options.tag })
+        ;(globalThis as any).fixtureNotification = this
+      }
+      close() { this.dispatchEvent(new Event('close')) }
+    }
+    Object.defineProperty(globalThis, 'Notification', { configurable: true, value: FixtureNotification })
+    class FixtureAudioContext {
+      state = 'running'
+      currentTime = 0
+      destination = {}
+      async resume() {}
+      async close() {}
+      createOscillator() {
+        return { frequency: { setValueAtTime() {} }, connect() {}, start() { void (globalThis as any).recordThreadSound() }, stop() {} }
+      }
+
+      createGain() {
+        return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }
+      }
+    }
+    Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: FixtureAudioContext })
+  })
+  page.on('websocket', socket => {
+    socket.on('framereceived', event => {
+      if (typeof event.payload === 'string') return
+      const frame = decode(event.payload) as { t: string, enabled?: boolean }
+      if (frame.t === 'subscribed' || frame.t === 'ready') ready.resolve()
+      if (frame.t === 'watching-thread-attention' && frame.enabled) watching.resolve()
+    })
+  })
+  async function wait(promise: Promise<void>, label: string) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([promise, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out waiting for ' + label)), 18000)
+      })])
+    }
+    finally { clearTimeout(timer) }
+  }
+  await page.clock.setFixedTime(new Date('2026-11-28T20:00:00Z'))
+  const settings = await page.goto(settingsAddress(foreground), { waitUntil: 'domcontentloaded' })
+  assert.equal(settings?.status(), 200)
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  const preference = dialog.getByLabel('Thread notifications', { exact: true })
+  try { await preference.waitFor() }
+  catch (error) {
+    if (destination) await page.screenshot({ path: join(destination, 'settings-failure.png') })
+    console.error('Settings state', await dialog.count(), await preference.count(), page.url())
+    throw error
+  }
+  assert.equal(await preference.inputValue(), 'off')
+  await wait(ready.promise, 'a settings socket')
+  const capture = (state: string, width: number, height: number) => destination && page.screenshot({
+    path: join(destination, `${browserKind.name()}-${scheme}-${state}-${width}x${height}.png`), animations: 'disabled', caret: 'hide',
+  })
+  await dialog.getByLabel('Show in-app notifications for other threads').check()
+  await wait(watching.promise, 'the notification feed')
+  for (const [width, height] of viewports) {
+    await page.setViewportSize({ width, height })
+    assert.ok(await preference.isVisible())
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await capture('settings', width, height)
+  }
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
+  await page.waitForURL(base + '/s/' + foreground)
+  await dispatch({ type: 'session.turn.start', sessionId: background, text: 'Ask for approval' })
+  const card = page.getByRole('complementary', { name: 'Thread notification' })
+  await card.getByText('Approval needed', { exact: true }).waitFor()
+  assert.ok(!(await card.textContent())?.includes('Private approval detail'))
+  for (const [width, height] of viewports) {
+    await page.setViewportSize({ width, height })
+    const action = await card.getByRole('link', { name: 'Open thread' }).boundingBox()
+    assert.ok(action && action.x >= 0 && action.x + action.width <= width && action.y + action.height <= height)
+    await capture('approval', width, height)
+  }
+  const request = host.engine.current.sessions.get(background)?.pendingApprovals[0]
+  assert.ok(request)
+  await dispatch({ type: 'session.approval.respond', sessionId: background, approvalId: request.approvalId, decision: 'allowed', scope: 'once' })
+  await card.getByText('Thread completed', { exact: true }).waitFor()
+  await card.getByRole('link', { name: 'Open thread' }).click()
+  await page.waitForURL(base + '/s/' + background)
+  await page.getByText('Fixture reply', { exact: true }).waitFor()
+  assert.equal(await card.isVisible(), false)
+
+  watching = Promise.withResolvers<void>()
+  await page.goto(settingsAddress(background), { waitUntil: 'domcontentloaded' })
+  await preference.waitFor()
+  await wait(watching.promise, 'the notification feed after reload')
+  assert.equal(await card.isVisible(), false)
+  assert.equal(await dialog.getByLabel('Show in-app notifications for other threads').isChecked(), true)
+  await preference.selectOption('notifications')
+  await dialog.getByRole('button', { name: 'Allow notifications' }).click()
+  await dialog.getByText('Desktop notifications are allowed.', { exact: true }).waitFor()
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
+  await page.evaluate(() => sessionStorage.setItem('simulate-background', 'true'))
+  await dispatch({ type: 'session.turn.start', sessionId: foreground, text: 'Fail fixture' })
+  await page.waitForFunction(() => Boolean((globalThis as any).fixtureNotification))
+  assert.deepEqual(messages, [{ title: 'Thread failed', body: 'Fail fixture', tag: 'harness-thread-' + foreground }])
+  await page.evaluate(() => (globalThis as any).fixtureNotification.dispatchEvent(new Event('click')))
+  await page.waitForURL(base + '/s/' + foreground)
+  watching = Promise.withResolvers<void>()
+  await page.goto(settingsAddress(foreground), { waitUntil: 'domcontentloaded' })
+  await preference.selectOption('sound')
+  await wait(watching.promise, 'the sound-only feed')
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
+  await page.waitForURL(base + '/s/' + foreground)
+  await dispatch({ type: 'session.turn.start', sessionId: background, text: 'Complete sound fixture' })
+  await wait(heardSound.promise, 'a sound cue')
+  assert.equal(messages.length, 1)
+  assert.deepEqual(errors, [])
+  console.log('PASS thread notifications', browserKind.name(), scheme)
+}
+finally {
+  actor.close()
+  await browser.close()
+  host.stop()
+  rmSync(dir, { recursive: true, force: true })
+}
