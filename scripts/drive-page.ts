@@ -5283,7 +5283,9 @@ await scriptDialog.getByRole('button', { name: 'Edit Prepare checkout' }).click(
 await scriptDialog.getByLabel('Command', { exact: true }).fill(
   `printf 'Preparing the restored checkout\\n'; while /bin/test ! -f "${restoredSetupGate}"; do sleep 0.1; done`,
 )
-await scriptDialog.getByRole('button', { name: 'Save script' }).click()
+const saveRestoredSetup = scriptDialog.getByRole('button', { name: 'Save script' })
+await saveRestoredSetup.click()
+await saveRestoredSetup.waitFor({ state: 'hidden' })
 await scriptDialog.getByRole('button', { name: 'Close project scripts' }).click()
 rmSync(checkoutBeforeRestore, { recursive: true })
 await setupPrompt()
