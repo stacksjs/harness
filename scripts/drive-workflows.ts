@@ -150,7 +150,9 @@ writeFileSync(definition, `
     async run(input, { title, step }) {
       title(input.title)
       await step('Prepare draft', () => ({ ready: true }))
-      const result = await step.try('Read optional checks', { retry: { times: 1, delayMs: 4000 } }, () => {
+      const result = await step.try('Read optional checks', {
+        retry: { times: 3, schedule: ({ state }) => state ? null : { after: '4 seconds', state: { tried: true } } },
+      }, () => {
         throw new Error('Checks are temporarily unavailable.')
       })
       return { summary: result.outcome === 'failed' ? 'Continue with the existing draft' : result.value }
@@ -590,6 +592,8 @@ try {
   const retryTitle = 'Read optional checks before publishing the draft'
   const retryId = await start('retry-checks', 'retry-checks', retryTitle)
   const waitingStep = await wait(retryId, 'waiting')
+  assert.equal(waitingStep.steps[1].retryAt, new Date(fixtureTime + 4000).toISOString())
+  assert.ok(!JSON.stringify(waitingStep).includes('"tried"'))
   const retryStep = page.locator('[data-workflow-step-card]').filter({ hasText: 'Read optional checks' })
   await page.goto(base + '/workflows?' + query({ view: 'workspace', run: retryId }))
   await retryStep.getByText('Retry scheduled', { exact: true }).waitFor()
