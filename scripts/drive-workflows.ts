@@ -25,6 +25,8 @@ const project = join(directory, 'workbench')
 const gate = join(directory, 'allow-review')
 const cleanupGate = join(directory, 'allow-cleanup')
 const cleanupWork = join(directory, 'cleanup-body')
+const autoGate = join(directory, 'allow-recovery')
+const autoWork = join(directory, 'recovery-work')
 const definition = join(directory, 'review.ts')
 const profile = String(derivedId('workflow-ui-profile'))
 mkdirSync(project)
@@ -128,7 +130,22 @@ writeFileSync(definition, `
       if (!existsSync(${JSON.stringify(cleanupGate)})) throw new Error('The cleanup fixture is waiting for input.')
     },
   }
-  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup]
+  const auto = {
+    name: 'recover-draft', version: 1, resumeAfterMs: [5000],
+    async run(input, { title, step }) {
+      title('Recover a draft after its dependency becomes available')
+      await step('Prepare draft', () => appendFileSync(${JSON.stringify(autoWork)}, 'prepared\\n'))
+      return step('Check dependency', () => {
+        if (!existsSync(${JSON.stringify(autoGate)})) throw new Error('Fixture dependency is down.')
+        return { recovered: true }
+      })
+    },
+  }
+  const held = {
+    name: 'hold-draft', version: 1, resumeAfterMs: [],
+    run(input, { step }) { return step('Check dependency', () => { throw new Error('Wait for the operator.') }) },
+  }
+  export default [review, delayed, scheduled, webhook, tracker, question, parent, child, skipped, cleanup, auto, held]
 `)
 {
   using db = new Database(databasePath)
@@ -508,6 +525,46 @@ try {
   await page.getByLabel('Workflow result').filter({ hasText: '"prepared": true' }).waitFor()
   assert.equal(readFileSync(cleanupWork, 'utf8'), 'prepared\n')
   await capture('cleanup-completed')
+
+  fixtureTime += 1000
+  const recoveryId = await start('recover-draft', 'recovery-draft', 'Recover draft')
+  const pausedRecovery = await wait(recoveryId, 'paused')
+  const recoveryUrl = base + '/workflows?' + query({ view: 'workspace', run: recoveryId })
+  const pausePanel = page.getByRole('region', { name: 'Paused workflow' })
+  await page.goto(recoveryUrl)
+  await pausePanel.getByRole('heading', { name: 'Paused at Check dependency', exact: true }).waitFor()
+  const scheduledRetry = pausePanel.locator('time')
+  assert.equal(await scheduledRetry.getAttribute('datetime'), pausedRecovery.run.resumesAt)
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    if (width < 720) assert.ok((await pausePanel.getByRole('button', { name: 'Resume', exact: true }).boundingBox())!.height >= 44)
+    await capture('resume-scheduled')
+  }
+  const heldId = await start('hold-draft', 'held-draft', 'Hold draft')
+  await wait(heldId, 'paused')
+  await page.goto(base + '/workflows?' + query({ view: 'workspace', run: heldId }))
+  await pausePanel.getByText('Waiting for manual resume.', { exact: true }).waitFor()
+  assert.equal(await scheduledRetry.count(), 0)
+  for (const [width, height] of dimensions) {
+    await page.setViewportSize({ width, height })
+    await noOverflow()
+    await capture('resume-held')
+  }
+  await page.goto(recoveryUrl)
+  await scheduledRetry.waitFor()
+  assert.equal(await scheduledRetry.getAttribute('datetime'), pausedRecovery.run.resumesAt)
+  writeFileSync(autoGate, '')
+  fixtureTime = Date.parse(pausedRecovery.run.resumesAt)
+  const tickRun = await start('check-drafts', 'recovery-tick', 'Refresh the draft list')
+  await wait(tickRun, 'completed')
+  const recovered = await wait(recoveryId, 'completed')
+  await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
+  await page.getByLabel('Workflow result').filter({ hasText: '"recovered": true' }).waitFor()
+  await pausePanel.waitFor({ state: 'hidden' })
+  assert.equal(readFileSync(autoWork, 'utf8'), 'prepared\n')
+  assert.deepEqual(recovered.steps.map(entry => entry.attempts), [1, 2])
+  await capture('resume-completed')
 
   const writes = JSON.parse(readFileSync(cli.state, 'utf8')).issueCreate.writes
   assert.equal(writes.length, 1)

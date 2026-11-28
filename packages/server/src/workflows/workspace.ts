@@ -19,6 +19,7 @@ const trackerStates = {
   'account-changed': 'Restore the original account or repository', backlog: 'More items than this poll can read',
 } as const
 const date = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
+const retryDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'medium' })
 const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const intervalUnits = [[86_400_000, 'day'], [3_600_000, 'hour'], [60_000, 'minute'], [1000, 'second']] as const
 
@@ -112,6 +113,18 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
   const rootNeedsYou = primary.find(item => item.runId === detail?.run.runId)?.word === 'Needs you'
   const retryCleanup = Boolean(detail && cleanupNeedsYou(detail.run))
   const failedCleanup = detail?.steps.find(step => step.kind === 'cleanup' && step.status === 'failed')
+  const paused = detail?.run.status === 'paused'
+  const pausedStep = paused ? detail.steps.findLast(step => step.kind === 'step' && step.status === 'failed') : undefined
+  const recovery = detail && (paused || failedCleanup) ? {
+    label: failedCleanup ? 'Cleanup failure' : 'Paused workflow',
+    title: failedCleanup ? 'Cleanup failed' : pausedStep ? 'Paused at ' + pausedStep.name : 'Paused',
+    detail: failedCleanup?.detail ?? detail.run.detail,
+    action: detail.run.definitionUnavailable ? '' : retryCleanup ? 'Retry cleanup' : paused ? 'Resume' : '',
+    time: detail.run.resumesAt,
+    formattedTime: detail.run.resumesAt ? retryDate.format(new Date(detail.run.resumesAt)) : '',
+    hint: detail.run.definitionUnavailable ? 'Restore the original workflow version to resume.'
+      : paused && !detail.run.resumesAt ? 'Waiting for manual resume.' : '',
+  } : null
   const skippedCount = snapshot.runs.filter(item => item.status === 'skipped' && (!workflow || item.workflow === workflow)).length
   const listHref = workflowHref(profile, fields)
   const mode = query.get('page') === 'definitions' ? 'definitions' : query.get('page') === 'start' ? 'start' : 'runs'
@@ -169,12 +182,11 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     detail: detail && {
       ...detail.run, word: detail.questions.length || rootNeedsYou ? 'Needs you' : words[detail.run.status],
       started: date.format(new Date(detail.run.startedAt)),
-      detail: detail.steps.some(step => step.kind === 'invoke' && step.name === detail.run.detail && step.status === 'running')
-        || (failedCleanup && (detail.run.status === 'running' || detail.run.detail === failedCleanup.detail)) ? null : detail.run.detail,
+      detail: paused || detail.steps.some(step => step.kind === 'invoke' && step.name === detail.run.detail && step.status === 'running')
+        || (failedCleanup && detail.run.status === 'running') ? null : detail.run.detail,
       parentHref: detail.run.parentRunId ? workflowHref(profile, { ...fields, run: detail.run.parentRunId }) : '',
       scheduled: detail.run.schedule ? date.format(new Date(detail.run.schedule.scheduledAt)) : '',
-      result: preview(detail.run.result), references, trackerSource,
-      resumeLabel: retryCleanup ? 'Retry cleanup' : detail.run.status === 'paused' ? 'Resume' : '',
+      result: preview(detail.run.result), references, trackerSource, recovery,
       canCancel: ['paused', 'running', 'waiting'].includes(detail.run.status),
       questions: detail.questions.map(question => ({
         ...question,

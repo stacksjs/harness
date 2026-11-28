@@ -31,7 +31,6 @@ const workflowView = state(@json(initialView))
 const workflowRefreshPending = state(false)
 const workflowConnection = state('')
 const workflowSelectedChild = state('')
-const workflowCleanupFailure = derived(() => (workflowView().detail?.steps || []).find(step => step.kind === 'cleanup' && step.status === 'failed'))
 const workflowChildPreview = derived(() => {
   const children = (workflowView().detail?.steps || []).filter(step => step.child)
   return children.find(step => step.name === workflowSelectedChild())
@@ -269,7 +268,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
           <span class="inline-block size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>Back to runs
         </a>
         <template :if="workflowView().detail">
-          <article data-workflow-feed :data-workflow-preview="workflowCleanupFailure() ? 'cleanup' : workflowChildPreview() ? 'child' : null">
+          <article data-workflow-feed :data-workflow-preview="workflowView().detail?.recovery ? 'recovery' : workflowChildPreview() ? 'child' : null">
             <div data-workflow-run-header>
               <div class="min-w-0">
                 <p data-workflow-name :text="workflowView().detail?.workflow"></p>
@@ -296,11 +295,6 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                 </div>
               </div>
               <div data-workflow-run-actions>
-                <form :if="workflowView().detail?.resumeLabel === 'Resume'" action="{{ action }}" method="post">
-                  <input type="hidden" name="action" value="resume">
-                  <input type="hidden" name="id" :value="workflowView().detail?.runId">
-                  <button type="submit" data-workflow-button data-workflow-primary>Resume</button>
-                </form>
                 <button :if="workflowView().detail?.canCancel" type="button" data-workflow-button @click="openCancelRun">Cancel run</button>
               </div>
             </div>
@@ -395,7 +389,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                 </li>
               </template>
             </ol>
-            <aside :if="workflowChildPreview() && !workflowCleanupFailure()" data-workflow-child-preview aria-label="Selected child run">
+            <aside :if="workflowChildPreview() && !workflowView().detail?.recovery" data-workflow-child-preview aria-label="Selected child run">
               <div data-workflow-step-card data-workflow-child-card>
                 <div data-workflow-child-head>
                   <div class="min-w-0">
@@ -414,16 +408,20 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                 </details>
               </div>
             </aside>
-            <section :if="workflowCleanupFailure()" data-workflow-cleanup-panel aria-label="Cleanup failure">
+            <section :if="workflowView().detail?.recovery" data-workflow-recovery-panel :aria-label="workflowView().detail?.recovery?.label">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <h3>Cleanup failed</h3>
-                <form :if="workflowView().detail?.resumeLabel === 'Retry cleanup'" action="{{ action }}" method="post">
+                <h3 :text="workflowView().detail?.recovery?.title"></h3>
+                <form :if="workflowView().detail?.recovery?.action" action="{{ action }}" method="post">
                   <input type="hidden" name="action" value="resume">
                   <input type="hidden" name="id" :value="workflowView().detail?.runId">
-                  <button type="submit" data-workflow-button data-workflow-primary>Retry cleanup</button>
+                  <button type="submit" data-workflow-button data-workflow-primary :text="workflowView().detail?.recovery?.action"></button>
                 </form>
               </div>
-              <p :text="workflowCleanupFailure()?.detail"></p>
+              <p :if="workflowView().detail?.recovery?.detail" :text="workflowView().detail?.recovery?.detail"></p>
+              <p :if="workflowView().detail?.recovery?.time" data-workflow-resume-schedule>
+                Automatic retry at <time :datetime="workflowView().detail?.recovery?.time" :text="workflowView().detail?.recovery?.formattedTime"></time>
+              </p>
+              <p :if="workflowView().detail?.recovery?.hint" data-workflow-resume-schedule :text="workflowView().detail?.recovery?.hint"></p>
             </section>
             </div>
             <section :if="workflowView().detail?.result" data-workflow-output>
@@ -590,9 +588,10 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
 [data-workflow-child-head] a { flex-shrink: 0; }
 [data-workflow-child-card] details { border-block-start: 1px solid var(--flow-border); }
 [data-workflow-child-pick], [data-workflow-child-preview] { display: none; }
-[data-workflow-cleanup-panel] { min-width: 0; border: 1px solid var(--flow-border); border-inline-start: 3px solid var(--flow-amber); border-radius: 7px; margin-block-start: 6px; padding: 9px 12px; }
-[data-workflow-cleanup-panel] h3 { margin: 0; }
-[data-workflow-cleanup-panel] p { margin: 5px 0 0; overflow-wrap: anywhere; }
+[data-workflow-recovery-panel] { min-width: 0; border: 1px solid var(--flow-border); border-inline-start: 3px solid var(--flow-amber); border-radius: 7px; margin-block-start: 6px; padding: 9px 12px; }
+[data-workflow-recovery-panel] h3 { margin: 0; }
+[data-workflow-recovery-panel] p { margin: 5px 0 0; overflow-wrap: anywhere; }
+[data-workflow-resume-schedule] { color: var(--flow-muted); font-size: 12px; }
 @media (min-width: 1024px) {
   [data-workflow-feed][data-workflow-preview] { max-width: 1120px; }
   [data-workflow-preview] [data-workflow-step-layout] { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 18px; align-items: start; }
@@ -605,7 +604,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
   [data-workflow-child-pick] span { color: var(--flow-muted); }
   [data-workflow-child-pick][aria-pressed=true] { background: var(--flow-selected); border-color: var(--flow-accent); }
   [data-workflow-child-pick]:hover { background: var(--flow-hover); }
-  [data-workflow-cleanup-panel] { margin-block-start: 0; }
+  [data-workflow-recovery-panel] { margin-block-start: 0; }
 }
 [data-workflow-step-body] { padding: 0 10px 9px; color: var(--flow-muted); }
 [data-workflow-feed] pre { overflow: auto; max-height: 20rem; margin-block: 7px 0; padding: 9px; background: var(--flow-bg); color: var(--flow-ink); }
