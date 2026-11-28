@@ -38,6 +38,7 @@ type StepRow = {
   attempts: number
   retries: number
   retry_at: number | null
+  retry_state: string | null
   result: string | null
   detail: string | null
   started_at: number
@@ -120,7 +121,7 @@ export class WorkflowStore {
       CREATE TABLE IF NOT EXISTS harness_workflow_steps (
         run_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL,
         result TEXT, detail TEXT, started_at INTEGER NOT NULL, ended_at INTEGER,
-        retries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER,
+        retries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER, retry_state TEXT,
         PRIMARY KEY (run_id, name)
       );
       CREATE TABLE IF NOT EXISTS harness_workflow_issue_intents (
@@ -136,6 +137,7 @@ export class WorkflowStore {
       const stepColumns = new Set(this.db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('harness_workflow_steps')").all().map(row => row.name))
       if (!stepColumns.has('retries')) this.db.exec('ALTER TABLE harness_workflow_steps ADD COLUMN retries INTEGER NOT NULL DEFAULT 0')
       if (!stepColumns.has('retry_at')) this.db.exec('ALTER TABLE harness_workflow_steps ADD COLUMN retry_at INTEGER')
+      if (!stepColumns.has('retry_state')) this.db.exec('ALTER TABLE harness_workflow_steps ADD COLUMN retry_state TEXT')
       this.db.exec(`CREATE INDEX IF NOT EXISTS harness_workflow_resume_due ON harness_workflow_runs (resumes_at)
         WHERE status = 'paused' AND resumes_at IS NOT NULL`)
     }).immediate()
@@ -369,8 +371,10 @@ export class WorkflowStore {
       `).all(profile, id, reason, now, now, profile).map(row => row.id)
       if (cancelled.length) {
         const ids = JSON.stringify(cancelled)
-        this.db.query(`UPDATE harness_workflow_steps SET status = 'failed', detail = 'Run cancelled.', ended_at = ?, retry_at = NULL
+        this.db.query(`UPDATE harness_workflow_steps SET status = 'failed', detail = 'Run cancelled.', ended_at = ?, retry_at = NULL, retry_state = NULL
           WHERE status = 'running' AND run_id IN (SELECT value FROM json_each(?))`).run(now, ids)
+        this.db.query(`UPDATE harness_workflow_steps SET retry_state = NULL
+          WHERE retry_state IS NOT NULL AND run_id IN (SELECT value FROM json_each(?))`).run(ids)
         this.waits.clearRunStepRetries(cancelled)
         this.cleanup.cancel(ids, reason, now)
         this.settleParent(id, { outcome: 'cancelled', reason }, now)
@@ -443,11 +447,11 @@ export class WorkflowStore {
         SET status = 'failed', detail = ?, ended_at = ? WHERE run_id = ? AND status = 'running' AND (? != 'paused' OR retry_at IS NULL)`).run(detail, now, id, status)
       if (status === 'paused') {
         // A resume gets a new retry budget only for steps that exhausted the previous one.
-        this.db.query('UPDATE harness_workflow_steps SET retries = 0 WHERE run_id = ? AND retries = -1').run(id)
+        this.db.query('UPDATE harness_workflow_steps SET retries = 0, retry_state = NULL WHERE run_id = ? AND retries = -1').run(id)
         this.pause(id, now, detail, resumeAfterMs)
         return
       }
-      this.db.query('UPDATE harness_workflow_steps SET retry_at = NULL WHERE run_id = ? AND retry_at IS NOT NULL').run(id)
+      this.db.query('UPDATE harness_workflow_steps SET retry_at = NULL, retry_state = NULL WHERE run_id = ? AND (retry_at IS NOT NULL OR retry_state IS NOT NULL)').run(id)
       this.waits.clearRunStepRetries([id])
       if (this.cleanup.queue(id, status, detail, result, now)) {
         this.db.query(`UPDATE harness_workflow_runs SET detail = 'Finishing cleanup.', updated_at = ? WHERE id = ?`).run(now, id)
@@ -491,8 +495,8 @@ export class WorkflowStore {
   beginStep(id: string, owner: string, name: string, now: number) {
     return this.db.transaction(() => {
       if (!this.owns(id, owner, now)) return null
-      const previous = this.db.query<Pick<StepRow, 'status' | 'result' | 'detail' | 'retries' | 'retry_at'>, [string, string]>(
-        'SELECT status, result, detail, retries, retry_at FROM harness_workflow_steps WHERE run_id = ? AND name = ?',
+      const previous = this.db.query<Pick<StepRow, 'status' | 'result' | 'detail' | 'retries' | 'retry_at' | 'retry_state'>, [string, string]>(
+        'SELECT status, result, detail, retries, retry_at, retry_state FROM harness_workflow_steps WHERE run_id = ? AND name = ?',
       ).get(id, name)
       if (previous?.status === 'completed') return { kind: 'saved', result: previous.result! } as const
       if (previous?.retries === -1) return { kind: 'exhausted', reason: previous.detail! } as const
@@ -503,19 +507,19 @@ export class WorkflowStore {
       this.db.query(`INSERT INTO harness_workflow_steps (run_id, name, status, attempts, started_at)
         VALUES (?, ?, 'running', 1, ?) ON CONFLICT (run_id, name) DO UPDATE SET
         status = 'running', attempts = attempts + 1, detail = NULL, ended_at = NULL, retry_at = NULL`).run(id, name, now)
-      return { kind: 'execute', retries: previous?.retries ?? 0 } as const
+      return { kind: 'execute', retries: previous?.retries ?? 0, retryState: previous?.retry_state ?? null } as const
     }).immediate()
   }
 
-  failStepAttempt(id: string, owner: string, name: string, now: number, reason: string, retryAt: number | null) {
+  failStepAttempt(id: string, owner: string, name: string, now: number, reason: string, retry: { at: number, state: string | null } | null) {
     return this.db.transaction(() => {
       if (!this.owns(id, owner, now)) return false
-      const changed = retryAt === null
-        ? this.db.query(`UPDATE harness_workflow_steps SET status = 'failed', detail = ?, ended_at = ?, retries = -1
+      const changed = retry === null
+        ? this.db.query(`UPDATE harness_workflow_steps SET status = 'failed', detail = ?, ended_at = ?, retries = -1, retry_state = NULL
           WHERE run_id = ? AND name = ? AND status = 'running'`).run(reason, now, id, name).changes
-        : this.db.query(`UPDATE harness_workflow_steps SET detail = ?, retries = retries + 1, retry_at = ?
-          WHERE run_id = ? AND name = ? AND status = 'running'`).run(reason, retryAt, id, name).changes
-      if (changed && retryAt !== null) this.waits.scheduleStepRetry(id, name, now, retryAt)
+        : this.db.query(`UPDATE harness_workflow_steps SET detail = ?, retries = retries + 1, retry_at = ?, retry_state = ?
+          WHERE run_id = ? AND name = ? AND status = 'running'`).run(reason, retry.at, retry.state, id, name).changes
+      if (changed && retry) this.waits.scheduleStepRetry(id, name, now, retry.at)
       return changed === 1
     }).immediate()
   }
@@ -523,7 +527,7 @@ export class WorkflowStore {
   completeStep(id: string, owner: string, name: string, now: number, result: string, handledFailure: string | null) {
     return this.db.transaction(() => {
       if (!this.owns(id, owner, now)) return false
-      const changed = this.db.query(`UPDATE harness_workflow_steps SET status = 'completed', result = ?, detail = ?, ended_at = ?
+      const changed = this.db.query(`UPDATE harness_workflow_steps SET status = 'completed', result = ?, detail = ?, ended_at = ?, retry_state = NULL
         WHERE run_id = ? AND name = ? AND status = 'running'`).run(result, handledFailure, now, id, name).changes
       if (changed) this.db.query('UPDATE harness_workflow_runs SET pauses = 0 WHERE id = ? AND pauses > 0').run(id)
       return changed === 1

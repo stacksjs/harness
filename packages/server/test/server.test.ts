@@ -1491,6 +1491,101 @@ describe('automatic workflow recovery', () => {
     finally { clock.mockRestore() }
   }, 14000)
 
+  it('continues a stateful retry schedule across restart and stops on a permanent failure', async () => {
+    let now = Date.parse('2026-11-28T12:00:00Z')
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const decisions = join(dir, 'schedule-decisions')
+      const failures = join(dir, 'step-attempts')
+      const file = await setup(`
+        import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+        export default [
+          { name: 'classified', version: 1, async run(input, { step }) {
+            return step.try('Read checks', {
+              retry: {
+                times: 4,
+                schedule({ attempt, remaining, failedAt, error, reason, state }) {
+                  appendFileSync(${JSON.stringify(decisions)}, JSON.stringify({ attempt, remaining, failedAt, reason, state }) + '\\n')
+                  if (error.code === 'PERMANENT') return null
+                  if (state) return { after: state.nextDelay }
+                  return { after: '1 second', state: { nextDelay: 5000 } }
+                },
+              },
+            }, () => {
+              const file = ${JSON.stringify(failures)}
+              const attempts = existsSync(file) ? readFileSync(file, 'utf8').length : 0
+              appendFileSync(file, 'x')
+              throw Object.assign(new Error(attempts === 2 ? 'Access was revoked.' : 'Checks are unavailable.'), {
+                code: attempts === 2 ? 'PERMANENT' : 'TRANSIENT',
+              })
+            })
+          } },
+          { name: 'tick', version: 1, run() { return true } },
+        ]
+      `)
+      const id = await start('classified', 'retry-policy')
+      const first = await until(id, view => view.run.status === 'waiting')
+      expect(first.steps[0]).toMatchObject({ attempts: 1, retryAt: new Date(now + 1000).toISOString() })
+      expect(JSON.stringify(first)).not.toContain('nextDelay')
+      const due = now + 1000
+      now = due - 1
+      await restart(file)
+      expect((await read(id)).steps[0].retryAt).toBe(first.steps[0].retryAt)
+      expect(readFileSync(decisions, 'utf8').trim().split('\n')).toHaveLength(1)
+      now++
+      await start('tick', 'second')
+      const second = await until(id, view => view.run.status === 'waiting' && view.steps[0]?.attempts === 2)
+      expect(second.steps[0].retryAt).toBe(new Date(now + 5000).toISOString())
+      now += 5000
+      await start('tick', 'third')
+      const done = await until(id, view => view.run.status === 'completed')
+      expect(done.run).toMatchObject({ pauses: 0, result: { outcome: 'failed', reason: 'Access was revoked.' } })
+      expect(done.steps[0]).toMatchObject({ attempts: 3, retryAt: null, status: 'completed' })
+      expect(readFileSync(decisions, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toEqual([
+        { attempt: 1, remaining: 4, failedAt: due - 1000, reason: 'Checks are unavailable.', state: null },
+        { attempt: 2, remaining: 3, failedAt: due, reason: 'Checks are unavailable.', state: { nextDelay: 5000 } },
+        { attempt: 3, remaining: 2, failedAt: now, reason: 'Access was revoked.', state: { nextDelay: 5000 } },
+      ])
+      expect(readFileSync(failures, 'utf8')).toBe('xxx')
+    }
+    finally { clock.mockRestore() }
+  }, 14000)
+
+  it('bounds programmable schedules and reports invalid decisions without retrying', async () => {
+    const file = await setup(`
+      const define = (name, options) => ({
+        name, version: 1, resumeAfterMs: [],
+        run(input, { step }) { return step('Probe', options, () => { throw new Error('Dependency failed.') }) },
+      })
+      export default [
+        define('stop-early', { retry: { times: 4, schedule: () => null } }),
+        define('bounded', { retry: { times: 1, schedule: ({ attempt }) => {
+          if (attempt > 1) throw new Error('The schedule ran past its budget.')
+          return { after: 0 }
+        } } }),
+        define('invalid', { retry: { times: 1, schedule: () => ({ after: -1 }) } }),
+        define('rejects', { retry: { times: 1, schedule: async () => { throw new Error('Invalid asynchronous schedule.') } } }),
+        define('invalid-state', { retry: { times: 1, schedule: () => ({ after: 0, state: 10n }) } }),
+        define('ambiguous', { retry: { times: 1, delayMs: 0, schedule: () => null } }),
+      ]
+    `)
+    for (const [workflow, attempts, detail] of [
+      ['stop-early', 1, 'Dependency failed.'],
+      ['bounded', 2, 'Dependency failed.'],
+      ['invalid', 1, 'needs a duration in after'],
+      ['rejects', 1, 'needs a duration in after'],
+      ['invalid-state', 1, 'needs to be JSON under 450 KB'],
+      ['ambiguous', 0, 'Choose a synchronous retry schedule or fixed delays.'],
+    ] as const) {
+      const id = await start(workflow, 'one')
+      const paused = await until(id, view => view.run.status === 'paused')
+      expect(paused.run.detail).toContain(detail)
+      expect(paused.steps[0]?.attempts ?? 0).toBe(attempts)
+      expect(paused.run.resumesAt).toBeNull()
+    }
+    await restart(file)
+  }, 14000)
+
   it('parks step retries across restart without losing the budget or occupying a worker slot', async () => {
     let now = Date.parse('2026-11-28T12:00:00Z')
     const clock = spyOn(Date, 'now').mockImplementation(() => now)

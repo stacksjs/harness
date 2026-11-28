@@ -1,7 +1,7 @@
 import type { WorkflowDuration } from './duration'
 import type { WaitOutcome, WorkflowAnswer, WorkflowJson, WorkflowQuestionOptions, WorkflowWaitOptions } from './signals'
 import type { HarnessState } from '@harness/engine'
-import type { LoadedWorkflow, WorkflowContext, WorkflowDefinition, WorkflowInvocationOutcome, WorkflowIssueInput, WorkflowOutcome, WorkflowStepAttempt, WorkflowStepOptions, WorkflowStepWork } from './definitions'
+import type { LoadedWorkflow, WorkflowContext, WorkflowDefinition, WorkflowInvocationOutcome, WorkflowIssueInput, WorkflowOutcome, WorkflowRetryFailure, WorkflowRetrySchedule, WorkflowStepAttempt, WorkflowStepOptions, WorkflowStepWork } from './definitions'
 import type { WorkflowSchedule } from './schedules'
 import type { WorkflowWebhook, WorkflowWebhookRequest } from './webhooks'
 import type { TrackerStatus, WorkflowTrackerItem, WorkflowTrackerTrigger } from './tracker-triggers'
@@ -65,14 +65,39 @@ function readStepRetry(options: WorkflowStepOptions) {
   const retry = options.retry === undefined ? { times: 0 } : options.retry
   if (!retry || typeof retry !== 'object' || Array.isArray(retry))
     throw new WorkflowProblem('Step retries need a count and optional delays.')
-  const delay = retry.delayMs === undefined ? 0 : retry.delayMs
-  const delays = typeof delay === 'number' ? [delay] : delay
   if (!Number.isSafeInteger(retry.times) || retry.times < 0
-    || Object.keys(retry).some(key => key !== 'times' && key !== 'delayMs')
-    || !Array.isArray(delays) || !delays.length || [...delays].some(value =>
-      !Number.isSafeInteger(value) || value < 0 || !Number.isFinite(new Date(Date.now() + value).getTime())))
-    throw new WorkflowProblem('Step retries need a nonnegative count and valid millisecond delays.')
-  return { times: retry.times, delays: [...delays] as number[] }
+    || Object.keys(retry).some(key => key !== 'times' && key !== 'delayMs' && key !== 'schedule'))
+    throw new WorkflowProblem('Step retries need a nonnegative count and a delay or schedule.')
+  if (retry.schedule !== undefined) {
+    if (typeof retry.schedule !== 'function' || retry.delayMs !== undefined)
+      throw new WorkflowProblem('Choose a synchronous retry schedule or fixed delays.')
+    return { times: retry.times, schedule: retry.schedule }
+  }
+  const delay = retry.delayMs ?? 0
+  const delays = typeof delay === 'number' ? [delay] : delay
+  const now = Date.now()
+  if (retry.delayMs === null || !Array.isArray(delays) || !delays.length || [...delays].some(value =>
+    !Number.isSafeInteger(value) || sleepDuration(value, now) === null))
+    throw new WorkflowProblem('Step retries need valid millisecond delays.')
+  const savedDelays: number[] = [...delays]
+  const schedule: WorkflowRetrySchedule = ({ attempt }) => ({ after: savedDelays[Math.min(attempt - 1, savedDelays.length - 1)]! })
+  return { times: retry.times, schedule }
+}
+
+function scheduleStepRetry(name: string, schedule: WorkflowRetrySchedule, failure: WorkflowRetryFailure, previous: string | null) {
+  let decision: ReturnType<WorkflowRetrySchedule>
+  try { decision = schedule(failure) }
+  catch { throw new WorkflowProblem('The retry schedule for ' + name + ' threw an error.') }
+  if (decision === null) return null
+  if (decision instanceof Promise) void decision.catch(() => {})
+  const duration = decision && typeof decision === 'object' && Object.hasOwn(decision, 'after')
+    ? sleepDuration(decision.after, failure.failedAt) : null
+  if (duration === null || Object.keys(decision).some(key => key !== 'after' && key !== 'state'))
+    throw new WorkflowProblem('The retry schedule for ' + name + ' needs a duration in after, or null to stop.')
+  try {
+    return { at: failure.failedAt + duration, state: decision.state === undefined ? previous : json(decision.state) }
+  }
+  catch { throw new WorkflowProblem('The retry schedule state for ' + name + ' needs to be JSON under 450 KB.') }
 }
 
 const genericStepFailure = 'A workflow step failed. Review the definition and resume.'
@@ -607,7 +632,7 @@ export class WorkflowRunner {
       throw new WorkflowProblem('Each step needs a unique name in this run.')
     const execute = typeof options === 'function' ? options : work
     if (!execute || typeof execute !== 'function') throw new WorkflowProblem('A step needs a function.')
-    const { times, delays } = readStepRetry(typeof options === 'function' ? {} : options)
+    const { times, schedule } = readStepRetry(typeof options === 'function' ? {} : options)
     used.add(name)
     let result: unknown
     let handledFailure: string | null = null
@@ -631,10 +656,15 @@ export class WorkflowRunner {
         const reason = settle || times > 0 || error instanceof WorkflowProblem ? stepFailureReason(error) : genericStepFailure
         const now = Date.now()
         if (row.retries < times) {
-          const retryAt = now + delays[Math.min(row.retries, delays.length - 1)]!
-          if (!this.store.failStepAttempt(id, this.owner, name, now, reason, retryAt))
-            throw new WorkflowProblem('This run lost its lease.')
-          continue
+          const retry = scheduleStepRetry(name, schedule, {
+            attempt: row.retries + 1, remaining: times - row.retries, failedAt: now, error, reason,
+            state: row.retryState === null ? null : JSON.parse(row.retryState) as WorkflowJson,
+          }, row.retryState)
+          if (retry) {
+            if (!this.store.failStepAttempt(id, this.owner, name, Date.now(), reason, retry))
+              throw new WorkflowProblem('This run lost its lease.')
+            continue
+          }
         }
         if (settle) {
           handledFailure = reason

@@ -34,8 +34,22 @@ export interface WorkflowStepContext {
   issues: { create: (input: WorkflowIssueInput) => Promise<WorkflowIssue> }
 }
 
+export interface WorkflowRetryFailure {
+  readonly attempt: number
+  readonly remaining: number
+  readonly failedAt: number
+  readonly error: unknown
+  readonly reason: string
+  readonly state: WorkflowJson
+}
+
+export type WorkflowRetrySchedule = (failure: WorkflowRetryFailure) => { after: WorkflowDuration, state?: WorkflowJson } | null
+
 export interface WorkflowStepOptions {
-  retry?: { times: number, delayMs?: number | readonly number[] }
+  retry?: { times: number } & (
+    | { delayMs?: number | readonly number[], schedule?: never }
+    | { schedule: WorkflowRetrySchedule, delayMs?: never }
+  )
 }
 
 export type WorkflowStepAttempt<T> = { outcome: 'done', value: T } | { outcome: 'failed', reason: string }
