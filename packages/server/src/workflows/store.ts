@@ -517,11 +517,11 @@ export class WorkflowStore {
     }).immediate()
   }
 
-  completeStep(id: string, owner: string, name: string, now: number, result: string) {
+  completeStep(id: string, owner: string, name: string, now: number, result: string, handledFailure: string | null) {
     return this.db.transaction(() => {
       if (!this.owns(id, owner, now)) return false
-      const changed = this.db.query(`UPDATE harness_workflow_steps SET status = 'completed', result = ?, ended_at = ?
-        WHERE run_id = ? AND name = ? AND status = 'running'`).run(result, now, id, name).changes
+      const changed = this.db.query(`UPDATE harness_workflow_steps SET status = 'completed', result = ?, detail = ?, ended_at = ?
+        WHERE run_id = ? AND name = ? AND status = 'running'`).run(result, handledFailure, now, id, name).changes
       if (changed) this.db.query('UPDATE harness_workflow_runs SET pauses = 0 WHERE id = ? AND pauses > 0').run(id)
       return changed === 1
     }).immediate()

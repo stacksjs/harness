@@ -198,7 +198,9 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       })),
       steps: detail.steps.map(step => ({ ...step,
         label: step.kind === 'cleanup' ? 'Cleanup' : step.name,
+        handledFailure: step.kind === 'step' && step.status === 'completed' && Boolean(step.detail),
         word: step.kind === 'step' && step.retryAt ? 'Retry scheduled'
+          : step.kind === 'step' && step.status === 'completed' && step.detail ? 'Failure handled'
           : step.kind === 'cleanup' && step.status === 'waiting' ? 'Queued'
           : step.kind !== 'step' && step.kind !== 'cleanup' && step.status === 'running' ? 'Waiting' : words[step.status],
         retryAt: 'retryAt' in step ? step.retryAt : null,

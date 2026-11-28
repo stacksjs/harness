@@ -596,8 +596,9 @@ try {
   assert.equal(handled.run.pauses, 0)
   await page.getByRole('link', { name: 'Refresh runs', exact: true }).click()
   await page.getByLabel('Workflow result').filter({ hasText: 'Continue with the existing draft' }).waitFor()
+  await retryStep.getByText('Failure handled', { exact: true }).waitFor()
   await retryStep.locator('summary').click()
-  await retryStep.getByLabel('Saved step result').filter({ hasText: 'Checks are temporarily unavailable.' }).waitFor()
+  await retryStep.getByText('Checks are temporarily unavailable.', { exact: true }).waitFor()
   assert.equal(await retryStep.locator('time').count(), 0)
   for (const [width, height] of dimensions) {
     await page.setViewportSize({ width, height })

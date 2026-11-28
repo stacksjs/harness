@@ -1475,7 +1475,7 @@ describe('automatic workflow recovery', () => {
       expect(stored.steps.find(step => step.name === 'Default')).toMatchObject({ status: 'completed', attempts: 1,
         result: { outcome: 'failed', reason: 'Default stopped.' } })
       expect(stored.steps.find(step => step.name === 'Probe')).toMatchObject({ status: 'completed', attempts: 2, retryAt: null,
-        result: { outcome: 'failed', reason: 'Probe unavailable.' } })
+        result: { outcome: 'failed', reason: 'Probe unavailable.' }, detail: 'Probe unavailable.' })
       await restart(file)
       expect((await signal('finish', true)).ok).toBe(true)
       const done = await until(id, view => view.run.status === 'completed')

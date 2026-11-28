@@ -568,6 +568,7 @@ export class WorkflowRunner {
     const { times, delays } = readStepRetry(typeof options === 'function' ? {} : options)
     used.add(name)
     let result: unknown
+    let handledFailure: string | null = null
     while (true) {
       alive()
       const row = this.store.beginStep(id, this.owner, name, Date.now())
@@ -593,7 +594,10 @@ export class WorkflowRunner {
             throw new WorkflowProblem('This run lost its lease.')
           continue
         }
-        if (settle) result = { outcome: 'failed', reason }
+        if (settle) {
+          handledFailure = reason
+          result = { outcome: 'failed', reason }
+        }
         else {
           if (!this.store.failStepAttempt(id, this.owner, name, now, reason, null))
             throw new WorkflowProblem('This run lost its lease.')
@@ -606,7 +610,7 @@ export class WorkflowRunner {
     let serialized: string
     try { serialized = json(result) }
     catch { throw new WorkflowProblem('The result of ' + name + ' needs to be JSON under 450 KB.') }
-    if (!this.store.completeStep(id, this.owner, name, Date.now(), serialized))
+    if (!this.store.completeStep(id, this.owner, name, Date.now(), serialized, handledFailure))
       throw new WorkflowProblem('This run lost its lease.')
     return JSON.parse(serialized) as unknown
   }

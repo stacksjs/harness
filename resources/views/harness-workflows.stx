@@ -367,7 +367,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                   <details :if="!entry.child" data-workflow-step-card>
                     <summary>
                       <span :text="entry.label"></span>
-                      <span data-workflow-status :data-status="entry.status" :text="entry.word"></span>
+                      <span data-workflow-status :data-status="entry.handledFailure ? 'handled' : entry.status" :text="entry.word"></span>
                       <span :if="entry.retryAt" data-workflow-retry-time>
                         Retry at <time :datetime="entry.retryAt" :text="entry.retryLabel"></time>
                       </span>
@@ -383,7 +383,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
                           </a>
                         </template>
                       </div>
-                      <pre :if="entry.result" :text="entry.result" tabindex="0" aria-label="Saved step result"></pre>
+                      <pre :if="entry.result && !entry.handledFailure" :text="entry.result" tabindex="0" aria-label="Saved step result"></pre>
                     </div>
                   </details>
                 </li>
@@ -550,7 +550,7 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
 [data-workflow-status] { flex-shrink: 0; color: var(--flow-muted); font-size: 12px; font-weight: 650; }
 [data-workflow-status][data-status=running] { color: var(--flow-accent); }
 [data-workflow-status][data-status=completed] { color: var(--flow-green); }
-[data-workflow-status][data-status=waiting], [data-workflow-status][data-status=paused], [data-workflow-status][data-status=failed] { color: var(--flow-amber); }
+[data-workflow-status][data-status=handled], [data-workflow-status][data-status=waiting], [data-workflow-status][data-status=paused], [data-workflow-status][data-status=failed] { color: var(--flow-amber); }
 [data-workflow-list-empty], [data-workflow-detail-empty], [data-workflow-step-empty] { color: var(--flow-muted); margin: 18px; }
 [data-workflow-detail] { min-height: 0; min-width: 0; overflow: auto; background: var(--flow-pane); }
 [data-workflow-feed], [data-workflow-single] { max-width: 780px; padding: 22px 26px; margin-inline: auto; }
@@ -606,8 +606,9 @@ if (workflowCanPoll) useTimeout(tickWorkflowView, workflowView().pending ? 1000 
   [data-workflow-child-pick]:hover { background: var(--flow-hover); }
   [data-workflow-recovery-panel] { margin-block-start: 0; }
 }
-[data-workflow-step-body] { padding: 0 10px 9px; color: var(--flow-muted); }
+[data-workflow-step-body] { padding: 0 10px 9px; color: var(--flow-muted); overflow-wrap: anywhere; }
 [data-workflow-feed] pre { overflow: auto; max-height: 20rem; margin-block: 7px 0; padding: 9px; background: var(--flow-bg); color: var(--flow-ink); }
+[data-workflow-output] pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 [data-workflow-questions] { display: grid; gap: 8px; margin-block: 14px; }
 [data-workflow-question] { display: grid; gap: 8px; border: 1px solid var(--flow-border); border-inline-start: 3px solid var(--flow-amber); border-radius: 7px; padding: 10px 12px; min-width: 0; }
 [data-workflow-question] h3, [data-workflow-question] p { margin: 0; overflow-wrap: anywhere; }
