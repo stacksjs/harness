@@ -573,12 +573,18 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
   const repositoryActions = new Set<string>()
   type RepositoryAction = 'init' | 'commit' | 'pull-request' | 'pull-request-checks' | RepositorySyncAction
+  type RepositoryScope = { sessionId: number } | { workspaceId: number }
 
-  async function initializeRepository(sessionId: number, respond: (body: object, status?: number) => Response): Promise<Response> {
-    const session = engine.current.sessions.get(sessionId)
-    const workspace = session && engine.current.workspaces.get(session.workspaceId)
-    if (!session || !workspace?.trusted || workspace.scratch || session.isolate || session.worktreePath || session.navigation?.archivedAt)
-      return respond({ error: 'Open a trusted project folder to initialize Git.' }, 404)
+  async function initializeRepository(scope: RepositoryScope, respond: (body: object, status?: number) => Response): Promise<Response> {
+    function writableProject() {
+      if ('workspaceId' in scope) return engine.current.workspaces.get(scope.workspaceId)
+      const session = engine.current.sessions.get(scope.sessionId)
+      if (!session || session.isolate || session.worktreePath || session.navigation?.archivedAt) return undefined
+      return engine.current.workspaces.get(session.workspaceId)
+    }
+
+    const workspace = writableProject()
+    if (!workspace?.trusted || workspace.scratch) return respond({ error: 'Open a trusted project folder to initialize Git.' }, 404)
     const root = await projectDirectory(workspace.path).catch(() => null)
     // macOS scratch paths can retain the system /var alias after promotion.
     if (!root || (root !== workspace.path && !(process.platform === 'darwin'
@@ -601,12 +607,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       }
 
       const state = engine.current
-      const current = state.sessions.get(sessionId)
-      const project = current && state.workspaces.get(current.workspaceId)
-      if (!current || project?.path !== workspace.path || !project.trusted || project.scratch
-        || current.isolate || current.worktreePath || current.navigation?.archivedAt)
+      const project = writableProject()
+      if (project?.id !== workspace.id || project.path !== workspace.path || !project.trusted || project.scratch)
         return respond({ error: 'The trusted project folder is no longer available.' }, 409)
-      if ([...state.sessions.values()].some(thread => sharesCheckout(state, current, thread)
+      if ([...state.sessions.values()].some(thread => sharesCheckout(state, { workspaceId: workspace.id, worktreePath: '' }, thread)
         && (isTurnActive(thread.state) || thread.gitBranchAttempt)))
         return respond({ error: 'Wait for the active turn or Git action to finish.' }, 409)
 
@@ -676,7 +680,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     return switched
   }
 
-  async function respondRepositoryAction(request: Request, url: URL, sessionId: number, action: RepositoryAction, extendTimeout: (seconds?: number) => void): Promise<Response> {
+  async function respondRepositoryAction(request: Request, url: URL, target: RepositoryScope, action: RepositoryAction, extendTimeout: (seconds?: number) => void): Promise<Response> {
     const headers = { 'cache-control': 'private, no-store' }
     const respond = (body: object, status = 200) => Response.json(body, { headers, status })
     const site = request.headers.get('sec-fetch-site')
@@ -685,8 +689,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     if (action === 'init') {
       if (request.method !== 'POST') return new Response(null, { status: 405, headers })
       extendTimeout(15)
-      return initializeRepository(sessionId, respond)
+      return initializeRepository(target, respond)
     }
+    if (!('sessionId' in target)) return new Response(null, { status: 405, headers })
+    const { sessionId } = target
     const readingChecks = action === 'pull-request-checks'
     if (request.method !== 'GET' && (readingChecks || request.method !== 'POST'))
       return new Response(null, { status: 405, headers })
@@ -2186,9 +2192,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       }
 
       const gitRoute = /^\/s\/([1-9]\d*)\/git\/(init|commit|pull|push|pull-request|pull-request-checks)$/u.exec(url.pathname)
-      if (gitRoute) {
+      const gitProjectInit = /^\/projects\/([1-9]\d*)\/git\/init$/u.exec(url.pathname)
+      if (gitRoute || gitProjectInit) {
         if (!isLoopbackHost(srv.requestIP(request)?.address ?? '')) return new Response(null, { status: 403 })
-        return respondRepositoryAction(request, url, Number(gitRoute[1]), gitRoute[2] as RepositoryAction, seconds => srv.timeout(request, seconds ?? 150))
+        const scope = gitRoute ? { sessionId: Number(gitRoute[1]) } : { workspaceId: Number(gitProjectInit![1]) }
+        const action = (gitRoute?.[2] ?? 'init') as RepositoryAction
+        return respondRepositoryAction(request, url, scope, action, seconds => srv.timeout(request, seconds ?? 150))
       }
 
       const diffRoute = /^\/s\/(\d+)\/diff(?:\/(options|context|turn-files|status))?$/u.exec(url.pathname)

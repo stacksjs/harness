@@ -4127,13 +4127,20 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
     if (!canInitializeGit || gitInitialized() || projectBusy() || uiBusy() || threadNavigation().archivedAt) return
     projectBusy.set(true)
     try {
-      const response = await fetch('/s/' + sessionId + '/git/init', { method: 'POST' })
+      const target = sessionId ? '/s/' + sessionId : '/projects/' + projectWorkspaceId
+      const response = await fetch(target + '/git/init', { method: 'POST' })
       if (!response.ok) {
         const data = await response.json().catch(() => ({}))
         throw new Error(data.error || 'Could not initialize Git.')
       }
       gitInitialized.set(true)
-      refreshWorkspaceDiff()
+      if (sessionId) refreshWorkspaceDiff()
+      else if (draftWorktreeOptions() || draftWorktreeRequest) {
+        draftWorktreeRequest?.abort()
+        draftWorktreeRequest = undefined
+        draftWorktreeOptions.set(null)
+        void loadDraftWorktreeOptions()
+      }
       workspaceActionsToggle.current?.focus()
     }
     catch (error) {
@@ -7029,8 +7036,12 @@ export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => 
           : 'No Git repositories were found in this project.')
       })
     }
-    catch (error) { draftWorktreeLoad.set(request.signal.aborted ? '' : error.message) }
-    finally { draftWorktreeRequest = undefined }
+    catch (error) {
+      if (draftWorktreeRequest === request) draftWorktreeLoad.set(request.signal.aborted ? '' : error.message)
+    }
+    finally {
+      if (draftWorktreeRequest === request) draftWorktreeRequest = undefined
+    }
   }
 
   function changeDraftWorktreeMode(event) {

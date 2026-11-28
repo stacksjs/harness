@@ -4010,6 +4010,27 @@ describe('harness serve — HTTP', () => {
     expect(Bun.spawnSync(['git', 'status', '--porcelain'], { cwd: project }).stdout.toString().trim()).toBe('A  kept.txt')
   }, 15000)
 
+  it('initializes a project before it has a thread', async () => {
+    const project = join(realpathSync(dir), 'draft project')
+    mkdirSync(project)
+    const dispatch = (id: string, command: Parameters<typeof harness.engine.dispatch>[0]['command']) =>
+      harness.engine.dispatch({ id, at: Date.now(), command })
+    await dispatch('draft-init-profile', { type: 'profile.create', name: 'Project fixture' })
+    const workspaceId = derivedId('draft-init-project')
+    await dispatch('draft-init-project', { type: 'workspace.add', profileId: derivedId('draft-init-profile'), path: project })
+    const endpoint = `http://127.0.0.1:${port}/projects/${workspaceId}/git/init`
+
+    expect((await fetch(endpoint, { method: 'POST' })).status).toBe(404)
+    await dispatch('draft-init-trust', { type: 'workspace.trust', workspaceId, trusted: true })
+    expect((await fetch(endpoint, { method: 'POST', headers: { 'sec-fetch-site': 'same-site' } })).status).toBe(403)
+    const first = await fetch(endpoint, { method: 'POST' })
+    expect(first.status).toBe(201)
+    expect(harness.engine.current.sessions.size).toBe(0)
+    expect(existsSync(join(project, '.git', 'HEAD'))).toBe(true)
+    const retry = await fetch(endpoint, { method: 'POST' })
+    expect(await retry.json()).toEqual({ created: false })
+  })
+
   it('reviews only repositories discovered inside a trusted project', async () => {
     const project = join(dir, 'project repos')
     const outside = join(dir, 'outside')

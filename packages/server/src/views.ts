@@ -202,6 +202,7 @@ export function viewProps(state: HarnessState, options: {
     ?? null
 
   const settingsWorkspaceId = active?.workspaceId ?? draftWorkspace?.id
+  const selectedWorkspace = activeWorkspace ?? (draftWorkspace && state.workspaces.get(draftWorkspace.id))
   const providerProfileId = (active ? state.workspaces.get(active.workspaceId)?.profileId : undefined) ?? selectedProfile?.id ?? null
   return {
     profiles,
@@ -214,8 +215,8 @@ export function viewProps(state: HarnessState, options: {
     })),
     remoteEnabled: options.remoteEnabled === true,
     canLaunchWorkspaceEditor: options.canLaunchWorkspaceEditor === true,
-    canInitializeGit: Boolean(options.canLaunchWorkspaceEditor && active && activeWorkspaceTrusted && !activeWorkspace.scratch
-      && !active.isolate && !active.worktreePath && !active.navigation?.archivedAt && !existsSync(join(activeWorkspace.path, '.git'))),
+    canInitializeGit: Boolean(options.canLaunchWorkspaceEditor && !options.missingThread && selectedWorkspace?.trusted && !selectedWorkspace.scratch
+      && !active?.isolate && !active?.worktreePath && !active?.navigation?.archivedAt && !existsSync(join(selectedWorkspace.path, '.git'))),
     workflowsEnabled: options.workflowsEnabled === true,
     workflowThreadPane: options.workflowThreadPane === true,
     settingsSection: options.settingsSection ?? null,

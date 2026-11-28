@@ -306,9 +306,11 @@ function forgetUnconfirmedProviderTurn(session: SessionState): void {
   forgetProviderConversation(session)
 }
 
-export function sharesCheckout(state: HarnessState, first: SessionState, second: SessionState): boolean {
-  if (first.id === second.id) return true
-  const path = (session: SessionState) => {
+type CheckoutScope = Pick<SessionState, 'workspaceId' | 'worktreePath'> & { id?: number }
+
+export function sharesCheckout(state: HarnessState, first: CheckoutScope, second: SessionState): boolean {
+  if (first.id !== undefined && first.id === second.id) return true
+  const path = (session: CheckoutScope) => {
     const value = (session.worktreePath || state.workspaces.get(session.workspaceId)?.path)?.replaceAll('\\', '/').replace(/\/+$/u, '')
     return value && /^[a-z]:\//iu.test(value) ? value.toLowerCase() : value
   }

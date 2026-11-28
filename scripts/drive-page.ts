@@ -8086,6 +8086,32 @@ await openProjectDraft(scopedService)
 check('the project follows the host again once it pins nothing',
   ((await composerAgent.textContent()) ?? '').includes('Claude'))
 
+await openProjectDraft(scopedDocs)
+const plainDraftUrl = scopePage.url()
+const plainDraftPrompt = scopePage.locator('[data-prompt]')
+await plainDraftPrompt.fill('Keep this draft while setting up Git')
+const plainDraftWorktree = scopePage.locator('[data-draft-worktree]')
+await plainDraftWorktree.locator('summary').click()
+await plainDraftWorktree.getByText('No Git repositories were found in this project.', { exact: true }).waitFor()
+await plainDraftWorktree.locator('summary').click()
+const plainDraftActions = scopePage.getByRole('button', { name: 'Workspace actions', exact: true })
+if (await plainDraftActions.getAttribute('aria-expanded') !== 'true') await plainDraftActions.click()
+const plainDraftInit = scopePage.getByRole('button', { name: 'Initialize Git', exact: true })
+await plainDraftInit.waitFor()
+await capture('plain-project-draft-git-setup', scopePage)
+const plainDraftThreadCount = harness.engine.current.sessions.size
+await plainDraftInit.click()
+await scopePage.getByText('Git initialized', { exact: true }).waitFor()
+check('initializing Git from a project draft preserves the draft and creates no thread',
+  await plainDraftPrompt.inputValue() === 'Keep this draft while setting up Git'
+  && scopePage.url() === plainDraftUrl && harness.engine.current.sessions.size === plainDraftThreadCount
+  && existsSync(join(scopedDocsFolder, '.git', 'HEAD')))
+if (await plainDraftActions.getAttribute('aria-expanded') === 'true') await plainDraftActions.click()
+await plainDraftWorktree.locator('summary').click()
+await plainDraftWorktree.getByRole('option', { name: 'New worktree' }).waitFor({ state: 'attached' })
+check('the existing draft sees Git worktree options after setup',
+  !await plainDraftWorktree.getByRole('option', { name: 'New worktree' }).isDisabled())
+
 check('browser reported no script errors', pageErrors.length === 0)
 for (const error of pageErrors) console.error('PAGEERROR:', error)
 await browser.close()
