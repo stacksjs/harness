@@ -72,13 +72,19 @@ function stateWith(): HarnessState {
 it('renders a settled transcript without serializing its response into client setup', async () => {
   const state = stateWith()
   const response = 'settled-transcript-render-fixture'
-  state.sessions.set(100, session({ state: 'idle', turns: [turn({ status: 'complete', response })] }))
+  state.sessions.set(100, session({ turns: [
+    turn({ status: 'complete', response }),
+    turn({ id: 2, response: 'live-transcript-render-fixture' }),
+  ] }))
 
   const previousCwd = process.cwd()
   try {
     process.chdir(join(import.meta.dir, '../../..'))
     const html = await renderHarnessView(viewProps(state, { sessionId: 100, serverUrl: 'ws://localhost/ws' }))
     expect(html).toContain(response)
+    expect(html).toContain('data-turn="1" id="turn-1"')
+    expect(html).toContain('data-turn="2" id="turn-2" data-live')
+    expect(html).toContain('live-transcript-render-fixture')
     let setup = ''
     new HTMLRewriter().on('script', { text(chunk) { setup += chunk.text } }).transform(html!)
     expect(setup).not.toContain(response)
