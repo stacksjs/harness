@@ -10,8 +10,8 @@
  * win.
  *
  * Pure, and shared by the server and the page. The page needs the same parser
- * the stored overrides were written with, and the server renders the defaults
- * into the settings pane before the island hydrates.
+ * the stored overrides were written with, and the server supplies the defaults
+ * used by the settings pane.
  */
 
 /**
@@ -38,6 +38,8 @@ export interface KeybindingCommand {
   appleChord?: string
   craftChord?: string
   desktopDefault?: boolean
+  /** A new default that yields to shortcuts saved in earlier versions. */
+  defaultWhenAvailable?: boolean
 }
 
 export interface KeybindingPlatform {
@@ -72,6 +74,13 @@ export const keybindingCommands: readonly KeybindingCommand[] = [
     label: 'Search threads',
     description: 'Search thread titles, projects, branches, and message text.',
     chord: 'Mod+K',
+  },
+  {
+    id: 'sidebar.toggle',
+    label: 'Toggle sidebar',
+    description: 'Show or hide workspace navigation.',
+    chord: 'Mod+B',
+    defaultWhenAvailable: true,
   },
   {
     id: 'thread.copyReference',
@@ -193,6 +202,7 @@ export const keybindingCommands: readonly KeybindingCommand[] = [
 
 /** Command id to command, for lookups that must not scan. */
 const byId = new Map(keybindingCommands.map(command => [command.id, command]))
+const availableDefaults = keybindingCommands.filter(command => command.defaultWhenAvailable)
 
 function keybindingScopes(command: KeybindingCommand): readonly string[] {
   if (command.scope === 'global') return ['workspace', 'terminal', 'composer']
@@ -401,6 +411,7 @@ export interface ResolvedKeybindings {
  */
 export function resolveKeybindings(stored: unknown, platform: KeybindingPlatform = {}): ResolvedKeybindings {
   const bindings = defaultKeybindings(platform)
+  for (const command of availableDefaults) bindings[command.id] = ''
   const overrides: Keybindings = {}
   const rejected: ResolvedKeybindings['rejected'] = []
   if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
@@ -458,10 +469,25 @@ export function resolveKeybindings(stored: unknown, platform: KeybindingPlatform
       rejected.push({ id, chord: bindings[id] as string, reason: 'conflict' })
       overridden.delete(id)
       delete overrides[id]
-      bindings[id] = defaultChord(byId.get(id) as KeybindingCommand, platform)
+      const command = byId.get(id) as KeybindingCommand
+      bindings[id] = command.defaultWhenAvailable ? '' : defaultChord(command, platform)
     }
   }
+  for (const command of availableDefaults) {
+    const chord = defaultChord(command, platform)
+    if (!Object.hasOwn(overrides, command.id) && !conflictingCommand(bindings, chord, command.id))
+      bindings[command.id] = chord
+  }
   return { bindings, overrides, rejected }
+}
+
+// Workspace Mod accepts Control as well as Command. A new primary shortcut
+// must also leave a saved Control-only shortcut on the same keys reachable.
+function primaryIncludesControl(primary: string, control: string): boolean {
+  const mod = parseChord(primary)
+  const ctrl = parseChord(control)
+  return Boolean(mod?.mod && !mod.ctrl && ctrl?.ctrl
+    && mod.key === ctrl.key && mod.alt === ctrl.alt && mod.shift === ctrl.shift)
 }
 
 /**
@@ -475,9 +501,11 @@ export function conflictingCommand(bindings: Keybindings, chord: string, exclude
   if (!recorded) return null
   const scopes = keybindingScopes(recorded)
   for (const [id, text] of Object.entries(bindings)) {
-    if (id === exclude || text !== chord) continue
+    if (id === exclude || !text) continue
     const command = byId.get(id)
-    if (command && keybindingScopes(command).some(scope => scopes.includes(scope))) return command
+    if (!command || !keybindingScopes(command).some(scope => scopes.includes(scope))) continue
+    if (text === chord || ((recorded.defaultWhenAvailable || command.defaultWhenAvailable)
+      && (primaryIncludesControl(chord, text) || primaryIncludesControl(text, chord)))) return command
   }
   return null
 }

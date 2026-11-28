@@ -1341,6 +1341,24 @@ async function waitForHostSetting(driver: string, timeoutMs = 4000): Promise<boo
 /** Whether the thread search sheet is open right now, without waiting for it. */
 const searchDialogVisible = (): Promise<boolean> =>
   page.evaluate(() => document.querySelector('[data-thread-search]')?.hasAttribute('open') === true)
+
+const shortcutSidebar = page.getByRole('complementary', { name: 'Workspace navigation' })
+await terminalHost.focus()
+await pressChord('Control+B')
+check('the terminal keeps Control+B while it has focus', await shortcutSidebar.isVisible()
+  && await terminalHost.evaluate(host => host === document.activeElement))
+await headerTerminal.focus()
+await pressChord('Meta+B')
+await shortcutSidebar.waitFor({ state: 'hidden' })
+const openNavigation = page.getByRole('button', { name: 'Open navigation' })
+check('the sidebar shortcut collapses navigation and focuses its reopen control',
+  await openNavigation.evaluate(button => button === document.activeElement)
+  && await openNavigation.getAttribute('aria-keyshortcuts') === 'Meta+B Control+B')
+await capture('sidebar-shortcut-collapsed')
+await pressChord('Control+B')
+await shortcutSidebar.waitFor({ state: 'visible' })
+check('the sidebar shortcut reopens navigation and focuses it', await shortcutSidebar.evaluate(sidebar => sidebar === document.activeElement))
+
 await pressChord('Meta+,')
 await settingsDialog.waitFor({ state: 'visible', timeout: 4000 })
 await page.waitForURL(url => url.pathname === '/settings/general')

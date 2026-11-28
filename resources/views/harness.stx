@@ -269,7 +269,7 @@ defineClientPayload({
           <span class="inline-block size-4 i-hugeicons-command-line" aria-hidden="true"></span>
           Harness
         </a>
-        <button type="button" data-sidebar-close @click="toggleSidebar" aria-label="Close navigation" aria-controls="harness-sidebar" class="harness-icon-button">
+        <button type="button" data-sidebar-close @click="toggleSidebar" aria-label="Close navigation" aria-controls="harness-sidebar" :aria-keyshortcuts="shortcutKeys('sidebar.toggle') || null" class="harness-icon-button">
           <span class="inline-block size-4 i-hugeicons-sidebar-left" aria-hidden="true"></span>
         </button>
       </div>
@@ -369,7 +369,7 @@ defineClientPayload({
   <main data-workspace-layout data-details-open="true" :data-details-open="workspaceDetailsOpen()" :data-diff-open="diffOpen()" :data-files-open="workspaceFilesOpen()" :data-preview-open="browserPreviewOpen()" @if(!workflowThreadPane) :inert="!desktopSidebar() && sidebarOpen()" @endif class="flex-1 min-w-0">
     @if(!workflowThreadPane)
     <header data-workspace-header class="flex relative items-center shrink-0">
-      <button type="button" data-sidebar-toggle class="harness-icon-button" ref="sidebarToggleBox" @click="toggleSidebar" aria-label="Open navigation" aria-controls="harness-sidebar" aria-expanded="false" :aria-expanded="sidebarOpen() ? 'true' : 'false'">
+      <button type="button" data-sidebar-toggle class="harness-icon-button" ref="sidebarToggleBox" @click="toggleSidebar" aria-label="Open navigation" aria-controls="harness-sidebar" aria-expanded="false" :aria-expanded="sidebarOpen() ? 'true' : 'false'" :aria-keyshortcuts="shortcutKeys('sidebar.toggle') || null">
         <span class="inline-block size-4 i-hugeicons-sidebar-left" aria-hidden="true"></span>
       </button>
       <div data-workspace-identity class="min-w-0">
@@ -8002,6 +8002,11 @@ defineClientPayload({
     }
     if (visibleUndo() && !['Alt', 'Control', 'Meta', 'Shift'].includes(event.key)) threadUndoShortcutClaimed.set(false)
     if (arrangementOpen()) return
+    if (command === 'sidebar.toggle' && !workflowThreadPane && !sidebarShortcutBlocked()) {
+      event.preventDefault()
+      if (!event.repeat) toggleSidebar()
+      return
+    }
     if (!event.repeat && command && /^thread\.(?:jump\.|next$|previous$)/.test(command) && !sidebarShortcutBlocked()) {
       const sidebar = sidebarRef.current
       const target = sidebar && keyboard?.sidebarShortcutTarget(sidebar, String(visibleProfile()), sessionId, command)

@@ -168,6 +168,20 @@ describe('stored overrides', () => {
     }
   })
 
+  it('adds the sidebar default without displacing a saved primary or Control shortcut', () => {
+    for (const saved of ['Mod+B', 'Ctrl+B', 'Mod+Ctrl+B']) {
+      const storage = fakeStorage(JSON.stringify({ 'transcript.find': saved }))
+      const store = createKeybindingStore(storage)
+      const current = store.read()
+      expect(current.bindings['sidebar.toggle']).toBe('')
+      expect(current.overrides).toEqual({ 'transcript.find': saved })
+      expect(current.rejected).toEqual([])
+      expect(matchCommand(current.bindings, press({ code: 'KeyB', ctrl: true }))).toBe('transcript.find')
+      expect(store.reset('sidebar.toggle')).toMatchObject({ ok: false, reason: 'conflict', command: { id: 'transcript.find' } })
+      expect(store.reset('transcript.find')).toMatchObject({ ok: true, resolved: { bindings: { 'sidebar.toggle': 'Mod+B' } } })
+    }
+  })
+
   it('drops the override, not the default, when a store holds a collision', () => {
     // A collision can only arrive from outside the pane, which refuses to
     // save one. Whichever command is on its default keeps the chord, so no
@@ -242,6 +256,17 @@ describe('matching a keypress', () => {
   it('keeps a Control-only chord distinct from the primary modifier', () => {
     expect(matchCommand(bindings, press({ code: 'Backquote', key: '`', ctrl: true }))).toBe('terminal.toggle')
     expect(matchCommand(bindings, press({ code: 'Backquote', key: '`', meta: true }))).toBeNull()
+  })
+
+  it('resolves the sidebar shortcut outside the terminal and leaves shell keys in the terminal', () => {
+    for (const event of [press({ code: 'KeyB', meta: true }), press({ code: 'KeyB', ctrl: true })]) {
+      expect(matchCommand(bindings, event)).toBe('sidebar.toggle')
+      expect(matchCommand(bindings, event, { terminalFocus: true })).toBeNull()
+    }
+    expect(conflictingCommand(bindings, 'Ctrl+B', 'transcript.find')?.id).toBe('sidebar.toggle')
+    const rebound = resolveKeybindings({ 'sidebar.toggle': 'Mod+Shift+B' }).bindings
+    expect(matchCommand(rebound, press({ code: 'KeyB', meta: true, shift: true }))).toBe('sidebar.toggle')
+    expect(matchCommand(rebound, press({ code: 'KeyB', meta: true }))).toBeNull()
   })
 
   it('reads the physical key, so a modified layout still matches', () => {
