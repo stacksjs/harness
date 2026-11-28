@@ -726,6 +726,7 @@ try {
   for (const [width, height] of dimensions) {
     await page.setViewportSize({ width, height })
     await noOverflow()
+    assert.equal(await page.locator('[data-workflows-header]').isVisible(), width >= 768)
     const button = await closePane.boundingBox()
     const composer = await firstFrame.getByRole('textbox', { name: 'Message', exact: true }).boundingBox()
     assert.ok(button && button.x >= 0 && button.x + button.width <= width)

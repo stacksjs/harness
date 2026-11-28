@@ -711,6 +711,7 @@ if (workflowCanPoll) {
   [data-workflow-columns][data-thread-pane=open] [data-workflow-list] { display: none; }
 }
 @media (width < 768px) {
+  [data-workflows-workspace]:has([data-thread-pane=open]) > :is([data-workflows-header], [data-workflow-notice]) { display: none; }
   [data-workflow-columns][data-thread-pane=open] { grid-template-columns: minmax(0, 1fr); }
   [data-workflow-columns][data-thread-pane=open] :is([data-workflow-list], [data-workflow-detail]) { display: none; }
   [data-workflow-thread-icon], [data-workflow-thread-tab-group] [role=tab] { min-height: 44px; }
