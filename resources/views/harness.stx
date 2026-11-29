@@ -344,12 +344,14 @@ defineClientPayload({
           <span>Usage</span>
         </a>
       @endif
-      <button type="button" data-account-button data-nav-settings @click="openSettings" :title="settingsShortcutTitle()" aria-label="Settings" class="harness-nav-search">
-        <span class="inline-block size-4 i-hugeicons-settings-02" aria-hidden="true"></span>
-        <span>Settings</span>
-      </button>
-      <div data-navigation-undo :hidden="arrangementOpen()">
-        @include('../partials/harness-thread-undo')
+      <div data-navigation-footer-actions>
+        <button type="button" data-account-button data-nav-settings @click="openSettings" :title="settingsShortcutTitle()" aria-label="Settings" class="harness-nav-search">
+          <span class="inline-block size-4 i-hugeicons-settings-02" aria-hidden="true"></span>
+          <span>Settings</span>
+        </button>
+        <div data-navigation-undo :hidden="arrangementOpen()">
+          @include('../partials/harness-thread-undo')
+        </div>
       </div>
     </div>
     <p role="status" :text="threadOrderStatus()" class="sr-only"></p>
