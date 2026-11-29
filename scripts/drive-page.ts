@@ -4758,6 +4758,47 @@ await page.getByRole('button', { name: 'Close changes' }).click()
 const readsAfterClose = ledgerReads
 await page.waitForTimeout(2300)
 check('closing Changes stops Git revision checks', ledgerReads === readsAfterClose)
+if (browserName === 'webkit') {
+  const leaving = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion })
+  leaving.on('pageerror', error => pageErrors.push(error.message))
+  const destination = new URL(ledgerPath, baseUrl)
+  const diffPath = destination.pathname + '/diff'
+  try {
+    await leaving.goto(destination.href)
+    const firstDiff = leaving.waitForResponse(response => new URL(response.url()).pathname === diffPath && response.ok())
+    const firstStatus = leaving.waitForResponse(response => new URL(response.url()).pathname === diffPath + '/status' && response.ok())
+    await leaving.getByRole('button', { name: 'Show changes', exact: true }).click()
+    await Promise.all([firstDiff, firstStatus].map(request => request.then(response => response.finished())))
+
+    // Hold the replacement document so the old Changes pane polls before
+    // pagehide can stop it. WebKit used to report this read as a script error.
+    destination.searchParams.set('pendingChangesNavigation', '1')
+    const started = Promise.withResolvers<void>()
+    const releaseNavigation = Promise.withResolvers<void>()
+    await leaving.route(destination.href, async (route) => {
+      started.resolve()
+      await releaseNavigation.promise
+      await route.continue()
+    })
+    const revision = leaving.waitForResponse((response) => {
+      const request = new URL(response.url())
+      return request.pathname === diffPath && request.searchParams.has('knownRevision')
+    })
+    const repositoryStatus = leaving.waitForResponse(response => new URL(response.url()).pathname === diffPath + '/status')
+    const navigation = leaving.goto(destination.href, { waitUntil: 'commit' })
+    try {
+      await Promise.race([started.promise, navigation])
+      const [patch, status] = await Promise.all([revision, repositoryStatus])
+      check('the Changes revision and repository status polls complete during pending WebKit navigation',
+        patch.status() === 204 && status.ok() && await patch.finished() === null && await status.finished() === null)
+    }
+    finally {
+      releaseNavigation.resolve()
+      await navigation
+    }
+  }
+  finally { await leaving.close() }
+}
 
 // Leave the browser running while the host flushes history and opens the same database again.
 await page.setViewportSize({ width: 1280, height: 800 })
