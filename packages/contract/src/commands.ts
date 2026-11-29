@@ -11,6 +11,7 @@
 import type { GitBranchAttempt, ProviderCompaction, ProviderContextUsage, PullRequestCheckout, RepositoryCheckpoint, RepositoryPullRequest, WorktreeIntent, WorktreeSelection } from './events'
 import type { SteeringOutcome } from './follow-ups'
 import type { ClaudeAccountCompaction, HostSettings } from './settings'
+import type { ProviderHandoff } from './provider-handoff'
 import type { ComposerAttachment, ComposerUploads } from './composer-attachments'
 import type { TerminalExcerpt } from './terminal-excerpts'
 import type { InputQuestion, InputResponse, QuestionAttachment } from './input'
@@ -209,7 +210,7 @@ export type InternalCommand =
   | { type: 'thread.approval.cancel', sessionId: number, approvalId: number }
   | { type: 'thread.input.request', sessionId: number, turnId: number, questions: InputQuestion[] }
   | { type: 'thread.input.cancel', sessionId: number, requestId: string }
-  | { type: 'thread.composer.submit', intent: Extract<ClientCommand, { type: 'session.turn.start' | 'session.queue.add' | 'session.handoff' }>, attachments?: ComposerAttachment[], resumeCodexSession?: true, handoffAccounts?: { from?: string, to?: string } }
+  | { type: 'thread.composer.submit', intent: Extract<ClientCommand, { type: 'session.turn.start' | 'session.queue.add' | 'session.handoff' }>, attachments?: ComposerAttachment[], resumeCodexSession?: true, handoffLabels?: { from: Pick<ProviderHandoff['from'], 'account' | 'modelName'>, to: Pick<ProviderHandoff['to'], 'account' | 'modelName'> } }
   | ({ type: 'thread.input.answer', sessionId: number, requestId: string, attachments: QuestionAttachment[] } & InputResponse)
   | { type: 'thread.turn.context-usage', sessionId: number, turnId: number, usage: ProviderContextUsage }
   | { type: 'thread.turn.complete', finalResponse?: string, sessionId: number, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage, handoffDeferredThroughTurnId?: number }

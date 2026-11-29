@@ -366,7 +366,7 @@ function approvalDetail(args: unknown): string | undefined {
 }
 
 export function reduce(state: HarnessState, command: Command, envelope: CommandEnvelope, submission?: Extract<InternalCommand, { type: 'thread.composer.submit' }>): AppendableEvent[] {
-  const { attachments, resumeCodexSession, handoffAccounts } = submission ?? {}
+  const { attachments, resumeCodexSession, handoffLabels } = submission ?? {}
   if (command.type === 'thread.composer.submit') {
     return reduce(state, command.intent, envelope, command)
   }
@@ -1109,8 +1109,8 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           ...turnStarted({ ...session, driverKind: command.driverKind, model: model.model ?? '', codexTurnOptions: model.codexTurnOptions, reasoningEffort: model.reasoningEffort, kiroAgent: model.kiroAgent }, command.text, undefined, undefined, command.freshContext === true, attachments, terminalExcerpts),
           switchedProvider: command.driverKind,
           providerHandoff: {
-            from: { driverKind: session.driverKind, ...(handoffAccounts?.from ? { account: handoffAccounts.from } : {}), ...(session.model ? { model: session.model } : {}) },
-            to: { driverKind: command.driverKind, ...(handoffAccounts?.to ? { account: handoffAccounts.to } : {}), ...(model.model ? { model: model.model } : {}) },
+            from: { driverKind: session.driverKind, ...handoffLabels?.from, ...(session.model ? { model: session.model } : {}) },
+            to: { driverKind: command.driverKind, ...handoffLabels?.to, ...(model.model ? { model: model.model } : {}) },
           },
         } },
       ]

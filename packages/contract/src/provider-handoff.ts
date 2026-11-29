@@ -4,6 +4,8 @@ interface HandoffEndpoint {
   driverKind: DriverKind
   account?: string
   model?: string
+  /** The published catalog label when the switch was accepted. */
+  modelName?: string
 }
 
 /** The provider selections recorded when this exchange started. */
@@ -22,8 +24,8 @@ const providerNames: Record<DriverKind, string> = {
   pi: 'Pi',
 }
 
-function endpointLabel({ driverKind, account, model }: HandoffEndpoint): string {
-  return [providerNames[driverKind] ?? driverKind, account, model === 'default' ? undefined : model].filter(Boolean).join(' · ')
+function endpointLabel({ driverKind, account, model, modelName }: HandoffEndpoint): string {
+  return [providerNames[driverKind] ?? driverKind, account, modelName ?? (model === 'default' ? undefined : model)].filter(Boolean).join(' · ')
 }
 
 export function handoffDivider(driverKind: DriverKind, handoff?: ProviderHandoff, freshContext = false) {

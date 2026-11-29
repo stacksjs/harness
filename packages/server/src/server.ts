@@ -7,7 +7,7 @@
  * rather than being a feature bolted on later.
  */
 
-import type { CommandEnvelope, DriverKind, GitBranchAttempt, HarnessEvent } from '@harness/contract'
+import type { CommandEnvelope, DriverKind, GitBranchAttempt, HarnessEvent, InternalCommand } from '@harness/contract'
 import type { Server, ServerWebSocket } from 'bun'
 import type { Driver, DriverConfig, DriverProbeOptions, ProbeResult } from '@harness/drivers'
 import { createHash } from 'node:crypto'
@@ -58,6 +58,7 @@ import { readRepositoryPullRequestChecks } from './repository-pull-request-check
 import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, syncRepository } from './repository-sync'
 import type { RepositorySyncAction } from './repository-sync'
 import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances } from './provider-instances'
+import { ProviderModelNames } from './provider-model-names'
 import { kiroCredentialDirectory, KiroCredentialStore, respondKiroAccounts } from './kiro-accounts'
 import { defaultWorkspacePath, ProviderRuntime, releaseWorktrees, worktreesOfProfile } from './runtime'
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
@@ -240,6 +241,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const previewDatabase = await realpath(databasePath).catch(() => resolve(databasePath))
   const previewOwner = (sessionId: number) => createHash('sha256').update(previewDatabase).update('\0').update(String(sessionId)).digest('hex')
   const savedProviders = new SavedProviderInstances(databasePath)
+  const providerModelNames = new ProviderModelNames()
   const projectScripts = new ProjectScripts(databasePath)
   const projectSetup = new ProjectSetup(databasePath)
   const settlementAbort = new AbortController()
@@ -331,29 +333,33 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       }
       if (command.type === 'session.turn.start' || command.type === 'session.queue.add' || command.type === 'session.handoff') {
         let resumeCodexSession = false
-        let handoffAccounts: { from?: string, to?: string } | undefined
+        let handoffLabels: Extract<InternalCommand, { type: 'thread.composer.submit' }>['handoffLabels']
         if (command.type === 'session.handoff') {
           const session = engine.current.sessions.get(command.sessionId)
           const workspace = session && engine.current.workspaces.get(session.workspaceId)
           if (session && workspace?.trusted) {
-            const from = savedProviders.name(session.providerInstanceId, workspace.profileId, session.driverKind)
-            const to = savedProviders.name(command.providerInstanceId, workspace.profileId, command.driverKind)
-            if (from || to) handoffAccounts = { from, to }
-            if (command.driverKind === 'codex' && session.driverKind === 'codex' && session.providerSessionId && !command.freshContext) {
-              const launch = (id: number | undefined) => id === undefined ? {} : savedProviders.find(id, workspace.profileId, 'codex', workspace.path)
-              const source = launch(session.providerInstanceId)
-              const target = launch(command.providerInstanceId)
-              if (source && target) resumeCodexSession = await sameCodexSessionHome(source, target, workspace.path)
+            const launch = (kind: DriverKind, id?: number) => id === undefined ? {} : savedProviders.find(id, workspace.profileId, kind, workspace.path)
+            const source = launch(session.driverKind, session.providerInstanceId)
+            const target = launch(command.driverKind, command.providerInstanceId)
+            const labels = (kind: DriverKind, id: number | undefined, model: string | undefined, config: typeof source) => {
+              const account = savedProviders.name(id, workspace.profileId, kind)
+              const modelName = providerModelNames.name(workspace, kind, id, config, model)
+              return { ...(account ? { account } : {}), ...(modelName ? { modelName } : {}) }
             }
+            const from = labels(session.driverKind, session.providerInstanceId, session.model, source)
+            const to = labels(command.driverKind, command.providerInstanceId, command.model, target)
+            if (from.account || from.modelName || to.account || to.modelName) handoffLabels = { from, to }
+            if (command.driverKind === 'codex' && session.driverKind === 'codex' && session.providerSessionId && !command.freshContext && source && target)
+              resumeCodexSession = await sameCodexSessionHome(source, target, workspace.path)
           }
         }
-        if (command.uploads !== undefined || resumeCodexSession || handoffAccounts) {
+        if (command.uploads !== undefined || resumeCodexSession || handoffLabels) {
           const files = command.uploads === undefined ? undefined
             : await composerAttachments.resolve(command.uploads, command.sessionId, attachmentOwners.get(envelope) ?? 'local')
           return {
             type: 'thread.composer.submit', intent: command, attachments: files,
             ...(resumeCodexSession ? { resumeCodexSession: true } : {}),
-            ...(handoffAccounts ? { handoffAccounts } : {}),
+            ...(handoffLabels ? { handoffLabels } : {}),
           }
         }
       }
@@ -2528,6 +2534,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const accountProjectPath = workspace?.trusted ? workspace.path : undefined
         const workspacePath = workspace?.trusted && !workspace.scratch ? workspace.path : tmpdir()
         const includeModels = url.searchParams.get('models') === '1'
+        const catalogWorkspace = includeModels && workspace?.trusted
+          ? { id: workspace.id, profileId: workspace.profileId, path: workspace.path } : undefined
         const refresh = includeModels && url.searchParams.get('refresh') === 'kiro'
         const includeUsage = url.searchParams.get('usage') === '1'
         const hostPrivileges = canUseHostPrivileges(request, url)
@@ -2539,37 +2547,45 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           kind,
           ...await probeDriver(kind, { workspacePath }, probeOptions(kind), refresh && kind === 'kiro'),
         })))
-        const accounts = accountProfileId !== undefined
-          ? Promise.all(savedProviders.list(accountProfileId, accountProjectPath)
-              .filter(({ launch }) => !launch.chatGptClientId || hostPrivileges)
-              .map(async ({ id, kind, name, launch }) => {
-                const account = { id, kind, name, ...(launch.chatGptClientId ? { auth: 'chatgpt' }
-                  : launch.kiroCredentialId ? { auth: 'kiro-key' } : {}) }
-                try {
-                  const config = await providerLaunchConfig(chatGptCredentials, launch)
-                  if (kind === 'kiro') {
-                    const connection = launch.kiroCredentialId ? await kiroCredentials.connection(launch.kiroCredentialId) : null
-                    if (launch.kiroCredentialId && !connection) return { ...account, status: 'unauthenticated', keyConfigured: false }
-                    const launchConfig = connection ? { ...config, home: connection.home, kiroApiKey: connection.apiKey } : { ...config, kiroApiKey: null }
-                    return { ...account, ...(connection ? { keyConfigured: true } : {}),
-                      ...await probeDriver(kind, { ...launchConfig, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind), refresh, connection?.version) }
-                  }
-                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind)) }
-                }
-                catch {
-                  return { ...account, status: 'failed' }
-                }
-              }))
-          : []
-        return Promise.all([drivers, accounts]).then(([drivers, accounts]) => Response.json({
-          drivers,
-          accounts,
-          canEditProviderAccounts: hostPrivileges,
-          ...(includeModels ? {
-            favorites: profile?.modelFavorites?.filter(favorite => favorite.providerInstanceId === undefined
-              || accounts.some(account => account.id === favorite.providerInstanceId && account.kind === favorite.driverKind)) ?? [],
-          } : {}),
-        }, { headers: { 'cache-control': 'no-store' } }))
+        const availableAccounts = accountProfileId === undefined ? [] : savedProviders.list(accountProfileId, accountProjectPath)
+          .filter(({ launch }) => !launch.chatGptClientId || hostPrivileges)
+        const accounts = Promise.all(availableAccounts.map(async ({ id, kind, name, launch }) => {
+          const account = { id, kind, name, ...(launch.chatGptClientId ? { auth: 'chatgpt' }
+            : launch.kiroCredentialId ? { auth: 'kiro-key' } : {}) }
+          try {
+            const config = await providerLaunchConfig(chatGptCredentials, launch)
+            if (kind === 'kiro') {
+              const connection = launch.kiroCredentialId ? await kiroCredentials.connection(launch.kiroCredentialId) : null
+              if (launch.kiroCredentialId && !connection) return { ...account, status: 'unauthenticated', keyConfigured: false }
+              const launchConfig = connection ? { ...config, home: connection.home, kiroApiKey: connection.apiKey } : { ...config, kiroApiKey: null }
+              return { ...account, ...(connection ? { keyConfigured: true } : {}),
+                ...await probeDriver(kind, { ...launchConfig, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind), refresh, connection?.version) }
+            }
+            return { ...account, ...await probeDriver(kind, { ...config, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind)) }
+          }
+          catch {
+            return { ...account, status: 'failed' }
+          }
+        }))
+        return Promise.all([drivers, accounts]).then(([drivers, accounts]) => {
+          if (catalogWorkspace) {
+            for (const driver of drivers)
+              providerModelNames.remember(catalogWorkspace, driver.kind, undefined, {}, driver.status === 'ready' ? driver.models : undefined)
+            for (const [index, account] of accounts.entries()) {
+              providerModelNames.remember(catalogWorkspace, account.kind, account.id, availableAccounts[index]!.launch,
+                account.status === 'ready' && 'models' in account ? account.models : undefined)
+            }
+          }
+          return Response.json({
+            drivers,
+            accounts,
+            canEditProviderAccounts: hostPrivileges,
+            ...(includeModels ? {
+              favorites: profile?.modelFavorites?.filter(favorite => favorite.providerInstanceId === undefined
+                || accounts.some(account => account.id === favorite.providerInstanceId && account.kind === favorite.driverKind)) ?? [],
+            } : {}),
+          }, { headers: { 'cache-control': 'no-store' } })
+        })
       }
 
       // The web surface. Rendered from the in-memory projection — no query
