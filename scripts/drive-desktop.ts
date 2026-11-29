@@ -110,12 +110,15 @@ function waitForWindowFocus(owner: string, label: string) {
   }, 'keyboard focus on ' + label)
 }
 
-function typeCommand(owner: string, command: string) {
-  run(helper, ['foreground', owner])
+async function typeCommand(owner: string, command: string) {
+  await activateWindow(owner)
+  await waitForWindowFocus(owner, 'input and output')
   execFileSync('/usr/bin/osascript', {
     input: 'tell application "System Events" to keystroke ' + JSON.stringify(command),
     timeout: 15_000,
   })
+  await activateWindow(owner)
+  await waitForWindowFocus(owner, 'input and output')
   run(helper, ['enter', owner])
 }
 
@@ -156,8 +159,10 @@ try {
   ].join('\n') + '\n')
   writeFileSync(join(projectDir, 'caret-probe.sh'), [
     "printf '\\033[?1049h\\033[2J\\033[HCaret fixture\\033[3;1H界é👩‍💻\\033[6 q'",
+    ': > ../caret-painted',
     'read -r line',
     "printf '\\033[?1049l\\033[0 q\\033[?25h'",
+    ': > ../caret-restored',
   ].join('\n') + '\n')
   run('git', ['-C', projectDir, 'init', '-q'])
   {
@@ -207,7 +212,7 @@ try {
   await waitForWindowFocus(owner, 'input and output')
   console.log('Shift+F6 moved to the composer and F6 restored terminal focus.')
   await Bun.sleep(300)
-  typeCommand(owner, 'echo dt-$((40+5)) "$SHELL" > desktop-terminal-proof.txt')
+  await typeCommand(owner, 'echo dt-$((40+5)) "$SHELL" > desktop-terminal-proof.txt')
   const executablePath = await waitFor(() => {
     if (!existsSync(marker)) return ''
     const proof = /^dt-45 (.+)$/u.exec(readFileSync(marker, 'utf8').trim())
@@ -227,6 +232,8 @@ try {
     ].join('\n'),
     timeout: 15_000,
   })
+  await activateWindow(owner)
+  await waitForWindowFocus(owner, 'input and output')
   run(helper, ['enter', owner])
   const deleteMarker = join(projectDir, 'fd.txt')
   await waitFor(() => existsSync(deleteMarker) && readFileSync(deleteMarker, 'utf8').trim() === 'AB',
@@ -234,11 +241,11 @@ try {
   console.log('Forward Delete removed the character under the cursor in Craft.')
   capture(windowId, 'craft-terminal.png')
 
-  typeCommand(owner, 'cd retained && cat ../history-proof.txt && stty size > ../size-before.txt')
+  await typeCommand(owner, 'cd retained && cat ../history-proof.txt && stty size > ../size-before.txt')
   const before = await readTerminalSize('size-before.txt')
   run(helper, ['resize', owner, '800', '760'])
   await Bun.sleep(600)
-  typeCommand(owner, 'stty size > ../size-after.txt')
+  await typeCommand(owner, 'stty size > ../size-after.txt')
   const after = await readTerminalSize('size-after.txt')
   if (after.cols >= before.cols || after.cols <= 0 || after.rows <= 0) {
     throw new Error(`Window resize did not update the PTY from ${before.cols} to a smaller column count. Got ${after.cols}.`)
@@ -268,7 +275,7 @@ try {
   run(helper, ['press-action', reattached.owner, 'Terminal actions'])
   await waitForWindowText(reattached.owner, 'Jump to latest')
   run(helper, ['press-action', reattached.owner, 'Jump to latest'])
-  typeCommand(reattached.owner, 'sh ../redraw-probe.sh')
+  await typeCommand(reattached.owner, 'sh ../redraw-probe.sh')
   await waitFor(() => existsSync(join(projectDir, 'redraw-ready')), 'the terminal program to await a key')
   run(helper, ['redraw-terminal', reattached.owner])
   await waitFor(() => {
@@ -282,17 +289,27 @@ try {
   run(helper, ['press-action', reattached.owner, 'Clear terminal output'])
   await waitFor(() => !windowHasText(reattached.owner, historyText), 'cleared terminal output')
   capture(reattached.windowId, 'craft-terminal-cleared.png')
-  typeCommand(reattached.owner, 'pwd > ../directory-after.txt')
+  await typeCommand(reattached.owner, 'pwd > ../directory-after.txt')
   const directoryProof = join(projectDir, 'directory-after.txt')
   await waitFor(() => existsSync(directoryProof) && readFileSync(directoryProof, 'utf8').trim() === retainedDirectory,
     'the reattached shell to retain its working directory')
-  typeCommand(reattached.owner, 'sh ../caret-probe.sh')
+  await typeCommand(reattached.owner, "sh ../caret-probe.sh && printf 'Main screen %s\\n' restored")
+  await waitFor(() => existsSync(join(projectDir, 'caret-painted')), 'the shell to write the alternate screen')
   await waitForWindowText(reattached.owner, 'Caret fixture')
   capture(reattached.windowId, 'craft-terminal-caret-alternate.png')
   run(helper, ['enter', reattached.owner])
-  await waitFor(() => !windowHasText(reattached.owner, 'Caret fixture'), 'the main terminal screen to return')
-  typeCommand(reattached.owner, 'exit 7')
-  await waitForWindowText(reattached.owner, 'exited (7)', 'Restart terminal')
+  await waitFor(() => existsSync(join(projectDir, 'caret-restored')), 'the shell to restore the main screen')
+  await waitForWindowText(reattached.owner, 'Main screen restored')
+  await waitFor(() => !windowHasText(reattached.owner, 'Caret fixture'), 'alternate-screen output to disappear')
+  await typeCommand(reattached.owner, 'exit 7')
+  try {
+    await waitForWindowText(reattached.owner, 'exited (7)', 'Restart terminal')
+  }
+  catch (error) {
+    try { capture(reattached.windowId, 'craft-terminal-exit-failure.png') }
+    catch (captureError) { console.error('Could not capture failed terminal exit:', captureError) }
+    throw error
+  }
   capture(reattached.windowId, 'craft-terminal-exited.png')
   console.log(`DESKTOP DRIVE: PASS (${shell} shell ${executablePath}, Ctrl+backtick, marker dt-45, resize, reconnect, exit 7)`)
 }
