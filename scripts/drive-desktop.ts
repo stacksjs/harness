@@ -1,9 +1,10 @@
 /**
- * Drive the terminal in a real macOS Craft window with native keyboard input.
+ * Drive terminal input, resizing, reconnect, and exit in a real Craft window.
  * From the repo root: bun --config=/dev/null scripts/drive-desktop.ts
  * CRAFT_BIN selects a compiled Craft executable. HARNESS_DESKTOP_SHELL=den
- * tests an installed Den shell. HARNESS_SCREENSHOT_DIR keeps the captures in
- * a chosen directory. Run in a GUI session with Accessibility permissions.
+ * uses the Den binary on PATH and checks its interactive exit status.
+ * HARNESS_SCREENSHOT_DIR keeps the captures in a chosen directory.
+ * Run in a GUI session with Accessibility permissions.
  */
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -51,6 +52,8 @@ const app = join(dir, 'Harness Desktop Drive.app')
 const title = 'Harness Desktop Drive'
 const executable = join(app, 'Contents/MacOS/craft')
 const marker = join(projectDir, 'desktop-terminal-proof.txt')
+const retainedDirectory = join(projectDir, 'retained')
+const historyText = 'Retained terminal history'
 let host: Awaited<ReturnType<typeof serve>> | undefined
 let pid: number | undefined
 
@@ -75,6 +78,34 @@ function capture(windowId: string, name: string) {
   console.log(`Captured ${path}`)
 }
 
+function waitForWindowText(owner: string, ...expected: string[]) {
+  return waitFor(() => {
+    try {
+      execFileSync(helper, ['check-text', owner, ...expected], { timeout: 2500, stdio: 'ignore' })
+      return true
+    }
+    catch { return false }
+  }, 'the terminal to show ' + expected.join(' and '))
+}
+
+function typeCommand(owner: string, command: string) {
+  run(helper, ['foreground', owner])
+  execFileSync('/usr/bin/osascript', {
+    input: 'tell application "System Events" to keystroke ' + JSON.stringify(command),
+    timeout: 15_000,
+  })
+  run(helper, ['enter', owner])
+}
+
+function readTerminalSize(file: string) {
+  return waitFor(() => {
+    const path = join(projectDir, file)
+    if (!existsSync(path)) return
+    const match = /^(\d+)\s+(\d+)$/u.exec(readFileSync(path, 'utf8').trim())
+    if (match) return { rows: Number(match[1]), cols: Number(match[2]) }
+  }, file + ' to record PTY dimensions')
+}
+
 try {
   mkdirSync(output, { recursive: true })
   mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
@@ -90,7 +121,8 @@ try {
 </dict></plist>`)
   run('/usr/bin/codesign', ['--force', '--sign', '-', app])
   run('/usr/bin/xcrun', ['swiftc', join(import.meta.dir, 'desktop-drive.swift'), '-o', helper])
-  mkdirSync(projectDir)
+  mkdirSync(retainedDirectory, { recursive: true })
+  writeFileSync(join(projectDir, 'history-proof.txt'), historyText + '\n')
   run('git', ['-C', projectDir, 'init', '-q'])
   {
     using db = new Database(databasePath)
@@ -106,31 +138,31 @@ try {
   await host.engine.dispatch({ id: 'desktop-session', at: Date.now(), command: { type: 'session.create', workspaceId, driverKind: 'codex' } })
   if (shell === 'den') await host.engine.dispatch({ id: 'desktop-shell', at: Date.now(), command: { type: 'settings.update', changes: { terminalShell: shell } } })
   const base = 'http://127.0.0.1:' + host.server.port
-  host.markWindowSpawned()
-  const launched = run(helper, ['launch', app, '--url', base + '/s/' + sessionId, '--title', title, '--app-name', title,
-    '--width', '1100', '--height', '760', '--web-sidebar-material', '--web-sidebar-width', '280'])
-  pid = Number(launched)
-  if (!/^\d+$/u.test(launched) || !Number.isSafeInteger(pid) || pid <= 1) throw new Error('Launch Services did not return the Craft process ID.')
-  const owner = String(pid)
-  const windowId = await waitFor(() => {
-    try { return run(helper, ['window', owner]) }
-    catch { return '' }
-  }, 'the Craft fixture window')
-  await waitFor(async () => {
-    const result = await fetch(base + '/native-probe').then(response => response.json()) as { craft?: boolean, phase?: string }
-    return result.craft && result.phase === 'mounted'
-  }, 'the Craft workspace to mount', 45_000)
+  async function launchWindow(width: number) {
+    host?.markWindowSpawned()
+    const owner = run(helper, ['launch', app, '--url', base + '/s/' + sessionId, '--title', title, '--app-name', title,
+      '--width', String(width), '--height', '760', '--persistent-storage', '--web-sidebar-material', '--web-sidebar-width', '280'])
+    const processId = Number(owner)
+    if (!/^\d+$/u.test(owner) || !Number.isSafeInteger(processId) || processId <= 1) throw new Error('Launch Services did not return the Craft process ID.')
+    pid = processId
+    const windowId = await waitFor(() => {
+      try { return run(helper, ['window', owner]) }
+      catch { return '' }
+    }, 'the Craft fixture window')
+    await waitFor(async () => {
+      const result = await fetch(base + '/native-probe').then(response => response.json()) as { craft?: boolean, phase?: string }
+      return result.craft && result.phase === 'mounted'
+    }, 'the Craft workspace to mount', 45_000)
+    return { owner, processId, windowId }
+  }
+
+  const { owner, processId, windowId } = await launchWindow(1100)
   capture(windowId, 'craft-workspace.png')
   run(helper, ['foreground', owner])
   run(helper, ['focus-page', owner])
   run(helper, ['toggle-terminal', owner])
   await Bun.sleep(1500)
-  run(helper, ['foreground', owner])
-  execFileSync('/usr/bin/osascript', {
-    input: 'tell application "System Events" to keystroke "echo dt-$((40+5)) \\"$SHELL\\" > desktop-terminal-proof.txt"',
-    timeout: 15_000,
-  })
-  run(helper, ['enter', owner])
+  typeCommand(owner, 'echo dt-$((40+5)) "$SHELL" > desktop-terminal-proof.txt')
   const executablePath = await waitFor(() => {
     if (!existsSync(marker)) return ''
     const proof = /^dt-45 (.+)$/u.exec(readFileSync(marker, 'utf8').trim())
@@ -138,7 +170,47 @@ try {
   }, 'the terminal command output')
   if (shell === 'den' && basename(executablePath) !== 'den') throw new Error('The terminal command ran under ' + executablePath)
   capture(windowId, 'craft-terminal.png')
-  console.log(`DESKTOP DRIVE: PASS (${shell} shell ${executablePath}, Ctrl+backtick, marker dt-45)`)
+
+  typeCommand(owner, 'cd retained && cat ../history-proof.txt && stty size > ../size-before.txt')
+  const before = await readTerminalSize('size-before.txt')
+  run(helper, ['resize', owner, '800', '760'])
+  await Bun.sleep(600)
+  typeCommand(owner, 'stty size > ../size-after.txt')
+  const after = await readTerminalSize('size-after.txt')
+  if (after.cols >= before.cols || after.cols <= 0 || after.rows <= 0) {
+    throw new Error(`Window resize did not update the PTY from ${before.cols} to a smaller column count. Got ${after.cols}.`)
+  }
+  await waitForWindowText(owner, historyText)
+  capture(windowId, 'craft-terminal-resized.png')
+  console.log(`PTY resized from ${before.cols}×${before.rows} to ${after.cols}×${after.rows}.`)
+
+  run(helper, ['quit', owner])
+  await waitFor(() => {
+    try { process.kill(processId, 0) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true
+      throw error
+    }
+    return false
+  }, 'the first Craft process to exit')
+  pid = undefined
+  // Require a fresh mount report from the second real window.
+  const reset = await fetch(base + '/native-probe', { method: 'POST', body: JSON.stringify({ phase: 'awaiting-relaunch' }) })
+  if (!reset.ok) throw new Error('Could not reset the native mount probe.')
+  const reattached = await launchWindow(800)
+  if (reattached.processId === processId) throw new Error('Craft reused the original process.')
+  run(helper, ['foreground', reattached.owner])
+  await waitForWindowText(reattached.owner, historyText)
+  capture(reattached.windowId, 'craft-terminal-reattached.png')
+  run(helper, ['focus-terminal', reattached.owner])
+  typeCommand(reattached.owner, 'pwd > ../directory-after.txt')
+  const directoryProof = join(projectDir, 'directory-after.txt')
+  await waitFor(() => existsSync(directoryProof) && readFileSync(directoryProof, 'utf8').trim() === retainedDirectory,
+    'the reattached shell to retain its working directory')
+  typeCommand(reattached.owner, 'exit 7')
+  await waitForWindowText(reattached.owner, 'exited (7)', 'Restart terminal')
+  capture(reattached.windowId, 'craft-terminal-exited.png')
+  console.log(`DESKTOP DRIVE: PASS (${shell} shell ${executablePath}, Ctrl+backtick, marker dt-45, resize, reconnect, exit 7)`)
 }
 finally {
   if (pid && Number.isSafeInteger(pid) && pid > 1) {

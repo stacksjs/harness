@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -66,9 +67,42 @@ case "foreground":
         Thread.sleep(forTimeInterval: 0.25)
     }
     guard isForeground() else { exit(1) }
-case "focus-page":
+case "quit":
+    guard isForeground(), application.terminate() else { exit(1) }
+case "check-text":
+    guard isForeground(), arguments.count > 2 else { exit(1) }
+    var remaining = Array(arguments.dropFirst(2))
+    var nodes = [AXUIElementCreateApplication(pid)]
+    while let node = nodes.popLast() {
+        for attribute in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] {
+            var raw: CFTypeRef?
+            if AXUIElementCopyAttributeValue(node, attribute as CFString, &raw) == .success, let value = raw as? String {
+                remaining.removeAll { value.localizedCaseInsensitiveContains($0) }
+            }
+        }
+        if remaining.isEmpty { exit(0) }
+        var children: CFTypeRef?
+        if AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &children) == .success,
+           let children = children as? [AXUIElement] {
+            nodes.append(contentsOf: children.reversed())
+        }
+    }
+    exit(1)
+case "resize":
+    guard isForeground(), arguments.count == 4,
+          let width = Double(arguments[2]), let height = Double(arguments[3]) else { exit(1) }
+    let ui = AXUIElementCreateApplication(pid)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(ui, kAXFocusedWindowAttribute as CFString, &focused) == .success,
+          let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { exit(1) }
+    var size = CGSize(width: width, height: height)
+    guard let value = AXValueCreate(.cgSize, &size),
+          AXUIElementSetAttributeValue(focused as! AXUIElement, kAXSizeAttribute as CFString, value) == .success else { exit(1) }
+case "focus-page", "focus-terminal":
     guard isForeground(), CGPreflightPostEventAccess(), let bounds = window()?.bounds else { exit(1) }
-    let point = CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.35)
+    let point = arguments[0] == "focus-terminal"
+        ? CGPoint(x: bounds.maxX - 70, y: bounds.minY + bounds.height * 0.85)
+        : CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.35)
     for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         guard isForeground(), let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { exit(1) }
         event.post(tap: .cghidEventTap)
