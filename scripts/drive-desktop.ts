@@ -90,6 +90,26 @@ function waitForWindowText(owner: string, ...expected: string[]) {
   return waitFor(() => windowHasText(owner, ...expected), 'the terminal to show ' + expected.join(' and '))
 }
 
+function activateWindow(owner: string) {
+  return waitFor(() => {
+    try {
+      run(helper, ['foreground', owner])
+      return true
+    }
+    catch { return false }
+  }, 'the Craft window to become foreground', 12_000)
+}
+
+function waitForWindowFocus(owner: string, label: string) {
+  return waitFor(() => {
+    try {
+      run(helper, ['check-focus', owner, label])
+      return true
+    }
+    catch { return false }
+  }, 'keyboard focus on ' + label)
+}
+
 function typeCommand(owner: string, command: string) {
   run(helper, ['foreground', owner])
   execFileSync('/usr/bin/osascript', {
@@ -174,10 +194,19 @@ try {
 
   const { owner, processId, windowId } = await launchWindow(1100)
   capture(windowId, 'craft-workspace.png')
-  run(helper, ['foreground', owner])
+  await activateWindow(owner)
   run(helper, ['focus-page', owner])
   run(helper, ['toggle-terminal', owner])
-  await Bun.sleep(1500)
+  await waitForWindowFocus(owner, 'input and output')
+  await activateWindow(owner)
+  run(helper, ['focus-previous', owner])
+  await waitForWindowFocus(owner, 'Message')
+  capture(windowId, 'craft-composer-keyboard-focus.png')
+  await activateWindow(owner)
+  run(helper, ['focus-next', owner])
+  await waitForWindowFocus(owner, 'input and output')
+  console.log('Shift+F6 moved to the composer and F6 restored terminal focus.')
+  await Bun.sleep(300)
   typeCommand(owner, 'echo dt-$((40+5)) "$SHELL" > desktop-terminal-proof.txt')
   const executablePath = await waitFor(() => {
     if (!existsSync(marker)) return ''

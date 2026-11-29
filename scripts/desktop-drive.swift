@@ -69,11 +69,19 @@ case "foreground":
     guard isForeground() else { exit(1) }
 case "quit":
     guard isForeground(), application.terminate() else { exit(1) }
-case "check-text", "press-action":
+case "check-text", "check-focus", "press-action":
     guard isForeground(), arguments.count > 2 else { exit(1) }
     let press = arguments[0] == "press-action"
+    let focusOnly = arguments[0] == "check-focus"
     var remaining = Array(arguments.dropFirst(2))
-    var nodes = [AXUIElementCreateApplication(pid)]
+    let root = AXUIElementCreateApplication(pid)
+    var nodes = [root]
+    if focusOnly {
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { exit(1) }
+        nodes = [focused as! AXUIElement]
+    }
     while let node = nodes.popLast() {
         for attribute in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] {
             var raw: CFTypeRef?
@@ -86,6 +94,7 @@ case "check-text", "press-action":
             }
         }
         if remaining.isEmpty { exit(0) }
+        if focusOnly { break }
         var children: CFTypeRef?
         if AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &children) == .success,
            let children = children as? [AXUIElement] {
@@ -113,6 +122,32 @@ case "focus-page", "focus-terminal":
         event.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.05)
     }
+case "focus-next", "focus-previous":
+    guard isForeground(), CGPreflightPostEventAccess() else { exit(1) }
+    let reverse = arguments[0] == "focus-previous"
+    func sendFocusKey() -> Bool {
+        if reverse {
+            guard let shift = CGEvent(keyboardEventSource: nil, virtualKey: 56, keyDown: true) else { return false }
+            shift.type = .flagsChanged
+            shift.flags = .maskShift
+            shift.post(tap: .cghidEventTap)
+        }
+        defer {
+            if reverse, let shift = CGEvent(keyboardEventSource: nil, virtualKey: 56, keyDown: false) {
+                shift.type = .flagsChanged
+                shift.flags = []
+                shift.post(tap: .cghidEventTap)
+            }
+        }
+        for down in [true, false] {
+            guard isForeground(), let event = CGEvent(keyboardEventSource: nil, virtualKey: 97, keyDown: down) else { return false }
+            if reverse { event.flags = .maskShift }
+            event.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+        return true
+    }
+    guard sendFocusKey() else { exit(1) }
 case "toggle-terminal", "redraw-terminal", "enter":
     guard isForeground(), CGPreflightPostEventAccess() else { exit(1) }
     let redraw = arguments[0] == "redraw-terminal"
