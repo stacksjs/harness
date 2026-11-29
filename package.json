@@ -81,7 +81,7 @@
     "@stacksjs/components": "^0.2.961",
     "@stacksjs/stx": "^0.2.961",
     "bun-plugin-stx": "^0.2.961",
-    "stacks": "^0.75.716"
+    "stacks": "^0.75.719"
   },
   "workspaces": [
     "packages/*",
