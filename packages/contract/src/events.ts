@@ -111,6 +111,7 @@ export interface ImportedThreadHistory {
   lastActivityAt: number
   turns: Array<{ prompt: string, response: string }>
   checkoutPath?: string
+  omittedTurns?: number
   native?: ImportedNativeConversation
 }
 

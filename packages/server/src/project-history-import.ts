@@ -1,4 +1,5 @@
 import type { ImportedThreadHistory } from '@harness/contract'
+import { threadDisplayTitle } from '@harness/contract'
 import type { ProjectHistoryProvider, ProjectHistorySource, RecentHistoryCandidate } from './recent-projects'
 import { lstat, realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
@@ -116,8 +117,26 @@ async function readTranscript(candidate: RecentHistoryCandidate, signal: AbortSi
     else turns.push({ prompt: text, response: '' })
   }
   if (!turns.length || !turns.some(turn => turn.response)) return
-  const history = { turns, lastActivityAt: candidate.lastActiveAt, ...(title && { title }) }
-  if (turns.length > 100 || Buffer.byteLength(JSON.stringify(history)) > maxStoredBytes) return
+  const heading = threadDisplayTitle(title, turns[0]?.prompt)
+  // Keep the opening request and latest exchanges within the event budget.
+  // The header and the omission count are included separately from the turns.
+  const history: ImportedThreadHistory = { turns: [], title: heading, lastActivityAt: candidate.lastActiveAt }
+  let available = maxStoredBytes - Buffer.byteLength(JSON.stringify(history)) - 64
+  const retained = new Set<number>()
+  function retain(index: number): void {
+    const turn = turns[index]
+    if (!turn || retained.has(index)) return
+    const size = Buffer.byteLength(JSON.stringify(turn)) + 1
+    if (size > available) return
+    available -= size
+    retained.add(index)
+  }
+  retain(0)
+  for (let index = turns.length - 1; index >= 0 && retained.size < 100; index--)
+    retain(index)
+  history.turns = turns.filter((_, index) => retained.has(index))
+  if (!history.turns.length) return
+  if (history.turns.length < turns.length) history.omittedTurns = turns.length - history.turns.length
   return history
 }
 

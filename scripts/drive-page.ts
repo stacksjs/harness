@@ -8567,10 +8567,15 @@ async function driveProjectHistoryImport(projectId: number, project: string): Pr
   importPage.on('pageerror', error => pageErrors.push(error.message))
   const prompt = 'What did we decide about the imported fixture?'
   const reply = 'The original agent wrote this response.'
-  writeFileSync(join(claudeHistory, 'projects', 'fixture', 'verified-history.jsonl'), [
+  const rows = [
     { type: 'user', cwd: project, sessionId: 'verified-history', message: { content: prompt } },
-    { type: 'assistant', cwd: project, sessionId: 'verified-history', message: { content: reply } },
-  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+    { type: 'assistant', cwd: project, sessionId: 'verified-history', message: { content: 'Opening response.' } },
+  ]
+  for (let index = 1; index < 104; index++) {
+    rows.push({ type: 'user', cwd: project, sessionId: 'verified-history', message: { content: 'Follow-up ' + index } })
+    rows.push({ type: 'assistant', cwd: project, sessionId: 'verified-history', message: { content: index === 103 ? reply : 'Reply ' + index } })
+  }
+  writeFileSync(join(claudeHistory, 'projects', 'fixture', 'verified-history.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n')
   try {
     await importPage.setViewportSize({ width: 390, height: 844 })
     await importPage.goto(`${baseUrl}/?workspace=${projectId}`, { waitUntil: 'commit' })
@@ -8594,6 +8599,13 @@ async function driveProjectHistoryImport(projectId: number, project: string): Pr
     await capture('history-import-complete-mobile', importPage)
     await open.click()
     await importPage.getByText(reply, { exact: true }).waitFor()
+    const omissions = importPage.locator('[data-import-history-omissions]')
+    await omissions.waitFor({ state: 'visible' })
+    const noticeBounds = await omissions.boundingBox()
+    check('the imported thread reports omitted history',
+      (await omissions.textContent())?.trim() === '4 turns were omitted from the imported history.'
+      && Boolean(noticeBounds && noticeBounds.y >= 0 && noticeBounds.y + noticeBounds.height <= 844))
+    await capture('history-import-retention-mobile', importPage)
     const worktree = importPage.locator('[data-imported-checkout]')
     await worktree.waitFor({ state: 'visible' })
     check('the imported thread names the linked checkout in the header',

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { recentProjects } from '../src/recent-projects'
 import { scanProjectThreadImport } from '../src/project-history-import'
 import { nativeHistoryScope, nativeImportedConversation } from '../src/native-history-scope'
+import { readNativeHistoryLines } from '../src/native-usage'
 import { workspaceGitEnvironment } from '../src/git-environment'
 
 it('discovers recent projects from native history without importing sessions', async () => {
@@ -197,6 +198,44 @@ it('does not guess a Codex account when two credential homes share the transcrip
       providerInstanceId: 1, native: { sessionId: id },
     })
     expect(await nativeImportedConversation(candidate, project, accounts)).toBeUndefined()
+  }
+  finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('discovers compressed Codex archives and retains the opening and latest exchanges of a long history', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-import-compressed-codex-')))
+  const project = join(root, 'project')
+  const archive = join(root, 'archived_sessions')
+  try {
+    mkdirSync(project)
+    mkdirSync(archive)
+    const rows: object[] = [{ type: 'session_meta', payload: { id: 'compressed-fixture', cwd: project } }]
+    for (let index = 0; index < 104; index++) {
+      rows.push({ type: 'event_msg', payload: { type: 'user_message', message: 'Prompt ' + index } })
+      rows.push({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: 'Reply ' + index } })
+    }
+    const archiveBytes = (records: object[]) => Bun.zstdCompressSync(new TextEncoder().encode(records.map(row => JSON.stringify(row)).join('\n') + '\n'))
+    writeFileSync(join(archive, 'conversation.jsonl.zst'), archiveBytes(rows))
+    writeFileSync(join(archive, 'corrupt.jsonl.zst'), 'Corrupt zstd data')
+    const sources = [{ provider: 'codex' as const, directories: [archive] }]
+    const discovered = await recentProjects(sources, new Set())
+    expect(discovered.projects).toMatchObject([{ path: project, threadCount: 1 }])
+    const imported = await scanProjectThreadImport(sources, project, AbortSignal.timeout(5_000))
+    expect(imported.incomplete).toBe(true)
+    expect(imported.threads).toHaveLength(1)
+    const history = imported.threads[0]?.history
+    expect(history).toMatchObject({ title: 'Prompt 0', omittedTurns: 4 })
+    expect(history?.turns).toHaveLength(100)
+    expect(history?.turns[0]).toEqual({ prompt: 'Prompt 0', response: 'Reply 0' })
+    expect(history?.turns[1]).toEqual({ prompt: 'Prompt 5', response: 'Reply 5' })
+    expect(history?.turns.at(-1)).toEqual({ prompt: 'Prompt 103', response: 'Reply 103' })
+    const scan = { incomplete: false }
+    const prefix: string[] = []
+    const prefixBytes = Buffer.byteLength(JSON.stringify(rows[0])) + 8
+    for await (const line of readNativeHistoryLines(join(archive, 'conversation.jsonl.zst'), scan, prefixBytes))
+      prefix.push(line)
+    expect(prefix).toHaveLength(1)
+    expect(scan.incomplete).toBe(true)
   }
   finally { rmSync(root, { recursive: true, force: true }) }
 })

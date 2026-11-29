@@ -51,6 +51,7 @@ export interface SessionState {
   importedNative?: ImportedNativeConversation
   /** An existing checkout owned by the user, independent of provider selection. */
   importedCheckoutPath?: string
+  omittedImportedTurns?: number
   /** Last confirmed native conversation and coverage for each provider account. */
   providerConversations?: Record<string, ProviderConversation>
   handoff?: { afterTurnId: number, pending: boolean, resumeNative?: true, deferredTurnId?: number }
@@ -630,6 +631,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         providerSessionId: p.importedHistory?.native?.sessionId ?? '',
         ...(p.importedHistory?.native && { importedNative: p.importedHistory.native }),
         ...(p.importedHistory?.checkoutPath && { importedCheckoutPath: p.importedHistory.checkoutPath }),
+        ...(p.importedHistory?.omittedTurns && { omittedImportedTurns: p.importedHistory.omittedTurns }),
         ...(fork ? {
           fork: { ...fork, state: fork.providerSessionId ? 'pending' : 'ready' },
           ...(!fork.providerSessionId ? { handoff: { afterTurnId: fork.turnId, pending: true } } : {}),

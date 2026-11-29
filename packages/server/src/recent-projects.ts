@@ -100,7 +100,8 @@ export async function scanRecentHistory(
         entries++
         const path = join(directory, entry.name)
         if (entry.isDirectory()) await walk(path, provider, depth + 1)
-        if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
+        if (!entry.isFile() || (!entry.name.endsWith('.jsonl')
+          && !(provider === 'codex' && entry.name.endsWith('.jsonl.zst')))) continue
         try {
           if (await realpath(path) !== path) continue
           const { mtimeMs, size } = await stat(path)

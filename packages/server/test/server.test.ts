@@ -2575,9 +2575,10 @@ describe('recent native project history', () => {
     const checkout = linked ? join(realpathSync(dir), 'linked-checkout') : project
     const home = join(realpathSync(dir), 'provider-home')
     const shifted = join(realpathSync(dir), 'different-home')
-    const history = join(home, kind === 'claude' ? 'projects' : 'sessions')
+    const compressed = kind === 'codex' && !linked
+    const history = join(home, kind === 'claude' ? 'projects' : compressed ? 'archived_sessions' : 'sessions')
     const nativeId = '19812f41-0516-4a87-a34a-02944483af7d'
-    const transcript = join(history, nativeId + '.jsonl')
+    const transcript = join(history, nativeId + (compressed ? '.jsonl.zst' : '.jsonl'))
     mkdirSync(project)
     const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: project, stderr: 'pipe' })
     let originalHead = ''
@@ -2604,7 +2605,8 @@ describe('recent native project history', () => {
       { type: 'message', id: 'user', parentId: null, message: { role: 'user', content: 'Original user prompt' } },
       { type: 'message', id: 'assistant', parentId: 'user', message: { role: 'assistant', content: 'Original response' } },
     ]
-    writeFileSync(transcript, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+    const jsonl = rows.map(row => JSON.stringify(row)).join('\n') + '\n'
+    writeFileSync(transcript, compressed ? Bun.zstdCompressSync(new TextEncoder().encode(jsonl)) : jsonl)
     const target = kind === 'pi' ? transcript : nativeId
     const inputs: StartTurnInput[] = []
     const homes: Array<string | undefined> = []

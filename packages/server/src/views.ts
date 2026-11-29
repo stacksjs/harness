@@ -310,6 +310,7 @@ export function viewProps(state: HarnessState, options: {
           // it is obvious the agent is not editing the workspace directly.
           branch: active.branch,
           importedCheckout: active.importedCheckoutPath ? basename(active.importedCheckoutPath) : undefined,
+          omittedImportedTurns: active.omittedImportedTurns ?? 0,
           turns: active.turns.map((turn, index) => {
             const selection = turn.modelSelection ?? turn.codexSelection
             const prompt = splitAssistantCitations(turn.prompt)

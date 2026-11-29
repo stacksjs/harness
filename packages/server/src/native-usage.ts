@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { constants as zlibConstants, createZstdDecompress } from 'node:zlib'
 
 export type HistoryProvider = 'claude' | 'codex'
 
@@ -169,30 +170,50 @@ export async function* readNativeHistoryLines(path: string, walker: HistoryFileW
   try {
     const stat = await file.stat()
     if (!stat.isFile() || stat.size === 0) return
-    const size = Math.min(stat.size, maxBytes)
+    const compressed = path.endsWith('.jsonl.zst')
+    // Limit compressed input as well as decoded output. Metadata scans can
+    // stop after the first record without decompressing the remaining file.
+    const size = Math.min(stat.size, compressed ? maxBytes + 64 * 1024 : maxBytes)
+    const source = file.createReadStream({ autoClose: false, end: size - 1 })
+    const inflate = compressed ? createZstdDecompress({ params: { [zlibConstants.ZSTD_d_windowLogMax]: 23 } }) : undefined
+    if (inflate) source.on('error', error => inflate.destroy(error)).pipe(inflate)
     const decoder = new StringDecoder('utf8')
     let line = ''
     let skipping = false
-    for await (const chunk of file.createReadStream({ autoClose: false, end: size - 1 })) {
-      const parts = decoder.write(chunk).split('\n')
-      for (let i = 0; i < parts.length; i++) {
-        if (!skipping) {
-          line += parts[i]
-          if (line.length > MAX_LINE) {
-            walker.incomplete = true
-            skipping = true
+    let remaining = maxBytes
+    let truncated = size < stat.size
+    try {
+      for await (const chunk of inflate ?? source) {
+        const overLimit = chunk.length > remaining
+        const parts = decoder.write(overLimit ? chunk.subarray(0, remaining) : chunk).split('\n')
+        remaining -= Math.min(chunk.length, remaining)
+        for (let i = 0; i < parts.length; i++) {
+          if (!skipping) {
+            line += parts[i]
+            if (line.length > MAX_LINE) {
+              walker.incomplete = true
+              skipping = true
+              line = ''
+            }
+          }
+          if (i < parts.length - 1) {
+            if (!skipping) yield line
             line = ''
+            skipping = false
           }
         }
-        if (i < parts.length - 1) {
-          if (!skipping) yield line
-          line = ''
-          skipping = false
+        if (overLimit) {
+          truncated = true
+          break
         }
       }
+      if (truncated) walker.incomplete = true
+      else if (!skipping && line) yield line + decoder.end()
     }
-    if (size < stat.size) walker.incomplete = true
-    else if (!skipping && line) yield line + decoder.end()
+    finally {
+      source.destroy()
+      inflate?.destroy()
+    }
   }
   finally { await file.close() }
 }
