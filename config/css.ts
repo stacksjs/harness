@@ -1613,6 +1613,7 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
   [data-workspace-header] .harness-icon-button { width: 44px; height: 44px; flex-basis: 44px; }
   [data-workspace-title][data-thread-actions-trigger] { min-height: 44px; }
   [data-navigation-chrome] button, [data-navigation-footer] button { min-height: 44px; }
+  [data-sidebar-close] { min-inline-size: 44px; }
   [data-sidebar-row]:has(> [data-draft-discard-row]) > [data-sidebar-item], [data-navigation-content] [data-saved-draft-link] { min-height: 44px; padding-inline-end: 52px; }
   [data-sidebar-row] > [data-draft-discard-row], [data-saved-draft] > [data-draft-discard-row] { width: 44px; height: 44px; }
   [data-thread-undo] button, [data-navigation-undo] [data-thread-undo] button { min-height: 44px; }

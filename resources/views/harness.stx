@@ -345,7 +345,7 @@ defineClientPayload({
     </div>
     <p role="status" :text="threadOrderStatus()" class="sr-only"></p>
   </aside>
-  <button type="button" data-sidebar-scrim hidden :hidden="!sidebarOpen()" @click="closeSidebar" aria-label="Close navigation"></button>
+  <div data-sidebar-scrim aria-hidden="true" hidden :hidden="!sidebarOpen()" @click="closeSidebar"></div>
   <div
     data-sidebar-resize
     role="separator"
