@@ -1677,6 +1677,16 @@ defineClientPayload({
       <section :hidden="settingsSelection() !== 'about'" data-settings-pane>
         <h3 data-workspace-focus-target data-settings-section="about" tabindex="-1">About</h3>
         <div class="max-w-prose">
+          @if(canLaunchWorkspaceEditor)
+            <h4 class="mb-2 font-medium text-sm">Support</h4>
+            <div class="flex flex-wrap gap-3 items-center justify-between mb-4 py-2">
+              <div>
+                <p class="m-0 font-medium text-sm">Host diagnostics</p>
+                <p class="mb-0 mt-1 text-neutral-600 text-xs dark:text-neutral-300">Export the runtime, connection mode, and workspace totals.</p>
+              </div>
+              <a href="/settings/about/diagnostics" download="harness-diagnostics.json" class="inline-flex items-center px-3 min-h-11 font-medium text-xs whitespace-nowrap hover:bg-black/5 dark:hover:bg-white/10 border border-black/15 rounded-lg dark:border-white/20">Download diagnostics</a>
+            </div>
+          @endif
           <h4 class="mb-2 font-medium text-sm">Legal</h4>
           <div class="flex flex-wrap gap-3 items-center justify-between py-2">
             <div>

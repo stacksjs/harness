@@ -3113,6 +3113,23 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           .catch(() => new Response('Could not load usage.', { status: 503, headers }))
       }
 
+      if (url.pathname === '/settings/about/diagnostics') {
+        const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' }
+        if (!canUseHostPrivileges(request, url) || !isLoopbackHost(srv.requestIP(request)?.address ?? ''))
+          return new Response('Diagnostics are available on the Harness host.', { status: 403, headers })
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+
+        // Assemble the public fields here so new internal state never expands the export.
+        return Response.json({
+          schemaVersion: 1,
+          host: { platform: process.platform, architecture: process.arch, bunVersion: Bun.version },
+          connection: { mode: access ? 'pairing' : 'local', clients: sockets.size },
+          workspace: { profiles: engine.current.profiles.size, threads: engine.current.sessions.size },
+        }, {
+          headers: { ...headers, 'content-disposition': 'attachment; filename="harness-diagnostics.json"' },
+        })
+      }
+
       if (url.pathname === '/settings/about/licenses') {
         const headers = { 'cache-control': 'private, no-store', 'content-type': 'text/html; charset=utf-8',
           'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' }

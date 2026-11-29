@@ -2971,6 +2971,45 @@ function url(): string {
 }
 
 describe('harness serve — HTTP', () => {
+  it('exports an allowlisted, host-only diagnostics report', async () => {
+    const databasePath = join(dir, 'diagnostics.sqlite')
+    prepareDatabase(databasePath)
+    const localTokenPath = join(dir, 'diagnostics-token')
+    const remote = await serve({ port: 0, remote: true, databasePath, localTokenPath })
+    try {
+      const base = `http://127.0.0.1:${remote.server.port}`
+      const endpoint = base + '/settings/about/diagnostics'
+      const localToken = readFileSync(localTokenPath, 'utf8').trim()
+      const headers = { authorization: `Bearer ${localToken}` }
+      expect((await fetch(endpoint)).status).toBe(401)
+      const paired = await fetch(base + '/pair', {
+        method: 'POST',
+        redirect: 'manual',
+        body: new URLSearchParams({ code: remote.access!.openPairing().code, name: 'Private device name' }),
+      })
+      expect(paired.status).toBe(303)
+      const cookie = paired.headers.get('set-cookie')!.split(';')[0]!
+      expect((await fetch(endpoint, { headers: { cookie } })).status).toBe(403)
+      expect((await fetch(endpoint, { headers: { ...headers, origin: 'https://outside.example' } })).status).toBe(403)
+      expect((await fetch(endpoint, { method: 'POST', headers })).status).toBe(405)
+
+      const response = await fetch(endpoint + '?ignored=private-query', { headers })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+      expect(response.headers.get('content-disposition')).toBe('attachment; filename="harness-diagnostics.json"')
+      expect(await response.json()).toEqual({
+        schemaVersion: 1,
+        host: { platform: process.platform, architecture: process.arch, bunVersion: Bun.version },
+        connection: { mode: 'pairing', clients: 0 },
+        workspace: { profiles: remote.engine.current.profiles.size, threads: 0 },
+      })
+      const local = await fetch(`http://127.0.0.1:${port}/settings/about/diagnostics`)
+      expect(local.status).toBe(200)
+      expect((await local.json()).connection.mode).toBe('local')
+    }
+    finally { remote.stop() }
+  })
+
   it('reports native cold start once per window launch across page navigations', async () => {
     const endpoint = `http://127.0.0.1:${port}/native-probe`
     const read = () => fetch(endpoint).then(response => response.json())
