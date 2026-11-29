@@ -108,7 +108,8 @@ export async function loadWorkspaceReviewOptions(sessionId: number, base: string
 
 export async function loadRepositoryStatus(sessionId: number, repository: string, signal: AbortSignal): Promise<RepositoryStatus | null> {
   const query = repository ? '?' + new URLSearchParams({ repository }) : ''
-  const response = await fetch(`/s/${sessionId}/diff/status${query}`, { cache: 'no-store', signal })
+  // Repository status also polls while the Changes pane is open.
+  const response = await fetch(`/s/${sessionId}/diff/status${query}`, { cache: 'no-store', mode: 'same-origin', keepalive: true, signal })
   return response.ok ? (await response.json()).status ?? null : null
 }
 
@@ -132,7 +133,10 @@ export function watchWorkspaceChanges(sessionId: number, show: (diff: WorkspaceD
     }
     const query = params.size ? '?' + params : ''
     try {
-      const response = await fetch(`/s/${sessionId}/diff${query}`, { cache: 'no-store', signal })
+      // A poll can fire during provisional navigation, before pagehide.
+      // WebKit can reject ordinary reads in that interval. The same-origin read
+      // still honors the abort signal when the Changes pane is closed.
+      const response = await fetch(`/s/${sessionId}/diff${query}`, { cache: 'no-store', mode: 'same-origin', keepalive: true, signal })
       if (response.status === 204) return
       const diff: WorkspaceDiff & { revision?: string } = await response.json()
       if (signal.aborted) return
