@@ -170,6 +170,8 @@ export interface DriverConfig {
   previewOwner?: string
   /** Provider account directory. Claude uses CLAUDE_CONFIG_DIR and keeps the host HOME. */
   home?: string
+  /** Shared Codex session storage. The native login remains in home. */
+  codexSharedHome?: string
   binaryPath?: string
   model?: string
   claudeAutoCompactAfter?: number

@@ -1,6 +1,6 @@
 import type { CLI } from '@stacksjs/types'
 import process from 'node:process'
-import { ChatGptCredentialStore, driverKinds, nativeProviderAuth, startChatGptAuthorization } from '@harness/drivers'
+import { ChatGptCredentialStore, driverKinds, nativeProviderAuth, prepareCodexHome, startChatGptAuthorization } from '@harness/drivers'
 import { addSavedProvider, chatGptCredentialDirectory, removeSavedProvider, SavedProviderInstances } from '@harness/server'
 import { boot, DB_PATH } from '../Support/engine'
 
@@ -35,10 +35,11 @@ export default function (cli: CLI) {
     .command('harness:provider-add <profile> <driver> <name>', 'Add a named provider account on this host')
     .option('--binary [path]', 'Provider executable or command on this host')
     .option('--home [path]', 'Provider account directory on this host')
-    .action((profile: string, driver: string, name: string, options: { binary?: string, home?: string }) => {
+    .option('--shared-home <path>', 'Share Codex sessions from this directory while keeping login in --home')
+    .action((profile: string, driver: string, name: string, options: { binary?: string, home?: string, sharedHome?: string }) => {
       const kind = driverKinds().find(kind => kind === driver)
       if (!kind) throw new Error(`Choose a provider from ${driverKinds().join(', ')}.`)
-      const id = addSavedProvider(DB_PATH, asId(profile), { kind, name, binaryPath: options.binary, home: options.home })
+      const id = addSavedProvider(DB_PATH, asId(profile), { kind, name, binaryPath: options.binary, home: options.home, codexSharedHome: options.sharedHome })
       console.log(`Saved ${name.trim()} (${kind}) as account ${id}.`)
     })
 
@@ -142,7 +143,9 @@ export default function (cli: CLI) {
           throw new Error('Use harness:provider-chatgpt-connect or harness:provider-chatgpt-disconnect for this account.')
         if (account.kind !== 'claude' && account.kind !== 'codex')
           throw new Error('Use the provider’s own login command for this account.')
-        const command = nativeProviderAuth(account.kind, { ...account.launch, workspacePath: workspace.path }, options.logout ? 'logout' : 'login')
+        const config = { ...account.launch, workspacePath: workspace.path }
+        if (account.kind === 'codex' && config.codexSharedHome) await prepareCodexHome(config)
+        const command = nativeProviderAuth(account.kind, config, options.logout ? 'logout' : 'login')
         const child = Bun.spawn(command.argv, { cwd: workspace.path, env: command.env, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' })
         process.exitCode = await child.exited
       }

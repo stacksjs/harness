@@ -32,19 +32,27 @@ export function claudeEnvironment(config: DriverConfig, host: NodeJS.ProcessEnv 
 
 export function codexEnvironment(config: DriverConfig, host: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const home = config.home?.trim()
-  if (config.chatGptPlan) {
-    const env: NodeJS.ProcessEnv = { ...host, CODEX_HOME: home }
+  if (config.chatGptPlan || config.codexSharedHome) {
+    const env: NodeJS.ProcessEnv = { ...host, CODEX_HOME: config.chatGptPlan || !home ? home : providerConfigPath(config.workspacePath, home) }
     delete env.ACCESS_TOKEN
     delete env.OPENAI_API_KEY
     delete env.OPENAI_BASE_URL
+    if (config.codexSharedHome) {
+      delete env.OPENAI_IDENTITY_TOKEN_FILE
+      delete env.OPENAI_SERVICE_ACCOUNT_ID
+    }
     return env
   }
   return home ? { ...host, CODEX_HOME: providerConfigPath(config.workspacePath, home) } : host
+}
+
+export function codexAccountArgs(config: DriverConfig): string[] {
+  return config.codexSharedHome ? ['-c', 'cli_auth_credentials_store="file"'] : []
 }
 
 export function nativeProviderAuth(kind: 'claude' | 'codex', config: DriverConfig, action: 'login' | 'logout') {
   if (kind === 'claude') {
     return { argv: [config.binaryPath ?? 'claude', 'auth', action], env: claudeEnvironment(config) }
   }
-  return { argv: [config.binaryPath ?? 'codex', action], env: codexEnvironment(config) }
+  return { argv: [config.binaryPath ?? 'codex', ...codexAccountArgs(config), action], env: codexEnvironment(config) }
 }

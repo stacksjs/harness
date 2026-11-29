@@ -450,7 +450,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const driverProbes = new Map<string, { at: number, result: Promise<PublicProbe> }>()
 
   function probeDriver(kind: DriverKind, config: DriverConfig, { includeModels, includeUsage }: DriverProbeOptions): Promise<PublicProbe> {
-    const key = JSON.stringify([kind, config.workspacePath, config.binaryPath, config.home, includeModels, includeUsage])
+    const key = JSON.stringify([kind, config.workspacePath, config.binaryPath, config.home, config.codexSharedHome, includeModels, includeUsage])
     const now = Date.now()
     for (const [key, value] of driverProbes) {
       if (now - value.at >= 30_000) driverProbes.delete(key)
@@ -596,8 +596,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       })
       for (const workspacePath of projects.length ? projects : [tmpdir()]) {
         for (const { kind, launch } of savedProviders.list(profile.id, workspacePath)) {
-          if ((kind === 'claude' || kind === 'codex') && launch.home && !launch.chatGptClientId)
-            add(kind, launch.home, profile.id)
+          const home = launch.codexSharedHome ?? launch.home
+          if ((kind === 'claude' || kind === 'codex') && home && !launch.chatGptClientId)
+            add(kind, home, profile.id)
         }
       }
     }

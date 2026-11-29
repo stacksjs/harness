@@ -3,7 +3,8 @@ import type { Query } from '@anthropic-ai/claude-agent-sdk'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { claudeEnvironment, codexEnvironment } from './account-environment'
+import { claudeEnvironment, codexAccountArgs, codexEnvironment } from './account-environment'
+import { prepareCodexHome } from './codex-home-layout'
 import { managedChatGptArgs, openManagedChatGptBroker } from './chatgpt/token-broker'
 
 function commitSchema(includeBranch: boolean) {
@@ -63,6 +64,7 @@ function generateCodexText(config: DriverConfig, signal: AbortSignal, prompt: st
   return withGenerationDirectory(async (cwd) => {
     signal.throwIfAborted()
     const plan = config.chatGptPlan
+    if (config.codexSharedHome) await prepareCodexHome(config)
     if (plan && (!config.home || !await plan.connected())) throw new Error('The ChatGPT plan is disconnected.')
     const broker = plan ? await openManagedChatGptBroker(plan.accessToken) : undefined
     try {
@@ -72,7 +74,7 @@ function generateCodexText(config: DriverConfig, signal: AbortSignal, prompt: st
       await writeFile(output, '', { mode: 0o600 })
       signal.throwIfAborted()
       const child = Bun.spawn([
-        config.binaryPath ?? 'codex', '-a', 'never', ...(broker ? managedChatGptArgs(broker.program, broker.args) : []),
+        config.binaryPath ?? 'codex', ...codexAccountArgs(config), '-a', 'never', ...(broker ? managedChatGptArgs(broker.program, broker.args) : []),
         'exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
         '--disable', 'hooks', '--disable', 'plugins', '--disable', 'apps', '--disable', 'shell_tool',
         '--disable', 'unified_exec', '--disable', 'multi_agent', '-c', 'web_search="disabled"',

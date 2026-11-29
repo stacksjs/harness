@@ -5,7 +5,7 @@ import { Database } from 'bun:sqlite'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-export type SavedProviderLaunch = Pick<DriverConfig, 'binaryPath' | 'home'> & { chatGptClientId?: string }
+export type SavedProviderLaunch = Pick<DriverConfig, 'binaryPath' | 'home' | 'codexSharedHome'> & { chatGptClientId?: string }
 
 export function chatGptCredentialDirectory(): string {
   return join(homedir(), '.harness', 'credentials', 'chatgpt')
@@ -27,21 +27,25 @@ interface ProviderAccountInput {
   name: string
   binaryPath?: string
   home?: string
+  codexSharedHome?: string
   chatGptClientId?: string
 }
 
 function launchConfig(row: ProviderRow, workspacePath: string): SavedProviderLaunch {
-  const chatGptClientId = providerSettings(row).chatGptClientId
+  const { chatGptClientId, codexSharedHome } = providerSettings(row)
   if (typeof chatGptClientId === 'string' && /^oaiapp_[\w-]+$/u.test(chatGptClientId)) return { chatGptClientId }
   const binary = row.binary_path?.trim()
   const home = row.resolved_home?.trim()
   return {
     ...(binary ? { binaryPath: /[/\\]/.test(binary) ? providerConfigPath(workspacePath, binary) : binary } : {}),
     ...(home ? { home: providerConfigPath(workspacePath, home) } : {}),
+    ...(typeof codexSharedHome === 'string' && codexSharedHome.trim()
+      ? { codexSharedHome: providerConfigPath(workspacePath, codexSharedHome.trim()) }
+      : {}),
   }
 }
 
-function providerSettings(row: ProviderRow): { name?: unknown, chatGptClientId?: unknown } {
+function providerSettings(row: ProviderRow): { name?: unknown, chatGptClientId?: unknown, codexSharedHome?: unknown } {
   try {
     const parsed = JSON.parse(row.config ?? '{}')
     return parsed && typeof parsed === 'object' ? parsed : {}
@@ -60,7 +64,7 @@ function accountName(row: ListedProviderRow): string {
 export async function providerLaunchConfig(
   store: ChatGptCredentialStore,
   launch: SavedProviderLaunch,
-): Promise<Pick<DriverConfig, 'home' | 'binaryPath' | 'chatGptPlan'>> {
+): Promise<Pick<DriverConfig, 'home' | 'binaryPath' | 'codexSharedHome' | 'chatGptPlan'>> {
   const { chatGptClientId, ...native } = launch
   if (!chatGptClientId) return native
   return {
@@ -121,8 +125,11 @@ export function addSavedProvider(
 ): number {
   const name = input.name.trim()
   if (!name || name.length > 80) throw new Error('Enter an account name from 1 to 80 characters.')
-  if (input.binaryPath?.includes('\0') || input.home?.includes('\0'))
+  if (input.binaryPath?.includes('\0') || input.home?.includes('\0') || input.codexSharedHome?.includes('\0'))
     throw new Error('Provider paths cannot contain a null character.')
+  const codexSharedHome = input.codexSharedHome?.trim() || undefined
+  if (codexSharedHome && (input.kind !== 'codex' || !input.home?.trim() || input.chatGptClientId))
+    throw new Error('A shared Codex session home requires a separate native login home.')
   if (input.chatGptClientId && (input.kind !== 'codex' || input.home || input.binaryPath || !/^oaiapp_[\w-]+$/u.test(input.chatGptClientId)))
     throw new Error('Managed ChatGPT requires a valid registration and its own Codex settings.')
 
@@ -145,7 +152,8 @@ export function addSavedProvider(
     `).all(profileId, input.kind).find(row => accountName(row).toLowerCase() === name.toLowerCase())
     if (named) {
       if (named.binary_path === binaryPath && named.resolved_home === home
-        && providerSettings(named).chatGptClientId === input.chatGptClientId) return named.id
+        && providerSettings(named).chatGptClientId === input.chatGptClientId
+        && providerSettings(named).codexSharedHome === codexSharedHome) return named.id
       throw new Error('That account name already has different launch settings.')
     }
 
@@ -155,7 +163,7 @@ export function addSavedProvider(
     const result = db.query<{ id: number }, [number, DriverKind, string, string | null, string | null]>(`
       INSERT INTO provider_instances (profile_id, driver_kind, config, status, binary_path, resolved_home)
       VALUES (?, ?, ?, 'unknown', ?, ?) RETURNING id
-    `).get(profileId, input.kind, JSON.stringify({ name, chatGptClientId: input.chatGptClientId }), binaryPath, home)
+    `).get(profileId, input.kind, JSON.stringify({ name, chatGptClientId: input.chatGptClientId, codexSharedHome }), binaryPath, home)
     if (!result) throw new Error('Could not save the provider account.')
     return result.id
   }).immediate()

@@ -21,8 +21,9 @@ import type { ApprovalSelection, InputAnswer, ProviderContextUsage, SteeringOutc
 import { codexApproval } from './codex-approval'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { spawn } from 'node:child_process'
-import { codexEnvironment } from './account-environment'
+import { codexAccountArgs, codexEnvironment } from './account-environment'
 import { generateCodexCommitMessage, generateCodexPullRequestText } from './commit-message'
+import { CodexHomeLayoutError, prepareCodexHome } from './codex-home-layout'
 import { parseCodexModelPage } from './codex-models'
 import { parseCodexUsage, routesToNativeCodex } from './codex-usage'
 import { managedChatGptArgs, openManagedChatGptBroker } from './chatgpt/token-broker'
@@ -259,7 +260,7 @@ class CodexInstance implements ProviderInstance {
 
     const generation = this.generation
     const plan = this.config.chatGptPlan
-    const args = ['app-server']
+    const args = [...codexAccountArgs(this.config), 'app-server']
     if (plan) {
       if (!this.config.home) throw new Error('The managed ChatGPT account has no private Codex directory.')
       const broker = await openManagedChatGptBroker(plan.accessToken)
@@ -399,8 +400,12 @@ class CodexInstance implements ProviderInstance {
 
       // Adapted from apps/server/src/provider/CodexProvider.ts at T3 Code
       // 902d369808c5c30ae9b178c6c6f86587b8f4f336. See T3CODE-LICENSE.md.
-      if (!accountResponse.account && accountResponse.requiresOpenaiAuth)
-        return { status: 'unauthenticated', message: 'Run `codex login` on this machine.' }
+      if (!accountResponse.account && accountResponse.requiresOpenaiAuth) {
+        const message = this.config.codexSharedHome
+          ? 'Sign in to the selected Codex home with buddy harness:provider-auth.'
+          : 'Run `codex login` on this machine.'
+        return { status: 'unauthenticated', message }
+      }
       const [models, usage] = await Promise.all([
         includeModels ? this.probeResponse(this.readModels(), 2500).catch(() => undefined) : undefined,
         includeUsage ? this.readUsage(accountResponse.account, accountResponse.requiresOpenaiAuth) : undefined,
@@ -1012,6 +1017,14 @@ export const CodexDriver: Driver = {
   async probe(config: DriverConfig, options = {}): Promise<ProbeResult> {
     const result = await probeBinary(config.binaryPath ?? 'codex')
     if (result.status !== 'ready') return result
+    if (config.codexSharedHome) {
+      try {
+        await prepareCodexHome(config)
+      }
+      catch (error) {
+        return { ...result, status: 'failed', message: error instanceof CodexHomeLayoutError ? error.message : 'Could not prepare the shared Codex session home.' }
+      }
+    }
 
     if (config.chatGptPlan) {
       if (!await config.chatGptPlan.connected())
@@ -1025,6 +1038,7 @@ export const CodexDriver: Driver = {
   },
 
   async create(config: DriverConfig): Promise<ProviderInstance> {
+    if (config.codexSharedHome) await prepareCodexHome(config)
     return new CodexInstance(config)
   },
 }
