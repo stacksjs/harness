@@ -25,6 +25,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ResolvedMcpServer, StartTurnInput } from './types'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
+import { kiroEnvironment } from './account-environment'
 import { probeBinary, runQuiet } from './cli-driver'
 import { createLineReader } from './codex'
 import { EventQueue } from './event-queue'
@@ -238,6 +239,7 @@ interface PendingPermission {
 }
 
 interface AcpSessionBehavior {
+  environment?: (config: DriverConfig) => NodeJS.ProcessEnv
   configure?: (config: DriverConfig) => ReadonlyArray<{ configId: string, value: string }>
   modelConfiguration?: {
     defaultModel: (config: DriverConfig) => Promise<string>
@@ -356,11 +358,14 @@ class AcpInstance implements ProviderInstance {
   private async ensureProcess(): Promise<void> {
     if (this.child) return
 
+    const environment = this.behavior.environment?.(this.config)
+    const key = environment?.KIRO_API_KEY
+    const envKey = key && key.length >= 8 ? JSON.stringify(key).slice(1, -1) : ''
     const child = spawn(this.binary, this.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       cwd: this.config.workspacePath,
       env: {
-        ...process.env,
+        ...(environment ?? process.env),
         ...(this.config.home ? { HOME: this.config.home } : {}),
         ...(this.config.previewOwner ? { [PREVIEW_THREAD_ENV]: this.config.previewOwner } : {}),
       },
@@ -372,7 +377,8 @@ class AcpInstance implements ProviderInstance {
 
     const shouldIgnoreUpdate = this.behavior.createUpdateFilter?.()
     const read = createLineReader((line) => {
-      if (this.child === child) this.onLine(line, shouldIgnoreUpdate)
+      if (this.child === child)
+        this.onLine(envKey ? line.replaceAll(envKey, '[redacted]') : line, shouldIgnoreUpdate)
     })
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => read(chunk))
@@ -990,7 +996,7 @@ function acpOptionOffers(option: AcpSelectOption, value: string): boolean {
 }
 
 export function probeKiroConfigTemplate(binary: string, args: string[], config: DriverConfig): Promise<unknown> {
-  return new AcpInstance(binary, args, { ...config, workspacePath: process.cwd() }, {}).readConfigTemplate()
+  return new AcpInstance(binary, args, { ...config, workspacePath: process.cwd() }, { environment: kiroEnvironment }).readConfigTemplate()
 }
 
 /**

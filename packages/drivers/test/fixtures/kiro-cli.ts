@@ -5,7 +5,10 @@ import { createInterface } from 'node:readline'
 
 const args = process.argv.slice(2).join(' ')
 const home = process.env.HOME
-const account = await Bun.file(join(home, 'account.json')).json()
+const localAccount = Bun.file(join(home, 'account.json'))
+const apiKey = process.env.KIRO_API_KEY
+const keyAccount = typeof kiroKeyFixtures === 'undefined' || !apiKey || !Object.hasOwn(kiroKeyFixtures, apiKey) ? null : kiroKeyFixtures[apiKey]
+const account = keyAccount ?? (await localAccount.exists() ? await localAccount.json() : 'signed-out')
 const record = entry => appendFileSync(join(home, 'calls.jsonl'), JSON.stringify(entry) + '\\n')
 record(args)
 
@@ -19,6 +22,7 @@ else if (args === 'whoami --format json') {
     console.log('Could not read the account')
     process.exitCode = 1
   }
+  else if (keyAccount) console.log('{"accountType":"ApiKey","email":null}')
   else console.log('{"accountType":"IdentityCenter","email":"fixture@example.invalid"}\\nProfile: fixture')
 }
 else if (args === 'chat --list-models --format json') {
@@ -260,7 +264,8 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
         } })
       }
       else {
-        if (params.prompt.some(block => block.type === 'image')) chunk('Image received.')
+        if (keyAccount) chunk('Fixture key account ' + keyAccount.label + '. ' + apiKey)
+        else if (params.prompt.some(block => block.type === 'image')) chunk('Image received.')
         else if (text !== 'Recall fork context.') chunk('ok')
         success(id)
       }

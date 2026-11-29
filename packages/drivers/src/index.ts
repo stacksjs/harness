@@ -9,6 +9,7 @@ export { approvalLabel, CodexDriver, createLineReader, readableError, threadStar
 export { formatConformance, runConformance } from './conformance'
 export type { ConformanceCase, ConformanceReport } from './conformance'
 export { PREVIEW_THREAD_ENV } from './preview-owner'
+export { ensurePrivateDirectory, readPrivateFile, replacePrivateFile } from './private-files'
 export { driverKinds, registry, resolveDriver } from './registry'
 export type {
   CommitMessageInput,

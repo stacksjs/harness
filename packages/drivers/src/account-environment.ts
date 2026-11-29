@@ -50,9 +50,21 @@ export function codexAccountArgs(config: DriverConfig): string[] {
   return config.codexSharedHome ? ['-c', 'cli_auth_credentials_store="file"'] : []
 }
 
-export function nativeProviderAuth(kind: 'claude' | 'codex', config: DriverConfig, action: 'login' | 'logout') {
+export function kiroEnvironment(config: DriverConfig, host: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...host }
+  if (config.home) {
+    env.HOME = config.home
+    if (process.platform === 'win32') env.USERPROFILE = config.home
+  }
+  if (config.kiroApiKey === null) delete env.KIRO_API_KEY
+  else if (config.kiroApiKey !== undefined) env.KIRO_API_KEY = config.kiroApiKey
+  return env
+}
+
+export function nativeProviderAuth(kind: 'claude' | 'codex' | 'kiro', config: DriverConfig, action: 'login' | 'logout') {
   if (kind === 'claude') {
     return { argv: [config.binaryPath ?? 'claude', 'auth', action], env: claudeEnvironment(config) }
   }
+  if (kind === 'kiro') return { argv: [config.binaryPath ?? 'kiro-cli', action], env: kiroEnvironment(config) }
   return { argv: [config.binaryPath ?? 'codex', ...codexAccountArgs(config), action], env: codexEnvironment(config) }
 }

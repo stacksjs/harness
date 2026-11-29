@@ -1,4 +1,5 @@
-import type { Driver, ProviderAgentOption, ProviderModel } from './types'
+import type { Driver, DriverConfig, ProviderAgentOption, ProviderModel } from './types'
+import { kiroEnvironment } from './account-environment'
 import { createAcpDriver, probeKiroConfigTemplate } from './acp'
 import { probeBinary, runQuiet } from './cli-driver'
 
@@ -45,6 +46,7 @@ const transport = createAcpDriver({
   binary,
   acpArgs: () => acpArgs,
   sessionBehavior: {
+    environment: kiroEnvironment,
     oneTimeAutoApproval: true,
     createUpdateFilter: () => {
       // Identity Center fetches its account configuration around session start.
@@ -107,8 +109,10 @@ const transport = createAcpDriver({
     modelConfiguration: {
       defaultModel: async (config) => {
         const executable = config.binaryPath ?? binary
-        if (await accountStatus(executable, config.home) !== 'ready') return modelDefault()
-        const catalog = await runQuiet(executable, modelListArgs, config.home)
+        const environment = kiroEnvironment(config)
+        const auth = await accountStatus(executable, config, environment)
+        if (auth.status !== 'ready') return modelDefault()
+        const catalog = await runQuiet(executable, modelListArgs, undefined, environment)
         return modelDefault(catalog.ok ? readJson(catalog.output) : undefined)
       },
       effortOption: 'effortLevel',
@@ -173,12 +177,23 @@ function readJson(text: string): Record<string, unknown> | undefined {
   }
 }
 
-async function accountStatus(executable: string, home?: string): Promise<'ready' | 'unauthenticated' | 'failed'> {
-  // Identity Center writes a Profile block after its first JSON line.
-  const auth = await runQuiet(executable, ['whoami', '--format', 'json'], home)
+async function accountStatus(executable: string, config: DriverConfig, environment: NodeJS.ProcessEnv): Promise<
+  { status: 'ready', authentication: 'api-key' | 'native-login' } | { status: 'unauthenticated' | 'failed', message: string }
+> {
+  // T3 Code's Kiro status adapter reads only the first JSON line. Identity
+  // Center writes a Profile block afterward. See T3CODE-LICENSE.md.
+  const auth = await runQuiet(executable, ['whoami', '--format', 'json'], undefined, environment)
   const account = readJson(auth.output.trimStart().split('\n', 1)[0] ?? '')
-  if (account?.account === null) return 'unauthenticated'
-  return auth.ok && account ? 'ready' : 'failed'
+  if (account?.account === null) return {
+    status: 'unauthenticated',
+    message: config.kiroApiKey ? 'Update the Kiro API key for this account.' : 'Run `kiro-cli login` to connect your account.',
+  }
+  if (!auth.ok || !account) return { status: 'failed', message: 'Could not read the Kiro CLI account.' }
+  const authentication = (typeof account.accountType === 'string' ? account.accountType === 'ApiKey' : Boolean(environment.KIRO_API_KEY?.trim()))
+    ? 'api-key' : 'native-login'
+  if (config.kiroApiKey && authentication !== 'api-key')
+    return { status: 'failed', message: 'Kiro reported a browser login for this API key account.' }
+  return { status: 'ready', authentication }
 }
 
 function model(id: string, name: string, isDefault: boolean): ProviderModel {
@@ -234,23 +249,23 @@ export const KiroDriver: Driver = {
   ...transport,
   async probe(config, options) {
     const executable = config.binaryPath ?? binary
-    const installed = await probeBinary(executable, config.home)
+    const environment = kiroEnvironment(config)
+    const installed = await probeBinary(executable, undefined, environment)
     if (installed.status !== 'ready') return installed
+    const key = environment.KIRO_API_KEY
+    if (installed.version && key && key.length >= 8) installed.version = installed.version.replaceAll(key, '[redacted]')
 
-    const auth = await accountStatus(executable, config.home)
-    if (auth === 'unauthenticated')
-      return { ...installed, status: 'unauthenticated', message: 'Run `kiro-cli login` to connect your account.' }
-    if (auth === 'failed')
-      return { ...installed, status: 'failed', message: 'Could not read the Kiro CLI account.' }
+    const auth = await accountStatus(executable, config, environment)
+    if (auth.status !== 'ready') return { ...installed, ...auth }
 
     // Listing models while signed out opens a login flow. Probe only after
     // whoami succeeds and expose only the catalog, never identity details.
-    if (!options?.includeModels) return installed
+    if (!options?.includeModels) return { ...installed, ...auth }
     const [available, template] = await Promise.all([
-      runQuiet(executable, modelListArgs, config.home),
+      runQuiet(executable, modelListArgs, undefined, environment),
       probeKiroConfigTemplate(executable, acpArgs, config).catch(() => undefined),
     ])
     const agents = agentCatalog(template)
-    return { ...installed, models: modelCatalog(available.ok ? available.output : ''), ...(agents ? { agents } : {}) }
+    return { ...installed, ...auth, models: modelCatalog(available.ok ? available.output : ''), ...(agents ? { agents } : {}) }
   },
 }

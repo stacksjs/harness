@@ -23,7 +23,7 @@ export function providerConfigPath(workspacePath: string, path: string): string 
 }
 
 /** Run `<binary> --version` to decide installed-or-not, with a timeout. */
-async function probeBinary(binary: string, home?: string): Promise<ProbeResult> {
+async function probeBinary(binary: string, home?: string, environment = process.env): Promise<ProbeResult> {
   return new Promise<ProbeResult>((resolve) => {
     let settled = false
     const finish = (result: ProbeResult): void => {
@@ -36,7 +36,7 @@ async function probeBinary(binary: string, home?: string): Promise<ProbeResult> 
     try {
       child = spawn(binary, ['--version'], {
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: home ? { ...process.env, HOME: home } : process.env,
+        env: home ? { ...environment, HOME: home } : environment,
       })
     }
     catch {
@@ -73,11 +73,11 @@ async function probeBinary(binary: string, home?: string): Promise<ProbeResult> 
  * missing binary resolves `ok: false` rather than throwing, because probes
  * must not crash.
  */
-export function runQuiet(binary: string, args: string[], home?: string): Promise<{ ok: boolean, output: string }> {
+export function runQuiet(binary: string, args: string[], home?: string, environment = process.env): Promise<{ ok: boolean, output: string }> {
   return new Promise((resolve) => {
     const child = spawn(binary, args, {
       stdio: ['ignore', 'pipe', 'ignore'],
-      env: home ? { ...process.env, HOME: home } : process.env,
+      env: home ? { ...environment, HOME: home } : environment,
     })
     let output = ''
     const timer = setTimeout(() => { child.kill(); resolve({ ok: false, output }) }, 5000)

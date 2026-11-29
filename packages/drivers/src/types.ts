@@ -78,6 +78,7 @@ export interface ProbeResult {
   version?: string
   binaryPath?: string
   message?: string
+  authentication?: 'native-login' | 'api-key'
   models?: ProviderModel[]
   agents?: ProviderAgentOption[]
   usage?: ProviderUsage
@@ -183,6 +184,8 @@ export interface DriverConfig {
   previewOwner?: string
   /** Provider account directory. Claude uses CLAUDE_CONFIG_DIR and keeps the host HOME. */
   home?: string
+  /** Host-only Kiro credential. Null isolates a named native login from the host key. */
+  kiroApiKey?: string | null
   /** Shared Codex session storage. The native login remains in home. */
   codexSharedHome?: string
   binaryPath?: string

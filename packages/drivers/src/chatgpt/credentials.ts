@@ -1,43 +1,14 @@
 import type { ChatGptRegistration, ChatGptSession, ChatGptTransport } from './authorization'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import process from 'node:process'
 import { lock } from 'proper-lockfile'
+import { ensurePrivateDirectory, readPrivateFile, replacePrivateFile } from '../private-files'
 import { ChatGptRenewalRequiresSignIn, renewChatGptSession, revokeChatGptSession } from './authorization'
 
 interface StoredChatGptAccount {
   registration: Omit<ChatGptRegistration, 'idToken'>
   session?: ChatGptSession
-}
-
-function missingFile(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
-}
-
-async function readPrivateFile(path: string): Promise<string | null> {
-  try {
-    const info = await lstat(path)
-    if (!info.isFile() || (process.platform !== 'win32' && (info.mode & 0o077)))
-      throw new Error('The ChatGPT credential file is not private.')
-    return await readFile(path, 'utf8')
-  }
-  catch (error) {
-    if (missingFile(error)) return null
-    throw new Error('Could not read the private ChatGPT credential file.')
-  }
-}
-
-async function replacePrivateFile(path: string, value: string, signal: AbortSignal): Promise<void> {
-  const temporary = `${path}.${randomUUID()}.tmp`
-  try {
-    await writeFile(temporary, value, { flag: 'wx', mode: 0o600 })
-    signal.throwIfAborted()
-    await rename(temporary, path)
-  }
-  finally {
-    await unlink(temporary).catch(() => {})
-  }
 }
 
 /** Host filesystem storage. Raw credentials never enter a Harness model or event. */
@@ -50,10 +21,7 @@ export class ChatGptCredentialStore {
   }
 
   private async privateDirectory(): Promise<void> {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 })
-    const directory = await lstat(this.directory)
-    if (!directory.isDirectory() || (process.platform !== 'win32' && (directory.mode & 0o077)))
-      throw new Error('The ChatGPT credential directory is not private.')
+    await ensurePrivateDirectory(this.directory, 'ChatGPT credential')
   }
 
   private async withLease<T>(path: string, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -86,7 +54,7 @@ export class ChatGptCredentialStore {
   }
 
   private async account(path: string, clientId: string): Promise<StoredChatGptAccount | null> {
-    const content = await readPrivateFile(path)
+    const content = await readPrivateFile(path, 'ChatGPT credential')
     if (content === null) return null
     try {
       const account = JSON.parse(content) as StoredChatGptAccount
@@ -107,7 +75,7 @@ export class ChatGptCredentialStore {
   async hostIdentifier(): Promise<string> {
     const path = join(this.directory, 'host-id')
     return this.withLease(path, async (signal) => {
-      const existing = await readPrivateFile(path)
+      const existing = await readPrivateFile(path, 'ChatGPT credential')
       if (existing) return existing.trim()
       const hostId = `urn:uuid:${randomUUID()}`
       await replacePrivateFile(path, `${hostId}\n`, signal)
@@ -128,10 +96,7 @@ export class ChatGptCredentialStore {
   async runtimeHome(clientId: string): Promise<string> {
     const path = this.accountPath(clientId).replace(/\.json$/u, '.codex')
     await this.privateDirectory()
-    await mkdir(path, { recursive: true, mode: 0o700 })
-    const directory = await lstat(path)
-    if (!directory.isDirectory() || (process.platform !== 'win32' && (directory.mode & 0o077)))
-      throw new Error('The managed Codex directory is not private.')
+    await ensurePrivateDirectory(path, 'managed Codex')
     return path
   }
 

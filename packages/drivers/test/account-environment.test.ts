@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
-import { claudeEnvironment, codexEnvironment, nativeProviderAuth } from '../src/account-environment'
+import { claudeEnvironment, codexEnvironment, kiroEnvironment, nativeProviderAuth } from '../src/account-environment'
 
 const workspacePath = resolve('fixture-project')
 
@@ -40,5 +40,17 @@ describe('provider account environments', () => {
       env: { CODEX_HOME: resolve(workspacePath, 'named-account') },
     })
     expect(nativeProviderAuth('codex', config, 'logout').argv).toEqual([config.binaryPath, 'logout'])
+    expect(nativeProviderAuth('kiro', config, 'logout').argv).toEqual([config.binaryPath, 'logout'])
+  })
+
+  it('keeps a named Kiro login separate from inherited and saved API keys', () => {
+    const host = { HOME: '/host-home', KIRO_API_KEY: 'fixture-inherited', PATH: '/host-bin' }
+    const config = { workspacePath, home: resolve(workspacePath, 'kiro-account') }
+    expect(kiroEnvironment({ workspacePath }, host)).toMatchObject(host)
+    expect(kiroEnvironment({ ...config, kiroApiKey: null }, host).KIRO_API_KEY).toBeUndefined()
+    expect(kiroEnvironment({ ...config, kiroApiKey: 'fixture-selected' }, host)).toMatchObject({
+      HOME: config.home, KIRO_API_KEY: 'fixture-selected', PATH: host.PATH,
+    })
+    expect(host.KIRO_API_KEY).toBe('fixture-inherited')
   })
 })
