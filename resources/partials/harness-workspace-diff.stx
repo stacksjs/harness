@@ -1,4 +1,4 @@
-<section id="harness-changes" ref="changesPane" aria-labelledby="harness-changes-title" data-diff hidden :hidden="!diffOpen()" :data-diff-layout="diffLayout() === 'split' ? 'split' : 'stacked'" :data-diff-wrap="diffWrap()">
+<section data-workspace-focus tabindex="-1" id="harness-changes" ref="changesPane" aria-labelledby="harness-changes-title" data-diff hidden :hidden="!diffOpen()" :data-diff-layout="diffLayout() === 'split' ? 'split' : 'stacked'" :data-diff-wrap="diffWrap()">
   <header data-diff-header class="flex flex-wrap gap-1.5 items-center">
     <h2 id="harness-changes-title" class="mr-auto font-semibold text-[13px]">Changes</h2>
     <div data-diff-layout-controls role="group" aria-label="Diff layout">

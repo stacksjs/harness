@@ -91,6 +91,24 @@ export const keybindingCommands: readonly KeybindingCommand[] = [
     defaultWhenAvailable: true,
   },
   {
+    id: 'workspace.focusNext',
+    label: 'Focus next workspace area',
+    description: 'Move keyboard focus to the next visible workspace area.',
+    chord: 'Mod+F6',
+    craftChord: 'F6',
+    scope: 'global',
+    defaultWhenAvailable: true,
+  },
+  {
+    id: 'workspace.focusPrevious',
+    label: 'Focus previous workspace area',
+    description: 'Move keyboard focus to the previous visible workspace area.',
+    chord: 'Mod+Shift+F6',
+    craftChord: 'Shift+F6',
+    scope: 'global',
+    defaultWhenAvailable: true,
+  },
+  {
     id: 'thread.copyReference',
     label: 'Copy thread link',
     description: 'Copy a link to the current thread.',
@@ -268,6 +286,7 @@ const NAMED_KEYS: Record<string, string> = {
   end: 'End',
   pageup: 'PageUp',
   pagedown: 'PageDown',
+  f6: 'F6',
 }
 
 /** Chords the workspace keeps for itself, whatever a stored override says. */
@@ -311,9 +330,9 @@ export function parseChord(text: unknown): Chord | null {
   }
   const key = canonicalKey(keyText)
   if (!key || RESERVED.has(key)) return null
-  // At least one modifier, always: a bare letter would fire while typing in
-  // the composer, and a bare function key is not a chord this app offers.
-  if (!chord.mod && !chord.ctrl && !chord.alt) return null
+  // Bare F6 and Shift+F6 move focus in desktop windows. Ordinary typing
+  // and unmodified editing keys stay outside the shortcut registry.
+  if (key !== 'F6' && !chord.mod && !chord.ctrl && !chord.alt) return null
   chord.key = key
   return chord
 }
@@ -544,7 +563,7 @@ export function chordFromEvent(event: KeyboardEvent): Chord | null {
     alt: event.altKey,
     shift: event.shiftKey,
   }
-  if (!chord.mod && !chord.ctrl && !chord.alt) return null
+  if (key !== 'F6' && !chord.mod && !chord.ctrl && !chord.alt) return null
   return chord
 }
 

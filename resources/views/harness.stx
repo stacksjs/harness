@@ -265,7 +265,7 @@ defineClientPayload({
 @if(codecUrl)
   <link rel="modulepreload" href="{{ codecUrl }}">
 @endif
-<div data-harness-shell @if(workflowThreadPane)data-workflow-thread-pane@endif :data-sidebar-collapsed="sidebarCollapsed()" :data-terminal-keyboard-visible="Boolean(terminalKeyboardViewport())"
+<div data-harness-shell ref="workspaceFocusRootBox" @focusin="rememberWorkspaceFocus" @if(workflowThreadPane)data-workflow-thread-pane@endif :data-sidebar-collapsed="sidebarCollapsed()" :data-terminal-keyboard-visible="Boolean(terminalKeyboardViewport())"
   :style="{ height: workspaceKeyboardViewport() ? workspaceKeyboardViewport() + 'px' : '100dvh',
     position: composerKeyboardTop() ? 'relative' : '', top: composerKeyboardTop() ? composerKeyboardTop() + 'px' : '' }"
   class="flex overflow-hidden h-[100dvh] w-full text-neutral-900 dark:text-neutral-100">
@@ -277,7 +277,7 @@ defineClientPayload({
     the pane by inheritance and worked by luck.
   --}}
   @if(!workflowThreadPane)
-  <aside id="harness-sidebar" ref="sidebarBox" tabindex="-1" aria-label="Workspace navigation" class="shrink-0 border-black/5 border-r dark:border-white/5" data-harness-sidebar :data-open="sidebarOpen() ? 'true' : 'false'" :style="'--harness-sidebar-width: ' + sidebarWidth() + 'px'">
+  <aside data-workspace-focus id="harness-sidebar" ref="sidebarBox" tabindex="-1" aria-label="Workspace navigation" class="shrink-0 border-black/5 border-r dark:border-white/5" data-harness-sidebar :data-open="sidebarOpen() ? 'true' : 'false'" :style="'--harness-sidebar-width: ' + sidebarWidth() + 'px'">
     <div data-navigation-chrome>
       <div data-brand-bar class="flex gap-2 items-center h-11 px-3">
         <a href="/" class="flex gap-2 items-center min-w-0 font-semibold text-sm">
@@ -535,7 +535,7 @@ defineClientPayload({
       <span class="size-4 i-hugeicons-quote-down" aria-hidden="true"></span>
       <span :text="citationTooLong() ? 'Shorten selection' : 'Cite'"></span>
     </button>
-    <div data-transcript :data-tool-visibility="transcriptToolVisibility()" :data-transcript-state="uiState()" ref="transcriptBox" @scroll="trackTranscriptPosition" @click="handleTranscriptControl" @keydown="handleTranscriptKeyboard" tabindex="0" role="region" aria-label="Conversation" class="overflow-y-auto min-w-0 @if(activeSession)h-full@endif">
+    <div @if(activeSession)data-workspace-focus@endif data-transcript :data-tool-visibility="transcriptToolVisibility()" :data-transcript-state="uiState()" ref="transcriptBox" @scroll="trackTranscriptPosition" @click="handleTranscriptControl" @keydown="handleTranscriptKeyboard" tabindex="0" role="region" aria-label="Conversation" class="overflow-y-auto min-w-0 @if(activeSession)h-full@endif">
       {{--
         A blank canvas says the app is broken; an empty state says what to do.
         Typing below is the fastest path, so it is the one named first.
@@ -758,7 +758,7 @@ defineClientPayload({
     @endif
 
     @if(canCompose)
-    <form data-composer :data-steer-ready="canSteer()" :data-session-online="sessionOnline()" @if(initialInputs.length || initialNavigation.archivedAt || (initialFork && initialFork.state !== 'ready'))hidden@endif :hidden="Boolean(terminalKeyboardViewport() || inputRequest() || threadNavigation().archivedAt || forkStatus() !== 'ready')" @submit.prevent="submitComposerPrompt()" @dragover="composerDragOver" @drop="composerFileActions()?.drop($event)" class="grid gap-2 items-end shrink-0">
+    <form data-workspace-focus data-composer :data-steer-ready="canSteer()" :data-session-online="sessionOnline()" @if(initialInputs.length || initialNavigation.archivedAt || (initialFork && initialFork.state !== 'ready'))hidden@endif :hidden="Boolean(terminalKeyboardViewport() || inputRequest() || threadNavigation().archivedAt || forkStatus() !== 'ready')" @submit.prevent="submitComposerPrompt()" @dragover="composerDragOver" @drop="composerFileActions()?.drop($event)" class="grid gap-2 items-end shrink-0">
       <div data-draft-issue hidden :hidden="!draftIssue()">
         <a :href="issueHref(draftIssue())" :text="draftIssue() ? draftIssue().repository + '#' + draftIssue().number : ''"></a>
         <button type="button" @click="removeDraftIssue" :disabled="startPending()" aria-label="Remove issue link" class="harness-icon-button">
@@ -786,7 +786,7 @@ defineClientPayload({
       @include('../partials/harness-composer-terminal-excerpts')
       @include('../partials/harness-composer-citations')
       <textarea
-        data-prompt
+        data-prompt data-workspace-focus-target
         @paste="composerFileActions()?.paste($event)"
         ref="promptBox"
         @keydown="promptKeydown"
@@ -873,7 +873,7 @@ defineClientPayload({
       </div>
     @endif
     @if(activeWorkspaceId && !workflowThreadPane)
-    <section id="harness-terminal" data-terminal hidden :hidden="!termOpen()" :style="{ ...terminalTypographyStyle(), '--terminal-dock-height': terminalHeight() + 'dvh' }" aria-label="Terminal" class="terminal-panel">
+    <section data-workspace-focus tabindex="-1" id="harness-terminal" data-terminal hidden :hidden="!termOpen()" :style="{ ...terminalTypographyStyle(), '--terminal-dock-height': terminalHeight() + 'dvh' }" aria-label="Terminal" class="terminal-panel">
       <div data-terminal-resize role="separator" tabindex="0" aria-label="Resize terminal dock" aria-orientation="horizontal" aria-controls="harness-terminal-output"
         aria-valuemin="22" aria-valuemax="58" :aria-valuenow="String(terminalHeight())" :aria-valuetext="terminalHeight() + '% of window'"
         @keydown="resizeTerminalByKey" @pointerdown="beginTerminalResize" @pointermove="moveTerminalResize" @pointerup="endTerminalResize" @pointercancel="cancelTerminalResize" @lostpointercapture="cancelTerminalResize"></div>
@@ -924,7 +924,7 @@ defineClientPayload({
         :aria-labelledby="activeTerminalGroup() ? 'terminal-tab-' + activeTerminalGroup() : null" :data-direction="terminalDirection()">
         <div :for="pane in visibleTerminalTabs()" :key="pane.key" data-terminal-pane :data-active="pane.key === terminalTabs().activeKey ? 'true' : 'false'">
           <p data-terminal-error role="alert" hidden :hidden="!terminalStates()[pane.key]?.error" :text="terminalStates()[pane.key]?.error || ''" class="px-3 py-2 text-red-300 text-sm"></p>
-          <div role="group" :data-terminal-host="pane.key" :aria-label="(terminalStates()[pane.key]?.shell || 'Terminal') + ' ' + pane.number + ' input and output'"
+          <div :data-workspace-focus-target="terminalTabs().activeKey === pane.key ? 'true' : null" role="group" :data-terminal-host="pane.key" :aria-label="(terminalStates()[pane.key]?.shell || 'Terminal') + ' ' + pane.number + ' input and output'"
             :data-cursor-paused="(!sessionOnline() || terminalStates()[pane.key]?.reconnecting || terminalStates()[pane.key]?.exited || terminalStates()[pane.key]?.error) ? 'true' : 'false'"
             :data-keyboard-focus="(terminalKeyboardOpen() && terminalTabs().activeKey === pane.key) ? 'true' : 'false'"
             @focus="focusTerminalInput(pane.key)" @blur="blurTerminalInput($event)" @keydown="termKeydown(pane, $event)" @paste="pasteTerminalEvent(pane.key, $event)"
@@ -999,7 +999,7 @@ defineClientPayload({
     @if(!workflowThreadPane && (draftProject || activeSession || draftWithoutProject))
       <button type="button" data-workspace-actions-scrim hidden tabindex="-1" :hidden="!workspaceActionsOpen()" @click="closeWorkspaceActions" aria-label="Close workspace actions"></button>
       <aside data-workspace-rail aria-label="Workspace tools">
-        <div id="harness-workspace-actions" data-workspace-actions :data-open="workspaceActionsOpen() ? 'true' : 'false'">
+        <div data-workspace-focus tabindex="-1" id="harness-workspace-actions" data-workspace-actions :data-open="workspaceActionsOpen() ? 'true' : 'false'">
           @if(workspaceName || activeScratchSession || draftWithoutProject)
             <div data-workspace-context>
               <span class="inline-block size-4 i-hugeicons-folder-01" aria-hidden="true"></span>
@@ -1105,15 +1105,15 @@ defineClientPayload({
           <span class="inline-block size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
         </button>
       </div>
-      <input data-thread-search-input ref="threadSearchInputBox" type="search" maxlength="120" role="combobox" aria-label="Search thread titles and messages" aria-controls="thread-search-list" aria-autocomplete="list" aria-expanded="false" :aria-expanded="threadSearchResults().length ? 'true' : 'false'" :aria-activedescendant="selectedThreadSearchId()" @input="queueThreadSearch" @compositionend="queueThreadSearch" @keydown="threadSearchKeydown" autocomplete="off" placeholder="Search titles, projects, and messages" class="px-3 py-2 w-full text-[14px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-[8px] dark:border-white/20" />
+      <input data-thread-search-input ref="threadSearchInputBox" type="search" maxlength="120" role="combobox" aria-label="Search thread titles and messages" aria-controls="thread-search-list" aria-autocomplete="list" aria-expanded="false" :aria-expanded="threadSearchChoices().length ? 'true' : 'false'" :aria-activedescendant="selectedThreadSearchId()" @input="queueThreadSearch" @compositionend="queueThreadSearch" @keydown="threadSearchKeydown" autocomplete="off" placeholder="Search titles, projects, and messages" class="px-3 py-2 w-full text-[14px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-[8px] dark:border-white/20" />
       <p role="status" :hidden="!threadSearchStatus()" :text="threadSearchStatus()" class="mt-2 text-[12px] text-neutral-600 dark:text-neutral-300"></p>
       <div data-share-commands :hidden="!showShareCommand('copy prompt link') && !showShareCommand('copy prompt link with repo and model', true) && !showShareCommand('copy thread link', false, true)">
         <button type="button" @click="copyDraftPromptLink($event)" :hidden="!showShareCommand('copy prompt link')">Copy prompt link</button>
         <button type="button" @click="copyDraftPromptLink($event, true)" :hidden="!showShareCommand('copy prompt link with repo and model', true)">Copy prompt link with repo and model</button>
         <button type="button" @click="copyThreadLink($event)" :hidden="!showShareCommand('copy thread link', false, true)">Copy thread link</button>
       </div>
-      <ul id="thread-search-list" data-thread-search-list ref="threadSearchListBox" role="listbox" aria-label="Matching threads" :hidden="!threadSearchResults().length" class="overflow-y-auto mt-2">
-        <li :for="(result, index) in threadSearchResults()" :key="result.id" :id="'thread-search-result-' + result.id" data-thread-search-option role="option" :aria-selected="threadSearchIndex() === index ? 'true' : 'false'" @click="chooseThreadSearchResult(result)" class="px-3 py-2 rounded-[6px] cursor-pointer">
+      <ul id="thread-search-list" data-thread-search-list ref="threadSearchListBox" role="listbox" aria-label="Matching threads" :hidden="!threadSearchChoices().length" class="overflow-y-auto mt-2">
+        <li :for="(result, index) in threadSearchChoices()" :key="result.id" :id="'thread-search-result-' + result.id" data-thread-search-option role="option" :aria-selected="threadSearchIndex() === index ? 'true' : 'false'" @click="chooseThreadSearchResult(result)" class="px-3 py-2 rounded-[6px] cursor-pointer">
           <div class="flex gap-2 items-center justify-between">
             <span class="min-w-0 font-medium text-[13px] truncate" :text="result.title"></span>
             <span class="max-w-[40%] text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="result.project"></span>
@@ -1249,7 +1249,7 @@ defineClientPayload({
   --}}
   <dialog data-settings-modal ref="settingsDialogBox" aria-labelledby="harness-settings-title" @click.self="closeSettings" @cancel="cancelSettings" class="m-auto p-0 text-neutral-900 dark:text-neutral-100 bg-white dark:bg-neutral-900 border border-black/10 dark:border-white/15 shadow-xl">
     <div data-settings-shell>
-      <nav data-settings-navigation aria-label="Settings sections">
+      <nav data-workspace-focus tabindex="-1" data-settings-navigation aria-label="Settings sections">
         @foreach(settingsSections as section)
           <button type="button" data-settings-target="{{ section.id }}" aria-label="{{ section.label }}" title="{{ section.label }}" :hidden="!settingsMatches('{{ section.id }}')" :aria-current="settingsSelection() === '{{ section.id }}' ? 'page' : null" @click="jumpToSettings('{{ section.id }}')">
             <span class="inline-block size-4 {{ section.icon }}" aria-hidden="true"></span>
@@ -1268,10 +1268,10 @@ defineClientPayload({
         </button>
       </header>
       <p data-keybinding-status role="status" aria-live="polite" class="m-0 text-[12px] text-neutral-600 dark:text-neutral-300" :hidden="settingsSelection() !== 'keybindings'" :text="keybindingStatus()"></p>
-      <div data-settings-panel ref="settingsPanelBox">
+      <div data-workspace-focus tabindex="-1" data-settings-panel ref="settingsPanelBox">
       <p data-settings-error role="alert" :hidden="!settingsSaveError()" :text="settingsSaveError()" class="mb-2 text-[12px] text-red-700 dark:text-red-300"></p>
       <section :hidden="settingsSelection() !== 'chat'" data-settings-pane>
-        <h3 data-settings-section="chat" tabindex="-1">Composer</h3>
+        <h3 data-workspace-focus-target data-settings-section="chat" tabindex="-1">Composer</h3>
         <div data-settings-fields>
           <div data-settings-field>
             <div>
@@ -1339,7 +1339,7 @@ defineClientPayload({
         </div>
       </section>
       <section :hidden="settingsSelection() !== 'notifications'" data-settings-pane>
-        <h3 data-settings-section="notifications" tabindex="-1">Notifications</h3>
+        <h3 data-workspace-focus-target data-settings-section="notifications" tabindex="-1">Notifications</h3>
         <p class="mt-2 text-[13px] text-neutral-600 dark:text-neutral-300">Choose how this client alerts you when a thread finishes, fails, or needs a response.</p>
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between py-2 text-[13px]">
           <label for="harness-thread-notification-mode">Thread notifications</label>
@@ -1360,7 +1360,7 @@ defineClientPayload({
         </div>
       </section>
       <section :hidden="settingsSelection() !== 'appearance'" data-settings-pane>
-        <h3 data-settings-section="appearance" tabindex="-1">Appearance</h3>
+        <h3 data-workspace-focus-target data-settings-section="appearance" tabindex="-1">Appearance</h3>
         <AppearancePicker v-model:value="appearancePreference" label="Appearance" :options="[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'auto', label: 'System' }]" />
         @include('../partials/harness-terminal-appearance')
         <fieldset class="mt-5 p-0 border-0">
@@ -1378,7 +1378,7 @@ defineClientPayload({
         keeps a loopback origin and a paired remote one independent.
       --}}
       <section :hidden="settingsSelection() !== 'keybindings'" data-settings-pane>
-        <h3 data-settings-section="keybindings" tabindex="-1">Keyboard</h3>
+        <h3 data-workspace-focus-target data-settings-section="keybindings" tabindex="-1">Keyboard</h3>
         <p class="mb-3 text-[12px] text-neutral-600 dark:text-neutral-300">Shortcuts apply to this browser only. Use Change to record a shortcut, or Unassign to free it for another command.</p>
         <ul data-keybinding-list class="my-0 list-none">
           <li :for="binding in visibleKeybindings()" :key="binding.id" :data-keybinding-row="binding.id" class="flex flex-wrap gap-3 items-center py-2 border-b border-black/5 dark:border-white/10">
@@ -1398,7 +1398,7 @@ defineClientPayload({
         <button type="button" data-keybinding-reset-all :disabled="!keybindingOverridden()" @click="resetAllKeybindings" class="mt-3 px-3 py-1 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15 disabled:opacity-40">Reset all shortcuts</button>
       </section>
       <section :hidden="settingsSelection() !== 'general'" data-settings-pane>
-      <h3 data-settings-section="general" tabindex="-1">General</h3>
+      <h3 data-workspace-focus-target data-settings-section="general" tabindex="-1">General</h3>
       <div data-settings-fields>
         <div data-settings-field>
           <label for="settings-driver">Agent for new sessions</label>
@@ -1450,7 +1450,7 @@ defineClientPayload({
       <p data-project-settings-note :hidden="!projectSettingsId" :text="projectSettingsNote()" class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-300"></p>
       </section>
       <section :hidden="settingsSelection() !== 'projects'" data-settings-pane>
-      <h3 data-settings-section="projects" tabindex="-1">Projects</h3>
+      <h3 data-workspace-focus-target data-settings-section="projects" tabindex="-1">Projects</h3>
       {{--
         What the open project covers on this host, read from its disk when the
         section opens. The composer's worktree panel asks the same endpoint for
@@ -1469,7 +1469,7 @@ defineClientPayload({
       <p data-repository-layout :hidden="!projectRepositoryLayout()" class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-300">This project lays its own worktrees out with the command in its t3.json, so a thread here starts from the Harness host.</p>
       </section>
       <section :hidden="settingsSelection() !== 'threads'" data-settings-pane>
-        <h3 data-settings-section="threads" tabindex="-1">Threads</h3>
+        <h3 data-workspace-focus-target data-settings-section="threads" tabindex="-1">Threads</h3>
         <div data-settings-fields>
           <label data-settings-field for="settings-auto-settle" class="min-h-11 cursor-pointer">
             <span>Auto-settle inactive threads</span>
@@ -1485,7 +1485,7 @@ defineClientPayload({
         @include('../partials/harness-snooze-settings')
       </section>
       <section :hidden="settingsSelection() !== 'providers'" data-settings-pane>
-      <h3 data-settings-section="providers" tabindex="-1">Providers</h3>
+      <h3 data-workspace-focus-target data-settings-section="providers" tabindex="-1">Providers</h3>
       {{--
         One row per agent CLI, filled by the same `/drivers` probe that
         annotates the pickers. "Log in" runs the CLI's own login flow in the
@@ -1650,7 +1650,7 @@ defineClientPayload({
 
       </section>
       <section :hidden="settingsSelection() !== 'access'" data-settings-pane>
-      <h3 data-settings-section="access" tabindex="-1">Access</h3>
+      <h3 data-workspace-focus-target data-settings-section="access" tabindex="-1">Access</h3>
       @if(devices.length)
         <ul class="mb-2">
           @foreach(devices as device)
@@ -1675,7 +1675,7 @@ defineClientPayload({
 
       </section>
       <section :hidden="settingsSelection() !== 'archived'" data-settings-pane>
-      <h3 data-settings-section="archived" tabindex="-1">Archived threads</h3>
+      <h3 data-workspace-focus-target data-settings-section="archived" tabindex="-1">Archived threads</h3>
       @if(archivedThreads.length)
         <ul data-archived-threads class="my-0 list-none">
           @foreach(archivedThreads as archived)
@@ -3348,6 +3348,7 @@ defineClientPayload({
     try {
       const module = await import(codecUrl)
       keyboard = module
+      workspaceFocus = module.createWorkspaceFocus()
       readKeyboardStore(craftMenuReady())
       // Announced on the document, because "the chords work now" is not
       // visible on screen: a test, or a person watching, otherwise cannot
@@ -3475,8 +3476,30 @@ defineClientPayload({
   const sharedPromptNotice = state('')
   const threadIssues = state(initialLinkedIssues)
   const missingTurnLink = state(false)
+  const workspaceFocusRoot = useRef('workspaceFocusRootBox')
+  let workspaceFocus
+  function rememberWorkspaceFocus(event) {
+    workspaceFocus?.remember(event.target)
+  }
+
+  function moveWorkspaceFocus(direction) {
+    const root = workspaceFocusRoot.current
+    const settings = settingsDialogRef.current
+    return root && workspaceFocus?.move(root, direction, settings?.open ? settings : undefined)
+  }
+
+  const focusSearchCommands = derived(() => {
+    const query = shareSearch().toLowerCase()
+    if (!query.startsWith('focus')) return []
+    const words = query.split(/\s+/)
+    return [
+      { id: 'focus-next', title: 'Focus next workspace area', focusDirection: 1 },
+      { id: 'focus-previous', title: 'Focus previous workspace area', focusDirection: -1 },
+    ].filter(command => words.every(word => command.title.toLowerCase().includes(word)))
+  })
+  const threadSearchChoices = derived(() => [...focusSearchCommands(), ...threadSearchResults()])
   const selectedThreadSearchId = derived(() => {
-    const id = threadSearchResults()[threadSearchIndex()]?.id
+    const id = threadSearchChoices()[threadSearchIndex()]?.id
     return id === undefined ? undefined : `thread-search-result-${id}`
   })
   const transcriptRef = useRef('transcriptBox')
@@ -5591,7 +5614,7 @@ defineClientPayload({
   async function searchThreadResults(query) {
     const request = new AbortController()
     threadSearchRequest = request
-    threadSearchStatus.set('Searching…')
+    if (!focusSearchCommands().length) threadSearchStatus.set('Searching…')
     try {
       const params = new URLSearchParams({ profile: String(activeProfile), q: query })
       const response = await fetch(`/threads/search?${params}`, { signal: request.signal })
@@ -5599,16 +5622,17 @@ defineClientPayload({
       const { results } = await response.json()
       if (request.signal.aborted) return
       threadSearchResults.set(results)
-      threadSearchStatus.set(results.length ? '' : 'No matching threads.')
+      threadSearchStatus.set(results.length || focusSearchCommands().length ? '' : 'No matching threads.')
     }
     catch {
-      if (!request.signal.aborted) threadSearchStatus.set('Could not search threads. Try again.')
+      if (!request.signal.aborted && !focusSearchCommands().length) threadSearchStatus.set('Could not search threads. Try again.')
     }
   }
 
   function chooseThreadSearchResult(result) {
     if (!result) return
     closeThreadSearch()
+    if (result.focusDirection) { moveWorkspaceFocus(result.focusDirection); return }
     navigate(`/s/${result.id}${result.turnId ? `#turn-${result.turnId}` : ''}`)
   }
 
@@ -5620,7 +5644,7 @@ defineClientPayload({
       closeThreadSearch()
       return
     }
-    const results = threadSearchResults()
+    const results = threadSearchChoices()
     if (results.length === 0) {
       const command = threadSearchDialog.current?.querySelector('[data-share-commands]:not([hidden]) button:not([hidden])')
       if (event.key === 'Enter' && command) {
@@ -9104,6 +9128,10 @@ defineClientPayload({
       }
       return
     }
+    if (command === 'workspace.focusNext' || command === 'workspace.focusPrevious') {
+      if (!event.repeat && !composerFileMenu() && moveWorkspaceFocus(command === 'workspace.focusNext' ? 1 : -1)) event.preventDefault()
+      return
+    }
     const editable = event.target?.closest?.('textarea, input, [contenteditable="true"]')
     if (command === 'composer.stash' && stashReady() && promptRef.current?.form && !promptRef.current.form.hidden
       && !threadUndoBlocked() && !editingFollowUp() && (!editable || editable === promptRef.current)) {
@@ -9254,7 +9282,7 @@ defineClientPayload({
     }
     if (terminalClipboardNotice()) terminalClipboardNotice.set('')
     const command = matchedCommand(event, true)
-    if (command === 'settings.open') return
+    if (command === 'settings.open' || command === 'workspace.focusNext' || command === 'workspace.focusPrevious') return
     if (!command) {
       terminalController()?.keydown(tab, event)
       return

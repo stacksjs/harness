@@ -258,6 +258,21 @@ describe('stored overrides', () => {
 describe('matching a keypress', () => {
   const bindings = defaultKeybindings()
 
+  it('cycles workspace focus in browsers and Craft, including from terminal input', () => {
+    const bare = press({ code: 'F6', key: 'F6' })
+    const forward = press({ code: 'F6', key: 'F6', ctrl: true })
+    const backward = press({ code: 'F6', key: 'F6', shift: true })
+    const native = { apple: true, craft: true, terminalFocus: true }
+    expect(chordText(parseChord('Shift+f6')!)).toBe('Shift+F6')
+    expect(matchCommand(bindings, bare)).toBeNull()
+    expect(matchCommand(bindings, forward, { terminalFocus: true })).toBe('workspace.focusNext')
+    expect(matchCommand(defaultKeybindings(native), bare, native)).toBe('workspace.focusNext')
+    expect(matchCommand(defaultKeybindings(native), backward, native)).toBe('workspace.focusPrevious')
+    const overridden = resolveKeybindings({ 'workspace.focusNext': 'Alt+F6' })
+    expect(matchCommand(overridden.bindings, forward)).toBeNull()
+    expect(matchCommand(overridden.bindings, press({ code: 'F6', key: 'F6', alt: true }))).toBe('workspace.focusNext')
+  })
+
   it('accepts either primary modifier and rejects both at once', () => {
     expect(matchCommand(bindings, press({ code: 'KeyK', key: 'k', meta: true }))).toBe('thread.search')
     expect(matchCommand(bindings, press({ code: 'KeyK', key: 'k', ctrl: true }))).toBe('thread.search')

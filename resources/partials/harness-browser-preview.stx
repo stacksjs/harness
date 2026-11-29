@@ -1,4 +1,4 @@
-<section id="harness-browser-preview" data-browser-pane ref="browserPreviewPaneBox" aria-labelledby="browser-preview-title" hidden :hidden="!browserPreviewOpen()">
+<section data-workspace-focus tabindex="-1" id="harness-browser-preview" data-browser-pane ref="browserPreviewPaneBox" aria-labelledby="browser-preview-title" hidden :hidden="!browserPreviewOpen()">
   <header class="flex gap-1 items-center px-2 py-1">
     <h2 id="browser-preview-title" class="sr-only">Browser</h2>
     <div data-preview-tabs class="flex-1 min-w-0" role="group" aria-label="Browser tabs">

@@ -3418,6 +3418,31 @@ try {
   check('reloading after sidebar file drop restores exactly one attachment', await file.count() === 1)
   await dropPage.goto(sourceUrl)
   check('sidebar file drop leaves the source composer clean', await dropPage.locator('[data-composer-file]').count() === 0)
+  await dropPage.locator('html[data-harness-keyboard="ready"]').waitFor({ state: 'attached' })
+  const focusedThread = dropPage.locator(`[data-sidebar-item][href="/s/${sessionId}"]:visible`).first()
+  await focusedThread.focus()
+  await dropPage.keyboard.press('Control+F6')
+  await dropPage.waitForFunction(() => document.activeElement?.matches('[data-transcript]'))
+  await dropPage.keyboard.press('Control+F6')
+  await dropPage.waitForFunction(() => document.activeElement?.matches('[data-prompt]'))
+  const attach = dropPage.getByRole('button', { name: 'Attach files', exact: true })
+  await attach.focus()
+  await dropPage.keyboard.press('Control+Shift+F6')
+  await dropPage.waitForFunction(() => document.activeElement?.matches('[data-transcript]'))
+  await dropPage.keyboard.press('Control+F6')
+  check('workspace focus shortcuts restore the last composer control',
+    await attach.evaluate(button => button === document.activeElement))
+  await dropPage.keyboard.press('Control+k')
+  const search = dropPage.getByRole('combobox', { name: 'Search thread titles and messages' })
+  await search.fill('focus previous')
+  await dropPage.getByRole('option', { name: 'Focus previous workspace area', exact: true }).waitFor()
+  await dropPage.keyboard.press('Control+F6')
+  check('the search dialog retains focus while it is open', await search.evaluate(input => input === document.activeElement))
+  await search.press('Enter')
+  await dropPage.locator('dialog[data-thread-search]').waitFor({ state: 'hidden' })
+  check('the palette focus action moves focus to a workspace area',
+    await dropPage.evaluate(() => Boolean(document.activeElement?.closest('[data-workspace-focus]'))))
+
 }
 finally { await sidebarDropContext.close() }
 
@@ -7698,6 +7723,13 @@ try {
     await clonePage.locator('[data-pr-patch][aria-label="Patch for report.txt"]').getByText('+Report fixture', { exact: false }).waitFor()
     await clonePage.setViewportSize({ width: 1280, height: 800 })
     await reviewList.waitFor()
+    const reviewHeading = clonePage.locator('#pr-detail-title')
+    await reviewHeading.focus()
+    await clonePage.keyboard.press('Control+F6')
+    await clonePage.waitForFunction(() => document.activeElement?.matches('[data-pr-filters] input[type="search"]'))
+    await clonePage.keyboard.press('Control+Shift+F6')
+    check('workspace focus shortcuts cycle between pull request search and review',
+      await reviewHeading.evaluate(heading => heading === document.activeElement))
     await capture('pull-requests-code-1280x800', clonePage)
     const viewedFile = clonePage.getByRole('button', { name: 'Viewed report.txt' })
     await clonePage.locator('[data-pr-viewed-form] button[aria-disabled="false"]').waitFor()

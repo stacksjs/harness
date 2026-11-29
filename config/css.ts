@@ -316,7 +316,11 @@ const RESPONSIVE_SHELL = `
   [data-draft-worktree] select, [data-draft-worktree] fieldset label { min-height: 44px; }
 }
 [data-transcript] { padding-inline: var(--workspace-gutter); padding-block: var(--harness-transcript-top, 24px) 16px; }
-[data-transcript]:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: -2px; }
+[data-workspace-focus]:focus-visible,
+[data-workspace-focus-target]:not(textarea):focus-visible,
+[data-settings-navigation] button:focus-visible {
+  outline: 2px solid var(--workspace-accent); outline-offset: -2px;
+}
 [data-transcript] > :is([data-turn], [data-follow-ups]) { max-width: var(--workspace-content); margin-inline: auto; }
 [data-jump-to-latest] { flex: none; align-self: center; min-height: 32px; margin-block: 4px; }
 [data-jump-to-latest]:hover { background: var(--workspace-hover); }

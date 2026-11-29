@@ -1,4 +1,4 @@
-<section id="harness-workspace-files" data-files aria-labelledby="workspace-files-title" hidden :hidden="!workspaceFilesOpen()" :data-file-selected="Boolean(workspaceFileSelected())">
+<section data-workspace-focus tabindex="-1" id="harness-workspace-files" data-files aria-labelledby="workspace-files-title" hidden :hidden="!workspaceFilesOpen()" :data-file-selected="Boolean(workspaceFileSelected())">
   <header data-workspace-files-header class="flex gap-2 items-center justify-between px-3 py-1.5">
     <h2 id="workspace-files-title" class="font-semibold text-[13px]">Files</h2>
     <div class="flex gap-1 items-center">

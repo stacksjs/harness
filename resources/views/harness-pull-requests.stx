@@ -796,8 +796,33 @@ const matchingLabelIds = derived(() => {
 </script>
 @endif
 <script client>
+import { createWorkspaceFocus } from '../../packages/server/src/browser-workspace-focus'
+import { matchCommand, resolveKeybindings } from '../../packages/server/src/keybindings'
+import { KEYBINDINGS_KEY } from '../../packages/server/src/keybindings-store'
 import { pullRequestLiveSearch } from '../client/pull-request-live-search'
 import { initialSavedViews, pullRequestViews, savedViewsMenu } from '../client/saved-views'
+
+const prFocusRoot = useRef('prFocusRoot')
+const prFocus = createWorkspaceFocus()
+const prDesktop = useNativeDesktop()
+const prKeyboardOverrides = useLocalStorage(KEYBINDINGS_KEY, null)
+const prAppleKeyboard = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent)
+const prKeyboard = derived(() => {
+  const platform = { apple: prAppleKeyboard, craft: Boolean(prDesktop()) }
+  return { platform, bindings: resolveKeybindings(prKeyboardOverrides(), platform).bindings }
+})
+
+function focusPrArea(event) {
+  if (event.defaultPrevented || event.repeat || prFiltersMenu.current?.open) return
+  const root = prFocusRoot.current
+  const { bindings, platform } = prKeyboard()
+  const command = matchCommand(bindings, event, platform)
+  if (root && (command === 'workspace.focusNext' || command === 'workspace.focusPrevious')
+    && prFocus.move(root, command === 'workspace.focusNext' ? 1 : -1)) event.preventDefault()
+}
+function rememberPrFocus(event) {
+  prFocus.remember(event.target)
+}
 
 const currentSavedPrScope = state(@json(savedViewScope))
 const savedViewTitle = 'PR view'
@@ -848,6 +873,9 @@ onMount(() => {
     }, value => prSearchPending.set(value), message => prSearchStatus.set(message), @json({ page, through }))
   }
   listViews.mount()
+  const root = prFocusRoot.current
+  if (root?.ownerDocument.activeElement === root.ownerDocument.body)
+    root.querySelector('[data-pr-workspace-detail] [data-workspace-focus-target]')?.focus()
 })
 
 useEventListener('storage', listViews.storageChanged)
@@ -871,7 +899,7 @@ function prFiltersKeydown(event) {
   prFiltersTrigger.current?.focus()
 }
 </script>
-<main data-harness-shell data-pr-workspace class="h-[100dvh] w-full text-neutral-900 dark:text-neutral-100" @click="livePrSearch?.rememberNavigation($event)">
+<main ref="prFocusRoot" @focusin="rememberPrFocus" @keydown="focusPrArea" data-harness-shell data-pr-workspace class="h-[100dvh] w-full text-neutral-900 dark:text-neutral-100" @click="livePrSearch?.rememberNavigation($event)">
   <header data-pr-workspace-header>
     <a href="{{ backHref }}" data-pr-back>
       <span class="inline-block size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>Workspace
@@ -880,7 +908,7 @@ function prFiltersKeydown(event) {
   </header>
   @if(attentionCodecUrl)@include('../partials/harness-route-attention')@endif
   <div data-pr-workspace-columns data-detail="{{ hasDetail }}">
-    <section aria-label="Pull request list" data-pr-workspace-list @scroll="livePrSearch?.listScrolled()">
+    <section data-workspace-focus tabindex="-1" aria-label="Pull request list" data-pr-workspace-list @scroll="livePrSearch?.listScrolled()">
       <form method="get" action="/pull-requests" data-pr-filters @submit="livePrSearch?.submit($event)">
         @foreach(listSelectionFields as pair)
           <input type="hidden" name="{{ pair[0] }}" value="{{ pair[1] }}">
@@ -889,7 +917,7 @@ function prFiltersKeydown(event) {
           <label data-pr-search class="relative">
             <span class="sr-only">Search pull requests</span>
             <span class="i-hugeicons-search-01" aria-hidden="true"></span>
-            <input ref="prSearchInput" type="search" name="q" placeholder="Search or label:bug" maxlength="200" value="{{ search }}" aria-describedby="pr-search-syntax"
+            <input data-workspace-focus-target ref="prSearchInput" type="search" name="q" placeholder="Search or label:bug" maxlength="200" value="{{ search }}" aria-describedby="pr-search-syntax"
               enterkeyhint="search" autocapitalize="none" spellcheck="false"
               @input="livePrSearch?.input($event)" @keydown="livePrSearch?.keydown($event)"
               @compositionstart="livePrSearch?.startComposition()" @compositionend="livePrSearch?.endComposition()">
@@ -1044,13 +1072,13 @@ function prFiltersKeydown(event) {
       </div>
     </section>
     @if(hasDetail)
-      <section aria-labelledby="pr-detail-title" data-pr-workspace-detail>
+      <section data-workspace-focus tabindex="-1" aria-labelledby="pr-detail-title" data-pr-workspace-detail>
         <div data-pr-detail-heading>
           <a href="{{ listHref }}" data-pr-back>Back to list</a>
           @if(selected?.title)
             <span data-pr-detail-repo>{{ selected.repository }} <span data-pr-number>#{{ selected.number }}</span></span>
           @endif
-          <h2 id="pr-detail-title" tabindex="-1">{{ detailTitle }}</h2>
+          <h2 id="pr-detail-title" data-workspace-focus-target tabindex="-1">{{ detailTitle }}</h2>
           @if(selected?.title)
             <p data-pr-detail-meta>
               <strong data-pr-state="{{ selected.status }}">{{ selected.status }}</strong>
