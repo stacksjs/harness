@@ -8595,8 +8595,9 @@ mkdirSync(scopedDocsFolder)
 if (harness.engine.current.settings.defaultDriver !== 'claude')
   await harness.engine.dispatch({ id: 'project-scope-host', at: Date.now(), command: { type: 'settings.update', changes: { defaultDriver: 'claude' } } })
 for (const [id, path] of [['project-scope-service', scopedServiceFolder], ['project-scope-docs', scopedDocsFolder]] as const) {
-  await harness.engine.dispatch({ id, at: Date.now(), command: { type: 'workspace.add', profileId: derivedId(ledgerProfile), path } })
-  await harness.engine.dispatch({ id: `${id}-trust`, at: Date.now(), command: { type: 'workspace.trust', workspaceId: derivedId(id), trusted: true } })
+  await harness.engine.dispatch({
+    id, at: Date.now(), command: { type: 'workspace.register', profileId: derivedId(ledgerProfile), path, trusted: true },
+  })
 }
 const scopedService = derivedId('project-scope-service')
 const scopedDocs = derivedId('project-scope-docs')
