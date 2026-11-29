@@ -693,18 +693,39 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
   async function importProjectHistory(workspace: { id: number, path: string, profileId: number }) {
     const { scanProjectThreadImport } = await import('./project-history-import')
+    const { nativeHistoryScope, nativeImportedConversation } = await import('./native-history-scope')
     const { threads, skipped, incomplete } = await scanProjectThreadImport(
       projectHistorySources(workspace.profileId), workspace.path, AbortSignal.timeout(10_000),
     )
+    const saved = savedProviders.list(workspace.profileId, workspace.path)
+    const historyAccounts = new Map(await Promise.all((['claude', 'codex', 'pi'] as const).map(async (kind) => {
+      const accounts = [{ id: undefined, launch: undefined }, ...saved.filter(account => account.kind === kind)]
+      const scopes = await Promise.all(accounts.map(async ({ id, launch }) => ({
+        providerInstanceId: id, scope: await nativeHistoryScope(kind, workspace.path, launch),
+      })))
+      return [kind, scopes] as const
+    })))
     const sessions: number[] = []
     for (const thread of threads) {
+      const binding = await nativeImportedConversation(thread.candidate, workspace.path, historyAccounts.get(thread.provider) ?? [])
       const current = engine.current.workspaces.get(workspace.id)
       if (closing || !current?.trusted || current.path !== workspace.path || current.profileId !== workspace.profileId)
         throw new InvalidCommand('The project changed during import. Check its trust settings and try again.')
+      const existing = binding && [...engine.current.sessions.values()].find(session => session.workspaceId === workspace.id
+        && session.driverKind === thread.provider && session.providerInstanceId === binding.providerInstanceId
+        && session.providerSessionId === binding.native.sessionId)
+      if (existing) {
+        sessions.push(existing.id)
+        continue
+      }
       const digest = new Bun.CryptoHasher('sha256').update(JSON.stringify([workspace.id, thread.provider, thread.id])).digest('hex')
       const result = await engine.dispatchInternal({
         id: 'history_import_' + digest, at: Date.now(),
-        command: { type: 'thread.history.import', workspaceId: workspace.id, driverKind: thread.provider, history: thread.history },
+        command: {
+          type: 'thread.history.import', workspaceId: workspace.id, driverKind: thread.provider,
+          providerInstanceId: binding?.providerInstanceId,
+          history: { ...thread.history, ...(binding && { native: binding.native }) },
+        },
       })
       if (!result.replayed) broadcast(result.events)
       const created = result.events.find(event => event.payload.type === 'session.created')

@@ -6,7 +6,7 @@
  * states, and the whole reason for keeping a log evaporates.
  */
 
-import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
+import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
 import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
@@ -48,6 +48,7 @@ export interface SessionState {
   reasoningEffort?: string
   kiroAgent?: string
   providerSessionId: string
+  importedNative?: ImportedNativeConversation
   /** Last confirmed native conversation and coverage for each provider account. */
   providerConversations?: Record<string, ProviderConversation>
   handoff?: { afterTurnId: number, pending: boolean, resumeNative?: true, deferredTurnId?: number }
@@ -624,7 +625,8 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.codexTurnOptions ? { codexTurnOptions: p.codexTurnOptions } : {}),
         ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
         ...(p.kiroAgent ? { kiroAgent: p.kiroAgent } : {}),
-        providerSessionId: '',
+        providerSessionId: p.importedHistory?.native?.sessionId ?? '',
+        ...(p.importedHistory?.native && { importedNative: p.importedHistory.native }),
         ...(fork ? {
           fork: { ...fork, state: fork.providerSessionId ? 'pending' : 'ready' },
           ...(!fork.providerSessionId ? { handoff: { afterTurnId: fork.turnId, pending: true } } : {}),
@@ -641,7 +643,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
             title: threadDisplayTitle(p.importedHistory.title, imported[0]?.prompt),
             settledAt: p.importedHistory.lastActivityAt,
           },
-          handoff: { afterTurnId: imported.length, pending: true },
+          ...(!p.importedHistory.native && { handoff: { afterTurnId: imported.length, pending: true } }),
         } : {}),
         state: 'idle',
         lastSeq: 0,
@@ -762,6 +764,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       const continuation = saved?.providerSessionId === session.providerSessionId ? saved : undefined
       if (continuation) forgetProviderConversation(session)
       session.driverKind = p.driverKind
+      delete session.importedNative
       if (p.providerInstanceId === undefined) delete session.providerInstanceId
       else session.providerInstanceId = p.providerInstanceId
       session.model = p.model ?? ''
@@ -839,6 +842,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       if (!session) break
       if (p.freshContext) {
         session.providerSessionId = ''
+        delete session.importedNative
         delete session.providerConversations
         delete session.handoff
       }

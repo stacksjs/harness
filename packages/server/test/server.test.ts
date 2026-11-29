@@ -1,5 +1,5 @@
 import type { CommandEnvelope } from '@harness/contract'
-import type { ProviderEvent } from '@harness/drivers'
+import type { ProviderEvent, StartTurnInput } from '@harness/drivers'
 import type { HarnessServer } from '../src/server'
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { createHash } from 'node:crypto'
@@ -2562,6 +2562,117 @@ describe('repository cloning', () => {
 })
 
 describe('recent native project history', () => {
+  it.each(['claude', 'codex', 'pi'] as const)('resumes an imported %s conversation only inside the original account home', async (kind) => {
+    const databasePath = join(dir, 'resume-import.sqlite')
+    prepareDatabase(databasePath)
+    const project = join(realpathSync(dir), 'project')
+    const home = join(realpathSync(dir), 'provider-home')
+    const shifted = join(realpathSync(dir), 'different-home')
+    const history = join(home, kind === 'claude' ? 'projects' : 'sessions')
+    const nativeId = '19812f41-0516-4a87-a34a-02944483af7d'
+    const transcript = join(history, nativeId + '.jsonl')
+    mkdirSync(project)
+    mkdirSync(history, { recursive: true })
+    mkdirSync(shifted)
+    const rows = kind === 'claude' ? [
+      { type: 'user', cwd: project, sessionId: nativeId, message: { content: 'Original user prompt' } },
+      { type: 'assistant', cwd: project, sessionId: nativeId, message: { content: 'Original response' } },
+    ] : kind === 'codex' ? [
+      { type: 'session_meta', payload: { id: nativeId, cwd: project } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'Original user prompt' } },
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', content: 'Original response' } },
+    ] : [
+      { type: 'session', id: nativeId, cwd: project },
+      { type: 'message', id: 'user', parentId: null, message: { role: 'user', content: 'Original user prompt' } },
+      { type: 'message', id: 'assistant', parentId: 'user', message: { role: 'assistant', content: 'Original response' } },
+    ]
+    writeFileSync(transcript, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+    const target = kind === 'pi' ? transcript : nativeId
+    const inputs: StartTurnInput[] = []
+    const homes: Array<string | undefined> = []
+    const options: NonNullable<Parameters<typeof serve>[0]> = {
+      port: 0, databasePath, usageHistoryHomes: { claude: join(dir, 'no-claude'), codex: join(dir, 'no-codex') },
+      resolveDriver: driver => driver === kind ? {
+        kind,
+        probe: async () => ({ status: 'ready' }),
+        create: async (config) => {
+          homes.push(config.home)
+          return {
+            async *startTurn(input) {
+              inputs.push(input)
+              if (input.text === 'Check provider refusal') {
+                yield { type: 'resume-unavailable' }
+                return
+              }
+              yield { type: 'session-bound', providerSessionId: target }
+              yield { type: 'assistant-delta', text: 'Resumed response' }
+              yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+            },
+            interrupt: async () => {},
+            respondApproval: async () => {},
+            stop: async () => {},
+          }
+        },
+      } : null,
+    }
+    const workspaceId = derivedId('import-native-project')
+    const db = new Database(databasePath)
+    db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT)')
+    db.query('INSERT INTO provider_instances (id, profile_id, driver_kind, resolved_home) VALUES (17, ?, ?, ?)').run(workspaceId, kind, home)
+    let host = await serve(options)
+    let client: TestClient | undefined
+    try {
+      await host.engine.dispatch({ id: 'import-native-project', at: 42, command: { type: 'workspace.register', path: project, trusted: true } })
+      const response = await fetch(`http://127.0.0.1:${host.server.port}/projects/import-history?workspace=${workspaceId}`, { method: 'POST' })
+      expect(response.status).toBe(200)
+      const { sessions } = await response.json() as { sessions: number[] }
+      expect(sessions).toHaveLength(1)
+      const sessionId = sessions[0]!
+      const imported = host.engine.current.sessions.get(sessionId)
+      expect(imported).toMatchObject({ driverKind: kind, providerInstanceId: 17, providerSessionId: target, state: 'idle' })
+      expect(inputs).toEqual([])
+      host.stop()
+      host = await serve(options)
+      client = await TestClient.connect(`ws://127.0.0.1:${host.server.port}/ws`)
+      await client.until('ready')
+      async function followUp(id: string, message: string) {
+        client!.send({
+          t: 'dispatch', envelope: { id, at: 100, command: { type: 'session.turn.start', sessionId, text: message } },
+        })
+        expect(await client!.until('dispatched')).toMatchObject({ id })
+        const deadline = Date.now() + 3_000
+        while (Date.now() < deadline) {
+          const thread = host.engine.current.sessions.get(sessionId)!
+          const turn = thread.turns.at(-1)
+          if (turn?.prompt === message && (turn.status === 'complete' || turn.status === 'failed')) return thread
+          await Bun.sleep(15)
+        }
+        throw new Error('The imported follow-up did not finish.')
+      }
+      db.query('UPDATE provider_instances SET resolved_home = ? WHERE id = 17').run(shifted)
+      const denied = await followUp('native-wrong-home', 'Do not send on a different account')
+      expect(denied.lastError).toContain('selected provider home')
+      expect(inputs).toEqual([])
+      expect(homes).toEqual([])
+      db.query('UPDATE provider_instances SET resolved_home = ? WHERE id = 17').run(home)
+      const unavailable = await followUp('native-refused', 'Check provider refusal')
+      expect(unavailable.lastError).toContain('could not reopen the imported conversation')
+      expect(unavailable.providerSessionId).toBe(target)
+      expect(inputs).toHaveLength(1)
+      const resumed = await followUp('native-right-home', 'Follow up in the original conversation')
+      expect(resumed.turns.at(-1)).toMatchObject({ status: 'complete', response: 'Resumed response' })
+      expect(inputs).toHaveLength(2)
+      expect(inputs[1]).toMatchObject({ text: 'Follow up in the original conversation', providerSessionId: target, requireResume: true })
+      expect(inputs[1]?.historicalContext).toBeUndefined()
+      expect(homes).toEqual([home])
+    }
+    finally {
+      client?.close()
+      host.stop()
+      db.close()
+    }
+  }, 20_000)
+
   it('imports one durable conversation into a trusted project and resists duplicate requests', async () => {
     const databasePath = join(dir, 'import-history.sqlite')
     const claude = join(dir, 'native-claude')

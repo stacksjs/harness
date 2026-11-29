@@ -787,6 +787,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       if (state.sessions.has(sessionId)) throw new InvalidCommand('This imported thread ID is already in use.')
       return [{ sessionId, commandId, at, payload: {
         type: 'session.created', workspaceId: workspace.id, driverKind: command.driverKind, importedHistory: command.history,
+        ...(command.providerInstanceId !== undefined && { providerInstanceId: command.providerInstanceId }),
       } }]
     }
 
@@ -1110,7 +1111,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       if (command.model !== undefined && (typeof command.model !== 'string' || !command.model.trim() || command.model.length > 200))
         throw new InvalidCommand('Choose a valid model for this conversation.')
       const model = sessionModel(command)
-      const resumeNative = resumeCodexSession && !command.freshContext
+      const resumeNative = resumeCodexSession && !command.freshContext && !session.importedNative
         && session.driverKind === 'codex' && command.driverKind === 'codex' && Boolean(session.providerSessionId)
       const event = { sessionId: session.id, commandId, at }
       return [

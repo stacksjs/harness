@@ -110,6 +110,14 @@ export interface ImportedThreadHistory {
   title?: string
   lastActivityAt: number
   turns: Array<{ prompt: string, response: string }>
+  native?: ImportedNativeConversation
+}
+
+export interface ImportedNativeConversation {
+  sessionId: string
+  transcriptId: string
+  transcriptPath: string
+  historyScope: string
 }
 
 export type EventPayload =

@@ -126,7 +126,7 @@ export class ProviderRuntime {
     const workspace = session ? this.options.engine.current.workspaces.get(session.workspaceId) : undefined
     const savedId = session?.providerInstanceId
     const savedLaunch = savedId !== undefined && workspace
-      ? this.options.savedProviders?.find(savedId, workspace.profileId, driverKind, workspace.path)
+      ? this.options.savedProviders?.find(savedId, workspace.profileId, driverKind, workspace.path) ?? undefined
       : undefined
     if (savedId !== undefined && !savedLaunch) {
       await this.emit({
@@ -135,6 +135,19 @@ export class ProviderRuntime {
         message: 'The selected provider account is no longer available. Start a session with another account.',
       })
       return null
+    }
+    if (session?.importedNative && workspace) {
+      const { canResumeImportedConversation } = await import('./native-history-scope')
+      const project = session.worktreePath || (this.options.workspacePath
+        ? this.options.workspacePath(this.options.engine.current, sessionId) : workspace.path)
+      if (!project || !await canResumeImportedConversation(session.importedNative, driverKind, project, savedLaunch)) {
+        await this.emit({
+          type: 'thread.error',
+          sessionId,
+          message: 'This imported conversation is unavailable in the selected provider home. Restore the original home or fork the saved history into a new conversation.',
+        })
+        return null
+      }
     }
     const store = this.options.chatGptCredentials
     const clientId = savedLaunch?.chatGptClientId
@@ -475,7 +488,7 @@ export class ProviderRuntime {
         // undefined, so an empty string must not be passed through as a resume
         // target.
         providerSessionId,
-        ...(returning || nativeFork || resumeSessionAt || turn.replacesTurnId !== undefined
+        ...(returning || session.importedNative || nativeFork || resumeSessionAt || turn.replacesTurnId !== undefined
           || (running.savedLaunch?.kiroCredentialId && providerSessionId) ? { requireResume: true } : {}),
         ...claudeResume,
       })
@@ -489,6 +502,7 @@ export class ProviderRuntime {
         switch (event.type) {
           case 'resume-unavailable':
             if (running.interrupted) return
+            if (session.importedNative) throw new Error('The provider could not reopen the imported conversation. Check the selected account or fork the saved history.')
             if (!returning) throw new Error('The provider could not reopen the conversation.')
             // Resume ended before the provider accepted either history or the
             // request. A fresh attempt can include the entire saved history.
@@ -503,6 +517,8 @@ export class ProviderRuntime {
             return this.runTurn(sessionId, turnId, text)
 
           case 'session-bound':
+            if (session.importedNative && event.providerSessionId !== session.importedNative.sessionId)
+              throw new Error('The provider returned a different conversation. Check the selected account before sending again.')
             running.providerSessionId = event.providerSessionId
             await this.emit({
               type: 'thread.session.set',

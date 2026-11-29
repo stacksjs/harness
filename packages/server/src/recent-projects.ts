@@ -49,12 +49,12 @@ export function projectHistoryMetadata(row: Record<string, unknown>, provider: P
   if (provider === 'claude' && ((row.type !== 'user' && row.type !== 'assistant')
     || row.isSidechain === true || row.isMeta === true || row.isCompactSummary === true)) return
   if (typeof metadata?.cwd !== 'string') return
-  const candidate = provider === 'claude' ? row.sessionId : metadata.id
+  const candidate = provider === 'claude' ? row.sessionId : metadata.id ?? (provider === 'codex' ? metadata.session_id : undefined)
   const id = typeof candidate === 'string' && candidate.length <= 128 ? candidate.trim() : undefined
   return { cwd: metadata.cwd, id: id || undefined }
 }
 
-async function readProjectHistoryMetadata(path: string, provider: ProjectHistoryProvider, scan: { incomplete: boolean }): Promise<HistoryMetadata | undefined> {
+export async function readProjectHistoryMetadata(path: string, provider: ProjectHistoryProvider, scan: { incomplete: boolean }): Promise<HistoryMetadata | undefined> {
   for await (const line of readNativeHistoryLines(path, scan, metadataBytes)) {
     if (!line.trim()) continue
     let row

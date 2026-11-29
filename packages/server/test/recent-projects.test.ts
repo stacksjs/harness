@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { recentProjects } from '../src/recent-projects'
 import { scanProjectThreadImport } from '../src/project-history-import'
+import { nativeHistoryScope, nativeImportedConversation } from '../src/native-history-scope'
 import { workspaceGitEnvironment } from '../src/git-environment'
 
 it('discovers recent projects from native history without importing sessions', async () => {
@@ -173,6 +174,29 @@ it('reads Codex prompts once and imports only the active branch in Pi', async ()
       ['codex', [{ prompt: 'Find the duplicate.', response: 'One prompt.' }]],
       ['pi', [{ prompt: 'Which branch?', response: 'Current branch.' }]],
     ])
+  }
+  finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('does not guess a Codex account when two credential homes share the transcript store', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-import-shared-codex-')))
+  const project = join(root, 'project')
+  const work = join(root, 'work-account')
+  const personal = join(root, 'personal-account')
+  const shared = join(root, 'shared')
+  const sessions = join(shared, 'sessions')
+  try {
+    for (const directory of [project, work, personal, sessions]) mkdirSync(directory, { recursive: true })
+    const accounts = await Promise.all([work, personal].map(async (home, index) => ({
+      providerInstanceId: index + 1,
+      scope: await nativeHistoryScope('codex', project, { home, codexSharedHome: shared }),
+    })))
+    const id = '19812f41-0516-4a87-a34a-02944483af7d'
+    const candidate = { provider: 'codex' as const, cwd: project, id, path: join(sessions, id + '.jsonl'), size: 0, lastActiveAt: 1 }
+    expect(await nativeImportedConversation(candidate, project, accounts.slice(0, 1))).toMatchObject({
+      providerInstanceId: 1, native: { sessionId: id },
+    })
+    expect(await nativeImportedConversation(candidate, project, accounts)).toBeUndefined()
   }
   finally { rmSync(root, { recursive: true, force: true }) }
 })

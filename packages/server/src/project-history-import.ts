@@ -8,7 +8,7 @@ import { primaryLinkedCheckout } from './worktree'
 
 type RecordValue = Record<string, unknown>
 type HistoryMessage = { role: 'user' | 'assistant', text: string, codexEvent?: boolean }
-type ImportedHistory = { provider: ProjectHistoryProvider, id: string, history: ImportedThreadHistory }
+type ImportedHistory = { provider: ProjectHistoryProvider, id: string, candidate: RecentHistoryCandidate, history: ImportedThreadHistory }
 
 const maxFileBytes = 8 * 1024 * 1024
 const maxBatchBytes = 48 * 1024 * 1024
@@ -157,7 +157,7 @@ export async function scanProjectThreadImport(sources: ProjectHistorySource[], p
     }
     bytes += candidate.size
     const history = await readTranscript(candidate, signal).catch(() => undefined)
-    if (history) threads.set(key, { provider: candidate.provider, id, history })
+    if (history) threads.set(key, { provider: candidate.provider, id, candidate, history })
     else skipped++
   }
   signal.throwIfAborted()
