@@ -6009,25 +6009,13 @@ await backgroundPage.keyboard.press('Escape')
 await backgroundPage.waitForURL(firstFreshUrl)
 check('settings reopens the same independent draft', await backgroundMessage.inputValue() === 'Keep this separate fresh draft.')
 
-await Promise.all([waitForWorktreeStatusReads(new URL(sourceThreadUrl).pathname), backgroundPage.goto(sourceThreadUrl)])
-await backgroundPage.getByText('Holding the source turn.', { exact: true }).waitFor()
-const queuedBackgroundText = 'Background fixture: wait behind the source'
-await backgroundMessage.fill(queuedBackgroundText)
-await backgroundPage.getByRole('button', { name: 'Queue', exact: true }).waitFor()
-await pressChord('Control+Alt+Enter', backgroundPage)
-await backgroundPage.waitForURL(url => freshProjectDraft(url) && url.href !== firstFreshUrl)
-check('a background queue entry is accepted before leaving the running thread',
-  harness.engine.current.sessions.get(sourceThreadId)?.followUps?.entries.some(entry => entry.text === queuedBackgroundText) === true)
-backgroundSourceGate.resolve()
-for (let attempt = 0; attempt < 160 && !backgroundLaunches.some(launch => launch.text === queuedBackgroundText); attempt++) await Bun.sleep(50)
-check('the background queue delivers once without revisiting the source thread',
-  backgroundLaunches.filter(launch => launch.text === queuedBackgroundText).length === 1 && await backgroundMessage.inputValue() === '')
-
 const backgroundRetryText = 'Background fixture: first turn with a lost receipt'
 const scratchFollowUp = 'Background fixture: send and reset the scratch draft'
 const backgroundAttemptIds: string[] = []
 const scratchAttemptIds: string[] = []
 const droppedReceipts = new Set<string>()
+const releaseQueueReplay = Promise.withResolvers<void>()
+let holdQueueReplay = true
 await backgroundPage.routeWebSocket('**/ws', (client) => {
   const upstream = client.connectToServer()
   client.onMessage((message) => {
@@ -6040,6 +6028,10 @@ await backgroundPage.routeWebSocket('**/ws', (client) => {
   })
   upstream.onMessage((message) => {
     const frame = typeof message === 'string' ? null : decode(message) as any
+    if (holdQueueReplay && frame?.t === 'subscribed' && frame.sessionId === sourceThreadId) {
+      void releaseQueueReplay.promise.then(() => client.send(message))
+      return
+    }
     if (frame?.t === 'dispatched' && !droppedReceipts.has(frame.id)
       && (backgroundAttemptIds.includes(frame.id) || scratchAttemptIds.includes(frame.id))) {
       droppedReceipts.add(frame.id)
@@ -6048,6 +6040,31 @@ await backgroundPage.routeWebSocket('**/ws', (client) => {
     client.send(message)
   })
 })
+await backgroundPage.goto(sourceThreadUrl)
+await backgroundPage.getByText('Holding the source turn.', { exact: true }).waitFor()
+const queuedBackgroundText = 'Background fixture: wait behind the source'
+await backgroundMessage.fill(queuedBackgroundText)
+await backgroundPage.locator('[data-send]:disabled[title="Connecting to the thread"]').waitFor()
+await backgroundMessage.press('Enter')
+await pressChord('Control+Alt+Enter', backgroundPage)
+check('send shortcuts leave the prompt and running thread intact until replay completes',
+  await backgroundMessage.inputValue() === queuedBackgroundText && backgroundPage.url() === sourceThreadUrl
+  && !await backgroundPage.getByText('Reconnect to send and open a new draft.', { exact: true }).isVisible()
+  && !harness.engine.current.sessions.get(sourceThreadId)?.followUps?.entries.length)
+await capture('workspace-queued-send-connecting', backgroundPage)
+holdQueueReplay = false
+releaseQueueReplay.resolve()
+await backgroundPage.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
+await backgroundMessage.focus()
+await pressChord('Control+Alt+Enter', backgroundPage)
+await backgroundPage.waitForURL(url => freshProjectDraft(url) && url.href !== firstFreshUrl)
+check('a background queue entry is accepted before leaving the running thread',
+  harness.engine.current.sessions.get(sourceThreadId)?.followUps?.entries.some(entry => entry.text === queuedBackgroundText) === true)
+backgroundSourceGate.resolve()
+for (let attempt = 0; attempt < 160 && !backgroundLaunches.some(launch => launch.text === queuedBackgroundText); attempt++) await Bun.sleep(50)
+check('the background queue delivers once without revisiting the source thread',
+  backgroundLaunches.filter(launch => launch.text === queuedBackgroundText).length === 1 && await backgroundMessage.inputValue() === '')
+
 await backgroundPage.setViewportSize({ width: 1280, height: 800 })
 await backgroundPage.goto(`${baseUrl}/?project=none&profile=${providerProfileId}`)
 await backgroundPage.waitForFunction(() => document.documentElement.dataset.harnessKeyboard === 'ready')

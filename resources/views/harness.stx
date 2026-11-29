@@ -711,7 +711,7 @@ defineClientPayload({
     @endif
 
     @if(canCompose)
-    <form data-composer :data-steer-ready="canSteer()" :data-session-online="sessionOnline()" @if(initialInputs.length || initialNavigation.archivedAt || (initialFork && initialFork.state !== 'ready'))hidden@endif :hidden="Boolean(terminalKeyboardViewport() || inputRequest() || threadNavigation().archivedAt || forkStatus() !== 'ready')" @submit.prevent="sendPrompt()" @dragover="composerDragOver" @drop="composerFileActions()?.drop($event)" class="grid gap-2 items-end shrink-0">
+    <form data-composer :data-steer-ready="canSteer()" :data-session-online="sessionOnline()" @if(initialInputs.length || initialNavigation.archivedAt || (initialFork && initialFork.state !== 'ready'))hidden@endif :hidden="Boolean(terminalKeyboardViewport() || inputRequest() || threadNavigation().archivedAt || forkStatus() !== 'ready')" @submit.prevent="submitComposerPrompt()" @dragover="composerDragOver" @drop="composerFileActions()?.drop($event)" class="grid gap-2 items-end shrink-0">
       <div data-draft-issue hidden :hidden="!draftIssue()">
         <a :href="issueHref(draftIssue())" :text="draftIssue() ? draftIssue().repository + '#' + draftIssue().number : ''"></a>
         <button type="button" @click="removeDraftIssue" :disabled="startPending()" aria-label="Remove issue link" class="harness-icon-button">
@@ -786,7 +786,7 @@ defineClientPayload({
             <span data-send-text :text="sendLabel()">Send</span>
           </button>
           <span class="md:hidden" :hidden="!canSteerDraft() || !hasComposerMessage() || Boolean(editingFollowUp())">
-            <button type="button" :disabled="startPending() || (oppositeFollowUp() === 'steer' && steeringPending())" :text="oppositeFollowUp() === 'steer' ? 'Steer' : 'Queue'" @pointerdown="keepComposerKeyboard" @click="sendPrompt(oppositeFollowUp())" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Steer</button>
+            <button type="button" :disabled="startPending() || (oppositeFollowUp() === 'steer' && steeringPending())" :text="oppositeFollowUp() === 'steer' ? 'Steer' : 'Queue'" @pointerdown="keepComposerKeyboard" @click="submitComposerPrompt(oppositeFollowUp())" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Steer</button>
           </span>
           <button type="button" :hidden="!editingFollowUp()" @click="followUpActions()?.endEdit()" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Cancel</button>
           <button type="button" data-resume-queue :hidden="!showResume()" :disabled="!sessionOnline() || queueActionPending()" @click="followUpActions()?.run('send')" class="px-4 h-8 text-[13px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-full">Resume</button>
@@ -2975,6 +2975,7 @@ defineClientPayload({
   }
 
   function composerShortcutTitle() {
+    if (sessionConnecting()) return 'Connecting to the thread'
     const shifted = shiftedBackgroundShortcut()
     const chord = shifted ? keyboard.formatChordText('Mod+Shift+Enter', appleKeyboard)
       : chordLabel(sessionId ? 'composer.sendAndNewThread' : 'composer.startBackground')
@@ -7206,6 +7207,10 @@ defineClientPayload({
     return { repositories: draftRepositoryKeys(), baseBranch: draftBaseBranch().trim() }
   }
 
+  function submitComposerPrompt(mode, background) {
+    if (!sessionConnecting()) void sendPrompt(mode, background)
+  }
+
   async function sendPrompt(mode = followUpPreference(), background = false) {
     const box = promptRef.current
     const raw = box?.value ?? ''
@@ -7415,7 +7420,7 @@ defineClientPayload({
     const command = sessionId && matched === 'composer.startBackground' ? null : matched
     if (command === 'composer.sendAndNewThread' || (!sessionId && command === 'composer.startBackground')) {
       event.preventDefault()
-      if (!event.repeat) void sendPrompt(followUpPreference(), true)
+      if (!event.repeat) submitComposerPrompt(followUpPreference(), true)
       return
     }
     if (event.key === 'ArrowDown' && offerClearCommand()) {
@@ -7426,7 +7431,7 @@ defineClientPayload({
     if (!command && event.key === 'Enter' && !event.altKey && primary && !editingFollowUp()) {
       if (event.shiftKey === requiresModifier && canSteerDraft() && hasComposerMessage()) {
         event.preventDefault()
-        if (!event.repeat) void sendPrompt(oppositeFollowUp())
+        if (!event.repeat) submitComposerPrompt(oppositeFollowUp())
         return
       }
       if (event.shiftKey && canSteer()) {
