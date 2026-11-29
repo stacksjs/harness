@@ -230,7 +230,7 @@ export function createThreadSidebar({ root, arrangement, onLayout, save, rename 
   }, options)
 
   function createProjectSection(summary: ThreadLayout[number]): HTMLElement | undefined {
-    if (!summary.workspaceId || !projectTemplate) return
+    if (!('workspaceId' in summary) || !summary.workspaceId || !projectTemplate) return
     const section = projectTemplate.cloneNode(true) as HTMLElement
     section.dataset.sectionId = summary.id
     const compose = section.querySelector<HTMLElement>('[data-sidebar-row]')
