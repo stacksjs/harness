@@ -3482,13 +3482,22 @@ await page.waitForFunction(() => document.activeElement?.matches('[data-transcri
 check('Find in thread opens from the title menu and focuses its input', true)
 await conversationQuery.fill('ACTIVE STEERING')
 await conversationFind.getByText('1/2', { exact: true }).waitFor()
-check('the first result clears the find bar', await page.evaluate(() => {
-  const bar = document.querySelector('[data-transcript-find]')?.getBoundingClientRect()
-  const ranges = CSS.highlights?.get('harness-find-current')
-  const active = ranges && [...ranges][0]?.getBoundingClientRect()
-    || document.querySelector('[data-find-current]')?.getBoundingClientRect()
-  return Boolean(bar && active && active.top >= bar.bottom)
-}))
+function activeFindResultIsVisible(): Promise<boolean> {
+  return page.evaluate(() => {
+    const bar = document.querySelector('[data-transcript-find]')?.getBoundingClientRect()
+    const transcript = document.querySelector('[data-transcript]')?.getBoundingClientRect()
+    const ranges = CSS.highlights?.get('harness-find-current')
+    const active = ranges && [...ranges][0]?.getBoundingClientRect()
+      || document.querySelector('[data-find-current]')?.getBoundingClientRect()
+    if (!bar || !transcript || !active || !active.width || !active.height) return false
+    const inTranscript = active.top >= transcript.top && active.bottom <= transcript.bottom
+      && active.left >= transcript.left && active.right <= transcript.right
+    const clearsBar = active.right <= bar.left || active.left >= bar.right
+      || active.top >= bar.bottom || active.bottom <= bar.top
+    return inTranscript && clearsBar
+  })
+}
+check('the first result is visible and clear of the find bar on desktop', await activeFindResultIsVisible())
 await conversationQuery.press('Enter')
 await conversationFind.getByText('2/2', { exact: true }).waitFor()
 await conversationFind.getByRole('button', { name: 'Next match' }).click()
@@ -3509,6 +3518,9 @@ for (const [width, height] of workspaceViewports) {
   }))
   await capture(`find-in-thread-${width}x${height}`)
 }
+await conversationQuery.press('Enter')
+await conversationFind.getByText('1/2', { exact: true }).waitFor()
+check('the first result is visible and clear of the find bar on a phone', await activeFindResultIsVisible())
 await conversationQuery.fill('[not a regular expression')
 await conversationFind.getByText('0/0', { exact: true }).waitFor()
 check('unmatched literal punctuation disables navigation',
