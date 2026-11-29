@@ -30,6 +30,7 @@ const root = await mkdtemp(join(tmpdir(), 'harness-pi-browser-'))
 const project = join(root, 'project')
 mkdirSync(project)
 const marker = join(project, 'marker.txt')
+const interruptedMarker = join(project, 'interrupted.txt')
 const home = join(root, 'agent')
 let endpointCalls = 0
 const server = Bun.serve({
@@ -41,16 +42,21 @@ const server = Bun.serve({
       return new Response('Unexpected synthetic request', { status: 400 })
     }
     endpointCalls += 1
-    const toolResult = body.messages.at(-1)?.role === 'tool'
-    const delta = toolResult
-      ? { role: 'assistant', content: 'Fixture done.' }
+    const prompt = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === 'user')?.content ?? '')
+    const continuing = prompt.includes('Continue after Stop.')
+    const end = continuing || body.messages.at(-1)?.role === 'tool'
+    const delta = end
+      ? { role: 'assistant', content: continuing ? 'Continued on Pi.' : 'Fixture done.' }
       : { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + endpointCalls, type: 'function',
-        function: { name: 'write', arguments: JSON.stringify({ path: marker, content: 'verified private fixture' }) } }] }
+        function: { name: 'write', arguments: JSON.stringify({
+          path: prompt.includes('Wait for approval before Stop.') ? interruptedMarker : marker,
+          content: 'verified private fixture',
+        }) } }] }
     const frame = (value: object, finishReason: string | null) => ({ id: 'completion-fixture', model: 'scratch', object: 'chat.completion.chunk',
       created: 1, choices: [{ index: 0, delta: value, finish_reason: finishReason }],
       usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })
     return new Response('data: ' + JSON.stringify(frame(delta, null)) + '\n\n' +
-      'data: ' + JSON.stringify(frame({}, toolResult ? 'stop' : 'tool_calls')) + '\n\n' +
+      'data: ' + JSON.stringify(frame({}, end ? 'stop' : 'tool_calls')) + '\n\n' +
       'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
   },
 })
@@ -164,8 +170,20 @@ try {
   assert.equal(await readFile(marker, 'utf8'), 'verified private fixture')
   assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, native)
   assert.equal(endpointCalls, 4)
+
+  await message.fill('Wait for approval before Stop.')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await deny.waitFor()
+  assert.match(await page.locator('[data-approval-detail]:visible').innerText(), /interrupted\.txt/u)
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await deny.waitFor({ state: 'hidden' })
+  await message.fill('Continue after Stop.')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await page.getByText('Continued on Pi.', { exact: true }).waitFor()
+  assert.equal(existsSync(interruptedMarker), false)
+  assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, native)
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue'], endpointCalls }))
 }
 finally {
   await browser.close()
