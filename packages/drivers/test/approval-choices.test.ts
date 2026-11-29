@@ -1,5 +1,5 @@
 import type { Options, PermissionUpdate, Query } from '@anthropic-ai/claude-agent-sdk'
-import type { ApprovalSelection } from '@harness/contract'
+import type { ApprovalSelection, PermissionMode } from '@harness/contract'
 import { expect, it } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -187,3 +187,28 @@ it('passes feedback to Claude as the denial message without interrupting the tur
     await instance.stop()
   }
 })
+
+it.each([
+  ['approval-required', 'default'],
+  ['auto-accept-edits', 'acceptEdits'],
+  ['auto', 'auto'],
+  ['full-access', 'bypassPermissions'],
+] satisfies Array<[PermissionMode, Options['permissionMode']]>)(  'applies the Claude permission mode %s to the native query', async (permissionMode, nativeMode) => {
+    let options: Options | undefined
+    const instance = new ClaudeInstance({ workspacePath: tmpdir(), permissionMode }, (request) => {
+      options = request.options
+      const stream = (async function* () { yield { type: 'result', subtype: 'success', usage: {} } })()
+      return Object.assign(stream, { close() {} }) as unknown as Query
+    })
+    try {
+      for await (const _ of instance.startTurn({ text: 'Review the sample' })) { /* Drain the fixture. */ }
+      expect(options?.permissionMode).toBe(nativeMode)
+      expect(options?.allowDangerouslySkipPermissions).toBe(permissionMode === 'full-access' ? true : undefined)
+      expect(options?.canUseTool).toBeFunction()
+      expect(options?.onElicitation).toBeFunction()
+    }
+    finally {
+      await instance.stop()
+    }
+  },
+)

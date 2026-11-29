@@ -8,6 +8,7 @@ import type { ProviderHandoff } from './provider-handoff'
  */
 
 import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ConnectorApproval, DriverKind, ModelFavorite, ToolApprovalChoice } from './commands'
+import type { PermissionMode } from './permission-modes'
 import type { ComposerAttachment } from './composer-attachments'
 import type { TerminalExcerpt } from './terminal-excerpts'
 import type { QueuedFollowUp, SteeringOutcome } from './follow-ups'
@@ -123,8 +124,9 @@ export interface ImportedNativeConversation {
 }
 
 export type EventPayload =
-  | { type: 'session.created', workspaceId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string, isolate?: boolean, worktree?: WorktreeSelection, forkFrom?: ForkSource, pullRequest?: PullRequestCheckout, issue?: IssueReference, importedHistory?: ImportedThreadHistory }
+  | { type: 'session.created', workspaceId: number, driverKind: DriverKind, permissionMode?: PermissionMode, providerInstanceId?: number, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string, isolate?: boolean, worktree?: WorktreeSelection, forkFrom?: ForkSource, pullRequest?: PullRequestCheckout, issue?: IssueReference, importedHistory?: ImportedThreadHistory }
   | { type: 'session.stopped' }
+  | { type: 'session.permission-changed', mode: PermissionMode }
   | { type: 'session.navigation-changed', changes: Partial<ThreadNavigation>, undo?: ThreadUndoRecord, undoScope?: ThreadUndoScopeUpdate }
   | { type: 'session.failed', message: string }
   | { type: 'session.provider-bound', providerSessionId: string }

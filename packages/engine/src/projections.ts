@@ -6,9 +6,9 @@
  * states, and the whole reason for keeping a log evaporates.
  */
 
-import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
+import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, PermissionMode, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
-import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
+import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, isPermissionMode, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
 import type { ThreadUndoStack } from './thread-undo'
 
@@ -41,6 +41,7 @@ export interface SessionState {
   id: number
   workspaceId: number
   driverKind: DriverKind
+  permissionMode?: PermissionMode
   providerInstanceId?: number
   /** Model override for this session. Empty means the provider's own default. */
   model: string
@@ -624,6 +625,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         id: event.sessionId,
         workspaceId: p.workspaceId,
         driverKind: p.driverKind,
+        ...(isPermissionMode(p.permissionMode) ? { permissionMode: p.permissionMode } : {}),
         ...(p.providerInstanceId !== undefined ? { providerInstanceId: p.providerInstanceId } : {}),
         model: p.model ?? '',
         ...(p.modelName ? { modelName: p.modelName } : {}),
@@ -737,6 +739,12 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         if (session.providerSessionId !== p.providerSessionId) forgetProviderConversation(session)
         session.providerSessionId = p.providerSessionId
       }
+      break
+    }
+
+    case 'session.permission-changed': {
+      const session = state.sessions.get(event.sessionId)
+      if (session && isPermissionMode(p.mode)) session.permissionMode = p.mode
       break
     }
 

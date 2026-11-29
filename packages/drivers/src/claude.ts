@@ -15,7 +15,7 @@
  */
 
 import type { AccountInfo, CanUseTool, ElicitationRequest, ElicitationResult, Options, PermissionResult, PermissionUpdate, Query, query as sdkQuery, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import type { ApprovalSelection, InputAnswer, ToolApprovalChoice } from '@harness/contract'
+import type { ApprovalSelection, InputAnswer, PermissionMode, ToolApprovalChoice } from '@harness/contract'
 import { offeredToolApproval } from '@harness/contract'
 import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
 import { lstat, readdir } from 'node:fs/promises'
@@ -82,6 +82,15 @@ function toMicros(usd: number): number {
   return Math.round(usd * 1_000_000)
 }
 
+// Native mode names match T3 Code's Claude adapter. Keep canUseTool and
+// onElicitation installed so provider rules and user input remain actionable.
+const claudePermissionModes = {
+  'approval-required': 'default',
+  'auto-accept-edits': 'acceptEdits',
+  'auto': 'auto',
+  'full-access': 'bypassPermissions',
+} satisfies Record<PermissionMode, NonNullable<Options['permissionMode']>>
+
 const claudeApprovalChoices = [
   { id: 'allow', decision: 'allowed', scope: 'once', label: 'Allow' },
   { id: 'deny', decision: 'denied', scope: 'once', label: 'Deny' },
@@ -129,6 +138,10 @@ export class ClaudeInstance implements ProviderInstance {
 
   constructor(private config: DriverConfig, private readonly queryFactory?: typeof sdkQuery) {}
 
+  private get legacyAutoApprove(): boolean {
+    return this.config.permissionMode === undefined && this.config.autoApprove === true
+  }
+
   /**
    * The SDK asks permission through a callback, but the engine expects an
    * event plus a later response. Bridging the two means parking the callback's
@@ -138,7 +151,7 @@ export class ClaudeInstance implements ProviderInstance {
     if (options.signal.aborted || queue.closed)
       return { behavior: 'deny', message: 'The turn ended.' }
     const asksQuestion = toolName === 'AskUserQuestion'
-    if (!asksQuestion && this.config.autoApprove)
+    if (!asksQuestion && this.legacyAutoApprove)
       return { behavior: 'allow', updatedInput: input }
 
     const requestId = `req_${++this.nextRequestId}`
@@ -197,7 +210,7 @@ export class ClaudeInstance implements ProviderInstance {
     })
     if (values.length !== Object.keys(approved.content).length) return { action: 'cancel' }
     const acceptance: ElicitationResult = { action: 'accept', content: Object.fromEntries(values) }
-    if (this.config.autoApprove) return acceptance
+    if (this.legacyAutoApprove) return acceptance
 
     const requestId = `mcp_${++this.nextRequestId}`
     return new Promise<ElicitationResult>((resolve) => {
@@ -228,6 +241,10 @@ export class ClaudeInstance implements ProviderInstance {
       // SDK only reports complete assistant messages and the UI shows nothing
       // until the turn ends.
       includePartialMessages: true,
+    }
+    if (this.config.permissionMode) {
+      options.permissionMode = claudePermissionModes[this.config.permissionMode]
+      if (options.permissionMode === 'bypassPermissions') options.allowDangerouslySkipPermissions = true
     }
     // Keyed by name, which is how the provider addresses a server's tools.
     if (this.config.mcpServers?.length) {

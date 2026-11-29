@@ -17,7 +17,7 @@
  */
 
 import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, DriverProbeOptions, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ProviderModel, ProviderUsage, StartTurnInput } from './types'
-import type { ApprovalSelection, InputAnswer, ProviderContextUsage, SteeringOutcome } from '@harness/contract'
+import type { ApprovalSelection, InputAnswer, PermissionMode, ProviderContextUsage, SteeringOutcome } from '@harness/contract'
 import { codexApproval } from './codex-approval'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { spawn } from 'node:child_process'
@@ -205,6 +205,36 @@ function codexHandoffHistoryConfig(mcp: HandoffHistoryMcp | undefined): Record<s
   } }
 }
 
+// Wire policies match the MIT-licensed T3 Code Codex adapter at 431da7f4.
+// The granular full-access policy keeps MCP elicitation available.
+function codexPermissionPolicy(mode: PermissionMode) {
+  switch (mode) {
+    case 'approval-required':
+      return { approvalPolicy: 'untrusted', approvalsReviewer: 'user', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly' } }
+    case 'auto-accept-edits':
+      return { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspace-write', sandboxPolicy: { type: 'workspaceWrite' } }
+    case 'auto':
+      return { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write', sandboxPolicy: { type: 'workspaceWrite' } }
+    case 'full-access':
+      return {
+        approvalPolicy: { granular: { mcp_elicitations: true, request_permissions: false, rules: false, sandbox_approval: false, skill_approval: false } },
+        approvalsReviewer: 'user',
+        sandbox: 'danger-full-access',
+        sandboxPolicy: { type: 'dangerFullAccess' },
+      }
+  }
+}
+
+function codexThreadPermissions(config: DriverConfig): Record<string, unknown> {
+  if (config.permissionMode) {
+    const { approvalPolicy, approvalsReviewer, sandbox } = codexPermissionPolicy(config.permissionMode)
+    return { approvalPolicy, approvalsReviewer, sandbox }
+  }
+  // Legacy sessions use supervised read-only execution unless the operator
+  // enabled approval bypass within the workspace sandbox.
+  return { approvalPolicy: config.autoApprove ? 'never' : 'untrusted', sandbox: config.autoApprove ? 'workspace-write' : 'read-only' }
+}
+
 function scopedThreadConfig(config: DriverConfig, extra?: Record<string, unknown>): Record<string, unknown> {
   // Scope ownership to commands run by the thread, through Codex's shell policy.
   const overrides = { ...extra }
@@ -223,12 +253,7 @@ function scopedThreadConfig(config: DriverConfig, extra?: Record<string, unknown
 export function threadStartParams(config: DriverConfig, extra?: Record<string, unknown>): Record<string, unknown> {
   return {
     cwd: config.workspacePath,
-    // `untrusted`, not `on-request`: on-request lets the *model* decide when
-    // to ask, so anything it deems safe runs unapproved. Harness's contract is
-    // that the user owns that decision, and untrusted is the policy that asks
-    // for everything not already known-safe.
-    approvalPolicy: config.autoApprove ? 'never' : 'untrusted',
-    sandbox: config.autoApprove ? 'workspace-write' : 'read-only',
+    ...codexThreadPermissions(config),
     ...(config.model ? { model: config.model } : {}),
     ...scopedThreadConfig(config, extra),
   }
@@ -271,8 +296,12 @@ class CodexInstance implements ProviderInstance {
   private turnError: string | null = null
   private handoffDeferred = false
 
+  private get legacyAutoApprove(): boolean {
+    return this.config.permissionMode === undefined && this.config.autoApprove === true
+  }
+
   constructor(private readonly config: DriverConfig) {
-    this.history = new HandoffHistoryAccess(config.autoApprove === true)
+    this.history = new HandoffHistoryAccess(this.legacyAutoApprove)
   }
 
   private async ensureProcess(): Promise<ChildProcessWithoutNullStreams> {
@@ -518,7 +547,7 @@ class CodexInstance implements ProviderInstance {
       this.respond(id, approval.cancel)
       return
     }
-    if (this.config.autoApprove) {
+    if (this.legacyAutoApprove) {
       this.respond(id, approval.automatic)
       return
     }
@@ -543,7 +572,7 @@ class CodexInstance implements ProviderInstance {
       this.respond(id, { action: 'cancel' })
       return
     }
-    if (this.config.autoApprove) {
+    if (this.legacyAutoApprove) {
       this.respond(id, consent.accepted.get('once'))
       return
     }
@@ -777,6 +806,7 @@ class CodexInstance implements ProviderInstance {
       const threadId = savedThreadId
       const resume = () => this.request('thread/resume', {
         threadId, excludeTurns: true, ...scopedThreadConfig(this.config, codexHandoffHistoryConfig(this.historyMcp)),
+        ...(this.config.permissionMode ? codexThreadPermissions(this.config) : {}),
       }, 15_000)
       let resumed = await resume()
       if (queue.closed || this.queue !== queue) return
@@ -852,8 +882,10 @@ class CodexInstance implements ProviderInstance {
     const selection = input.codexSelection
     const { effort, serviceTier } = this.config.codexTurnOptions ?? {}
     this.history.begin(input.readHandoffHistory, queue)
+    const policy = this.config.permissionMode ? codexPermissionPolicy(this.config.permissionMode) : undefined
     const turn = await this.request('turn/start', {
       threadId: this.threadId,
+      ...(policy ? { approvalPolicy: policy.approvalPolicy, approvalsReviewer: policy.approvalsReviewer, sandboxPolicy: policy.sandboxPolicy } : {}),
       input: [
         ...(text || !input.localImages?.length ? [{ type: 'text', text }] : []),
         ...(input.localImages ?? []).map(path => ({ type: 'localImage', path })),
@@ -930,6 +962,7 @@ class CodexInstance implements ProviderInstance {
       if (!this.threadId || thread.status?.type === 'notLoaded') {
         const resumed = await this.request('thread/resume', {
           threadId, excludeTurns: true, ...scopedThreadConfig(this.config, codexHandoffHistoryConfig(this.historyMcp)),
+          ...(this.config.permissionMode ? codexThreadPermissions(this.config) : {}),
         }, 15_000)
         if (resumed.error || resumed.result?.thread?.id !== threadId)
           return { outcome: 'unchanged', message: 'Codex could not open the selected conversation.' }

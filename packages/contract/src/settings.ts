@@ -15,6 +15,8 @@
  */
 
 import type { DriverKind } from './commands'
+import type { PermissionMode } from './permission-modes'
+import { isPermissionMode } from './permission-modes'
 
 export type FollowUpBehavior = 'queue' | 'steer'
 export type TerminalShell = 'system' | 'den'
@@ -85,6 +87,8 @@ export function acceptedClaudeAccountCompaction(value: unknown): ClaudeAccountCo
 export interface HostSettings {
   /** The agent a new thread starts with, unless the composer overrides it. */
   defaultDriver: DriverKind
+  /** Null keeps the host's legacy approval behavior. */
+  defaultPermissionMode?: PermissionMode | null
   /** Whether a message sent during a turn joins the queue or steers the turn. */
   followUpBehavior: FollowUpBehavior
   /** Shell for new local terminals. */
@@ -104,6 +108,7 @@ const FOLLOW_UP_BEHAVIORS: readonly FollowUpBehavior[] = ['queue', 'steer']
 
 export const defaultHostSettings: Readonly<HostSettings> = Object.freeze({
   defaultDriver: 'claude',
+  defaultPermissionMode: null,
   followUpBehavior: 'queue',
   terminalShell: 'system',
   claudeIdleCompaction: 'whenReturning',
@@ -178,6 +183,8 @@ export function acceptedSettings(changes: unknown): Partial<HostSettings> {
   const accepted: Partial<HostSettings> = {}
   if (DRIVER_KINDS.includes(source.defaultDriver as DriverKind))
     accepted.defaultDriver = source.defaultDriver as DriverKind
+  if (source.defaultPermissionMode === null || isPermissionMode(source.defaultPermissionMode))
+    accepted.defaultPermissionMode = source.defaultPermissionMode
   if (FOLLOW_UP_BEHAVIORS.includes(source.followUpBehavior as FollowUpBehavior))
     accepted.followUpBehavior = source.followUpBehavior as FollowUpBehavior
   if (source.terminalShell === 'system' || source.terminalShell === 'den')

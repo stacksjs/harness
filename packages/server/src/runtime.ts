@@ -11,13 +11,13 @@
  * and replayable; spawning processes is neither.
  */
 
-import type { ApprovalSelection, CombinedWorktreeIntent, CommandEnvelope, ComposerAttachment, DriverKind, GitBranchAttempt, HarnessEvent, InputQuestion, InputResponse, RepositoryCheckpoint, SteeringOutcome } from '@harness/contract'
+import type { ApprovalSelection, CombinedWorktreeIntent, CommandEnvelope, ComposerAttachment, DriverKind, GitBranchAttempt, HarnessEvent, InputQuestion, InputResponse, PermissionMode, RepositoryCheckpoint, SteeringOutcome } from '@harness/contract'
 import type { ChatGptCredentialStore, Driver, ProviderEvent, ProviderInstance, StartTurnInput } from '@harness/drivers'
 import type { Engine, HarnessState, SessionState } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { sep } from 'node:path'
-import { compactCommand, inputResponseValues, textWithPromptContext } from '@harness/contract'
+import { compactCommand, effectivePermissionMode, inputResponseValues, textWithPromptContext } from '@harness/contract'
 import { resolveDriver } from '@harness/drivers'
 import { effectiveClaudeCompaction, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { nestedWorktrees, openCombinedRepository, openCombinedWorktree, planCombinedWorktree, releaseCombinedWorktree } from './combined-worktree'
@@ -52,6 +52,7 @@ export interface RuntimeOptions {
   now?: () => number
   /** Auto-approve tool calls. Off by default; see PLAN.md §12. */
   autoApprove?: boolean
+  permissionCeiling?: PermissionMode
   /**
    * Called with the events each provider dispatch produced.
    *
@@ -67,6 +68,7 @@ interface Running {
   savedLaunch?: SavedProviderLaunch
   kiroCredentialVersion?: string
   claudeAutoCompactAfter?: number
+  permissionMode?: PermissionMode
   /** Provider's own session id, so the next turn resumes rather than restarts. */
   providerSessionId?: string
   /** Approval request id → the id the engine assigned, for routing responses. */
@@ -183,6 +185,7 @@ export class ProviderRuntime {
       ? effectiveClaudeCompaction(this.options.engine.current, session).autoCompactAfter
       : undefined
     if (session?.worktreePath && !await this.ensureWorktree(sessionId, allowProjectCommands, restoreMissing)) return null
+    const permissionMode = effectivePermissionMode(driverKind, session?.permissionMode, this.options.permissionCeiling)
     const existing = this.sessions.get(sessionId)
     if (existing) {
       if (existing.savedLaunch?.binaryPath !== savedLaunch?.binaryPath
@@ -198,7 +201,8 @@ export class ProviderRuntime {
         return null
       }
       if (existing.claudeAutoCompactAfter === claudeAutoCompactAfter
-        && existing.kiroCredentialVersion === kiroConnection?.version) return existing
+        && existing.kiroCredentialVersion === kiroConnection?.version
+        && existing.permissionMode === permissionMode) return existing
       await this.stopSession(sessionId)
     }
 
@@ -265,7 +269,8 @@ export class ProviderRuntime {
       ...(kiroConnection ? { home: kiroConnection.home, kiroApiKey: kiroConnection.apiKey }
         : driverKind === 'kiro' && savedId !== undefined ? { kiroApiKey: null } : {}),
       workspacePath,
-      autoApprove: this.options.autoApprove,
+      autoApprove: permissionMode === undefined ? this.options.autoApprove : false,
+      ...(permissionMode ? { permissionMode } : {}),
       model: session?.model || undefined,
       ...(claudeAutoCompactAfter === undefined ? {} : { claudeAutoCompactAfter }),
       ...(session?.codexTurnOptions ? { codexTurnOptions: session.codexTurnOptions } : {}),
@@ -309,6 +314,7 @@ export class ProviderRuntime {
     }
     const running: Running = {
       instance,
+      ...(permissionMode ? { permissionMode } : {}),
       ...(savedLaunch ? { savedLaunch } : {}),
       ...(kiroConnection ? { kiroCredentialVersion: kiroConnection.version } : {}),
       ...(claudeAutoCompactAfter === undefined ? {} : { claudeAutoCompactAfter }),

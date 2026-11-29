@@ -9,6 +9,7 @@
  */
 
 import type { GitBranchAttempt, ImportedThreadHistory, ProviderCompaction, ProviderContextUsage, PullRequestCheckout, RepositoryCheckpoint, RepositoryPullRequest, WorktreeIntent, WorktreeSelection } from './events'
+import type { PermissionMode } from './permission-modes'
 import type { SteeringOutcome } from './follow-ups'
 import type { ClaudeAccountCompaction, HostSettings } from './settings'
 import type { ProviderHandoff } from './provider-handoff'
@@ -92,6 +93,7 @@ export type ClientCommand =
       type: 'session.create'
       workspaceId: number
       driverKind: DriverKind
+      permissionMode?: PermissionMode
       model?: string
       codexTurnOptions?: CodexTurnOptions
       reasoningEffort?: string
@@ -107,11 +109,12 @@ export type ClientCommand =
       providerInstanceId?: number
       issue?: IssueReference
     }
-  | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, label: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
+  | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, permissionMode?: PermissionMode, providerInstanceId?: number, label: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
   | { type: 'session.fork', sessionId: number, turnId: number }
   | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string, text: string, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[], replacesTurnId?: number }
   | { type: 'session.turn.interrupt', sessionId: number }
+  | { type: 'session.permission.set', sessionId: number, mode: PermissionMode }
   | { type: 'session.queue.add', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'session.queue.edit', sessionId: number, id: string, text: string, previousText: string, terminalExcerpts?: TerminalExcerpt[], previousTerminalExcerptIds?: string[] }
   | { type: 'session.queue.remove', sessionId: number, id: string }
@@ -203,7 +206,7 @@ export type InternalCommand =
   | { type: 'thread.queue.advance', sessionId: number }
   | { type: 'thread.compact.idle', sessionId: number, afterTurnId: number }
   | { type: 'thread.queue.hold', sessionId: number }
-  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, path: string, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
+  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, permissionMode?: PermissionMode, providerInstanceId?: number, path: string, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
   | { type: 'thread.message.assistant.delta', sessionId: number, turnId: number, text: string }
   | { type: 'thread.message.assistant.complete', sessionId: number, turnId: number }
   | { type: 'thread.tool.call.begin', sessionId: number, turnId: number, callId: string, toolName: string, args: unknown }
@@ -256,6 +259,7 @@ const CLIENT_COMMAND_TYPES: ReadonlySet<string> = new Set<ClientCommand['type']>
   'session.fork',
   'session.handoff',
   'session.turn.interrupt',
+  'session.permission.set',
   'session.turn.steer',
   'session.queue.add',
   'session.queue.edit',

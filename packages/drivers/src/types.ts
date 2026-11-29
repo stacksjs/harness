@@ -10,7 +10,7 @@
  * `driverKind: 'harness'` beside `'claude'`, with nothing above it changing.
  */
 
-import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderCompaction, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
+import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderCompaction, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, PermissionMode, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
 
 /**
  * What a driver emits while a turn runs.
@@ -234,6 +234,8 @@ export interface DriverConfig {
    * and unattended execution should be opted into, not defaulted into.
    */
   autoApprove?: boolean
+  /** Explicit thread policy. Legacy autoApprove only applies without one. */
+  permissionMode?: PermissionMode
 }
 
 export interface Driver {

@@ -968,6 +968,22 @@ describe('codex thread parameters', () => {
     expect(threadStartParams({ workspacePath: WORKSPACE, autoApprove: true }).sandbox).toBe('workspace-write')
   })
 
+  it('maps explicit thread permission modes to provider-native review and sandbox choices', () => {
+    expect(threadStartParams({ workspacePath: WORKSPACE, permissionMode: 'approval-required' })).toMatchObject({
+      approvalPolicy: 'untrusted', approvalsReviewer: 'user', sandbox: 'read-only',
+    })
+    expect(threadStartParams({ workspacePath: WORKSPACE, permissionMode: 'auto-accept-edits' })).toMatchObject({
+      approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspace-write',
+    })
+    expect(threadStartParams({ workspacePath: WORKSPACE, permissionMode: 'auto' })).toMatchObject({
+      approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', sandbox: 'workspace-write',
+    })
+    expect(threadStartParams({ workspacePath: WORKSPACE, permissionMode: 'full-access' })).toMatchObject({
+      approvalPolicy: { granular: { mcp_elicitations: true, request_permissions: false, rules: false, sandbox_approval: false, skill_approval: false } },
+      approvalsReviewer: 'user', sandbox: 'danger-full-access',
+    })
+  })
+
   it('omits the model rather than sending null, letting codex pick its default', () => {
     expect('model' in threadStartParams({ workspacePath: WORKSPACE })).toBe(false)
     expect(threadStartParams({ workspacePath: WORKSPACE, model: 'gpt-5.4-mini' }).model).toBe('gpt-5.4-mini')

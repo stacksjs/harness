@@ -7,7 +7,7 @@
  * rather than being a feature bolted on later.
  */
 
-import type { CommandEnvelope, DriverKind, GitBranchAttempt, HarnessEvent, InternalCommand } from '@harness/contract'
+import type { CommandEnvelope, DriverKind, GitBranchAttempt, HarnessEvent, InternalCommand, PermissionMode } from '@harness/contract'
 import type { Server, ServerWebSocket } from 'bun'
 import type { Driver, DriverConfig, DriverProbeOptions, ProbeResult } from '@harness/drivers'
 import { createHash } from 'node:crypto'
@@ -16,7 +16,7 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { ChatGptCredentialStore, driverKinds, providerConfigPath, resolveDriver as resolveRegisteredDriver } from '@harness/drivers'
 import type { DoomedWorktree } from './runtime'
-import { CborError, decode, encode, issueReference, issueRepositoryKey, inputResponseValues, questionAllowsAttachments, validInputAnswers } from '@harness/contract'
+import { CborError, decode, encode, issueReference, issueRepositoryKey, inputResponseValues, isPermissionMode, isPermissionModeAbove, questionAllowsAttachments, validInputAnswers } from '@harness/contract'
 import { findDenShell } from './pty'
 import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
@@ -115,6 +115,8 @@ export interface ServeOptions {
   workspacePath?: (state: HarnessState, sessionId: number) => string | null
   /** Auto-approve tool calls. Off by default; see PLAN.md §12. */
   autoApprove?: boolean
+  /** Maximum permission mode selected by the host operator. */
+  permissionCeiling?: PermissionMode
   /**
    * Expose this server through a public relay.
    *
@@ -210,6 +212,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const port = options.port ?? 3789
   const hostname = options.hostname ?? '127.0.0.1'
   const remote = options.remote === true
+  const ceilingSetting = options.permissionCeiling ?? process.env.HARNESS_PERMISSION_CEILING
+  if (ceilingSetting !== undefined && !isPermissionMode(ceilingSetting))
+    throw new Error('HARNESS_PERMISSION_CEILING must be approval-required, auto-accept-edits, auto, or full-access.')
+  const permissionCeiling = ceilingSetting
 
   // Fail closed. Binding a socket that starts agents to a public interface with
   // no authentication is not a configuration to warn about and continue past —
@@ -273,6 +279,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       })
     },
     async prepareClientCommand(command, envelope) {
+      const requestedPermission = command.type === 'session.permission.set' ? command.mode
+        : (command.type === 'session.create' || command.type === 'session.scratch.create') ? command.permissionMode
+          : command.type === 'settings.update' ? command.changes?.defaultPermissionMode : undefined
+      if (isPermissionMode(requestedPermission) && isPermissionModeAbove(requestedPermission, permissionCeiling))
+        throw new Error('This permission mode is restricted by the Harness host.')
+
       if (command.type === 'profile.delete')
         deletionWorktrees.set(envelope, worktreesOfProfile(engine.current, command.profileId))
       if (command.type === 'profile.claude-compaction.update'
@@ -298,6 +310,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           type: 'thread.scratch.create',
           profileId: command.profileId,
           driverKind: command.driverKind,
+          ...(command.permissionMode === undefined ? {} : { permissionMode: command.permissionMode }),
           path: scratchWorkspacePath(scratchDirectory, envelope.id, command.label),
           ...(command.providerInstanceId === undefined ? {} : { providerInstanceId: command.providerInstanceId }),
           ...(command.model ? { model: command.model } : {}),
@@ -423,6 +436,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       })
     },
     autoApprove: options.autoApprove,
+    permissionCeiling,
     // Push provider output the moment it lands, so a transcript streams rather
     // than appearing all at once when the turn ends.
     onEvents(events) {
@@ -2272,6 +2286,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             }
           }
           if (!socket.data.canUseHostPrivileges) {
+            if (command.type === 'session.permission.set'
+              || ((command.type === 'session.create' || command.type === 'session.scratch.create') && command.permissionMode !== undefined)
+              || (command.type === 'settings.update' && (command.changes?.defaultPermissionMode !== undefined
+                || (Array.isArray(command.inherit) && command.inherit.includes('defaultPermissionMode')))))
+              throw new Error('Change provider permissions on the Harness host.')
             const session = 'sessionId' in command ? engine.current.sessions.get(command.sessionId) : undefined
             const workspaceId = command.type === 'session.create' ? command.workspaceId : session?.workspaceId
             const workspace = workspaceId === undefined ? undefined : engine.current.workspaces.get(workspaceId)

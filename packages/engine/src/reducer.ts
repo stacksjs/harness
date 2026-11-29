@@ -7,7 +7,7 @@
  */
 
 import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, InternalCommand, ModelTurnSelection, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
-import { acceptedClaudeAccountCompaction, acceptedSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isCompactCommand, maximumThreadSnooze, offeredToolApproval, projectSettingsDelta, sameIssue, settingsDelta, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
+import { acceptedClaudeAccountCompaction, acceptedSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isPermissionMode, isCompactCommand, maximumThreadSnooze, offeredToolApproval, projectSettingsDelta, sameIssue, settingsDelta, supportsPermissionMode, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
 import { activeThreadOrder, checkpointReviewRepositories, conversationRewindPoint, forkResponsePoint, inactivityDeadline, isTurnActive, isolatedRewindScope, isVisiblePin, modelFavoriteIndex, profilePinnedThreads, providerConversation, sharesCheckout, threadShelf, workspaceSettings } from './projections'
 import { claudeIdleCompaction, effectiveClaudeCompaction } from './idle-compaction'
 import type { AppendableEvent } from './store'
@@ -43,6 +43,19 @@ function followUpText(value: unknown, hasAttachments = false): string {
   const text = typeof value === 'string' ? value.trim() : ''
   if (!text && !hasAttachments) throw new InvalidCommand('Enter a message to queue.')
   return text
+}
+
+function selectedPermissionMode(
+  driverKind: SessionState['driverKind'],
+  requested: SessionState['permissionMode'],
+  fallback?: SessionState['permissionMode'] | null,
+): { permissionMode?: SessionState['permissionMode'] } {
+  if (requested !== undefined) {
+    if (!isPermissionMode(requested) || !supportsPermissionMode(driverKind, requested))
+      throw new InvalidCommand('Choose a permission mode supported by this provider.')
+    return { permissionMode: requested }
+  }
+  return fallback ? { permissionMode: fallback } : {}
 }
 
 function validateReasoningEffort(effort: unknown): void {
@@ -726,6 +739,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
             type: 'session.created',
             workspaceId: sessionId,
             driverKind: command.driverKind,
+            ...selectedPermissionMode(command.driverKind, command.permissionMode, state.settings.defaultPermissionMode),
             ...(command.providerInstanceId === undefined ? {} : { providerInstanceId: command.providerInstanceId }),
             ...sessionModel(command),
             ...(command.model && command.modelName ? { modelName: command.modelName } : {}),
@@ -772,6 +786,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           type: 'session.created',
           workspaceId: workspace.id,
           driverKind: state.settings.defaultDriver,
+          ...selectedPermissionMode(state.settings.defaultDriver, undefined, workspaceSettings(state, workspace.id).defaultPermissionMode),
           isolate: true,
           worktree: { repositories: pullRequest.repositoryKey ? [pullRequest.repositoryKey] : [] },
           pullRequest,
@@ -820,6 +835,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           type: 'session.created',
           workspaceId: command.workspaceId,
           driverKind: command.driverKind,
+          ...selectedPermissionMode(command.driverKind, command.permissionMode, workspaceSettings(state, workspace.id).defaultPermissionMode),
           ...(command.providerInstanceId !== undefined ? { providerInstanceId: command.providerInstanceId } : {}),
           ...sessionModel(command),
           ...(command.model && modelName ? { modelName } : {}),
@@ -828,6 +844,18 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           ...(issue && { issue }),
         },
       }]
+    }
+
+    case 'session.permission.set': {
+      const session = state.sessions.get(command.sessionId)
+      if (!session || session.navigation?.archivedAt || !state.workspaces.get(session.workspaceId)?.trusted)
+        throw new InvalidCommand('Choose an available thread in a trusted project.')
+      if (isTurnActive(session.state) || session.conversationRewind || session.fork?.state === 'pending')
+        throw new InvalidCommand('Wait for the current operation to finish before changing permissions.')
+      if (!isPermissionMode(command.mode) || !supportsPermissionMode(session.driverKind, command.mode))
+        throw new InvalidCommand('Choose a permission mode supported by this provider.')
+      if (session.permissionMode === command.mode) return []
+      return [{ sessionId: session.id, commandId, at, payload: { type: 'session.permission-changed', mode: command.mode } }]
     }
 
     case 'session.fork': {
@@ -853,6 +881,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           type: 'session.created',
           workspaceId: source.workspaceId,
           driverKind: source.driverKind,
+          ...(source.permissionMode ? { permissionMode: source.permissionMode } : {}),
           ...(source.providerInstanceId !== undefined ? { providerInstanceId: source.providerInstanceId } : {}),
           ...sessionModel(source),
           ...(source.modelName ? { modelName: source.modelName } : {}),

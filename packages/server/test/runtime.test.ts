@@ -203,6 +203,118 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
+describe('thread permission policy', () => {
+  it('snapshots project defaults, resumes with a changed mode and reapplies a lower host ceiling', async () => {
+    const databasePath = join(dir, 'test.sqlite')
+    const launches: unknown[] = []
+    const resumes: Array<string | undefined> = []
+    const driver: Driver = {
+      kind: 'claude',
+      async probe() { return { status: 'ready' } },
+      async create(config) {
+        launches.push({ mode: config.permissionMode, autoApprove: config.autoApprove })
+        return {
+          async *startTurn(input) {
+            resumes.push(input.providerSessionId)
+            if (!input.providerSessionId)
+              yield { type: 'session-bound', providerSessionId: 'permission-native-thread' }
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+          async respondApproval() {},
+          async interrupt() {},
+          async stop() {},
+        }
+      },
+    }
+    const options = { port, databasePath, resolveDriver: () => driver, autoApprove: true }
+    harness = await serve(options)
+    let client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    const send = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: Date.now(), command } })
+    const workspaceId = derivedId('c_w')
+    try {
+      const legacy = (await bootstrap(client)).sessionId
+      send('host-default', { type: 'settings.update', changes: { defaultPermissionMode: 'auto' } })
+      expect(await client.waitForDispatch('host-default')).toMatchObject({ t: 'dispatched' })
+      send('project-default', { type: 'settings.update', workspaceId, changes: { defaultPermissionMode: 'auto-accept-edits' } })
+      expect(await client.waitForDispatch('project-default')).toMatchObject({ t: 'dispatched' })
+      send('permission-thread', { type: 'session.create', workspaceId, driverKind: 'claude' })
+      const sessionId = await client.subscribeCreatedSession('permission-thread')
+      expect(harness.engine.current.sessions.get(legacy)?.permissionMode).toBeUndefined()
+      expect(harness.engine.current.sessions.get(sessionId)?.permissionMode).toBe('auto-accept-edits')
+      send('permission-first', { type: 'session.turn.start', sessionId, text: 'Review first' })
+      expect(await client.waitForDispatch('permission-first')).toMatchObject({ t: 'dispatched' })
+      const first = await client.waitFor('turn.completed', 10_000)
+      if (!first) throw new Error(JSON.stringify(client.events))
+      expect(first.turnId).toBe(1)
+      send('permission-mode-change', { type: 'session.permission.set', sessionId, mode: 'full-access' })
+      expect(await client.waitFor('session.permission-changed')).toMatchObject({ mode: 'full-access' })
+      send('permission-second', { type: 'session.turn.start', sessionId, text: 'Review again' })
+      expect(await client.waitFor('turn.completed', 10_000, event => event.turnId === 2)).toBeTruthy()
+      expect(launches).toEqual([{ mode: 'auto-accept-edits', autoApprove: false }, { mode: 'full-access', autoApprove: false }])
+      expect(resumes).toEqual([undefined, 'permission-native-thread'])
+
+      client.close()
+      harness.stop()
+      harness = await serve({ ...options, permissionCeiling: 'approval-required' })
+      client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+      client.send({ t: 'subscribe', sessionId })
+      expect(harness.engine.current.sessions.get(sessionId)?.permissionMode).toBe('full-access')
+      send('above-permission-ceiling', { type: 'session.permission.set', sessionId, mode: 'auto' })
+      expect(await client.waitForRejection('above-permission-ceiling')).toMatchObject({ message: expect.stringContaining('restricted') })
+      send('permission-after-restart', { type: 'session.turn.start', sessionId, text: 'Review after restart' })
+      expect(await client.waitFor('turn.completed', 10_000, event => event.turnId === 3)).toBeTruthy()
+      expect(launches.at(-1)).toEqual({ mode: 'approval-required', autoApprove: false })
+      expect(resumes.at(-1)).toBe('permission-native-thread')
+    }
+    finally {
+      client.close()
+    }
+  }, 40_000)
+
+  it('keeps permission changes on the host while allowing paired clients to inherit a mode', async () => {
+    const { driver } = fakeDriver([])
+    harness = await serve({
+      port,
+      databasePath: join(dir, 'test.sqlite'),
+      localTokenPath: join(dir, 'host-token'),
+      remote: true,
+      resolveDriver: () => driver,
+    })
+    const socket = `ws://127.0.0.1:${port}/ws`
+    const access = harness.access!
+    const paired = await access.redeem(access.openPairing().code, 'Permission fixture')
+    if (!paired.ok) throw new Error('Fixture pairing failed.')
+    const host = await Client.connect(socket, access.localToken)
+    const device = await Client.connect(socket, paired.token)
+    const send = (client: Client, id: string, command: Command) =>
+      client.send({ t: 'dispatch', envelope: { id, at: Date.now(), command } })
+    try {
+      const { sessionId } = await bootstrap(host)
+      const workspaceId = derivedId('c_w')
+      send(host, 'paired-policy-default', { type: 'settings.update', workspaceId, changes: { defaultPermissionMode: 'approval-required' } })
+      expect(await host.waitForDispatch('paired-policy-default')).toMatchObject({ t: 'dispatched' })
+      const blocked: Record<string, Command> = {
+        'paired-mode': { type: 'session.permission.set', sessionId, mode: 'full-access' },
+        'paired-create-mode': { type: 'session.create', workspaceId, driverKind: 'claude', permissionMode: 'full-access' },
+        'paired-project-mode': { type: 'settings.update', workspaceId, changes: { defaultPermissionMode: 'full-access' } },
+        'paired-inherit-mode': { type: 'settings.update', workspaceId, changes: {}, inherit: ['defaultPermissionMode'] },
+      }
+      for (const [id, command] of Object.entries(blocked)) {
+        send(device, id, command)
+        expect(await device.waitForRejection(id)).toMatchObject({ message: expect.stringContaining('Harness host') })
+      }
+      send(device, 'paired-normal-thread', { type: 'session.create', workspaceId, driverKind: 'claude' })
+      const created = await device.subscribeCreatedSession('paired-normal-thread')
+      expect(harness.engine.current.sessions.get(created)?.permissionMode).toBe('approval-required')
+      expect(harness.engine.current.sessions.get(sessionId)?.permissionMode).toBeUndefined()
+    }
+    finally {
+      host.close()
+      device.close()
+    }
+  }, 25_000)
+})
+
 describe('provider preview discovery', () => {
   it.skipIf(process.platform !== 'darwin' && (process.platform !== 'linux' || (!Bun.which('ss') && !Bun.which('lsof'))))(
     'lists only the thread’s development listener after its Codex turn settles',
