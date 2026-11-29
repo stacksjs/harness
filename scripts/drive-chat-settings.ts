@@ -110,7 +110,10 @@ try {
   const tool = (name: string) => conversation.locator('[data-tool-call]').filter({ hasText: name })
   const ready = () => page.waitForFunction(() => document.documentElement.dataset.harnessKeyboard === 'ready')
   const capture = async (name: string) => {
-    if (destination) await page.screenshot({ path: join(destination, `${name}.png`), animations: 'disabled' })
+    if (!destination) return
+    // A click in one state can leave the pointer over a different control after rendering.
+    await page.mouse.move(0, 0)
+    await page.screenshot({ path: join(destination, `${name}.png`), animations: 'disabled' })
   }
   async function closeSettings() {
     await page.getByRole('button', { name: 'Close settings', exact: true }).click()
