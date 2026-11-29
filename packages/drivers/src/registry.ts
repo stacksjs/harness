@@ -27,6 +27,7 @@ export const registry: Record<DriverKind, Driver> = {
   kiro: KiroDriver,
   pi: {
     kind: 'pi',
+    supportsHandoffHistory: true,
     async probe(config, options) {
       const probe = await probePi(config, options)
       // The speed picker requires the session-level service-tier bridge.

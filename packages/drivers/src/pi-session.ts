@@ -7,11 +7,14 @@ import { existsSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { EventQueue } from './event-queue'
+import { HandoffHistoryAccess } from './handoff-history-access'
+import { serveHandoffHistory } from './handoff-history-mcp'
+import { handoffHistoryTool } from './handoff-history-tool'
 import { isPiDialog, piConfirmationChoices, readPiDialog } from './pi-dialog'
 import { piBinary, piEnvironment } from './pi-discovery'
 import { activePiBranch, lastPiEntryId, piForkBoundary } from './pi-history'
 import { PiConnection, piRecord } from './pi-rpc'
-import { createPiToolPolicy } from './pi-tool-policy'
+import { createPiToolPolicy, piHistoryToolName } from './pi-tool-policy'
 import { PREVIEW_THREAD_ENV } from './preview-owner'
 
 interface PiProcess {
@@ -79,11 +82,16 @@ export class PiSession implements ProviderInstance {
   private closing?: Promise<void>
   private turn?: PiTurn
   private disposed = false
+  private readonly history: HandoffHistoryAccess
 
-  constructor(private readonly config: DriverConfig) {}
+  constructor(private readonly config: DriverConfig) {
+    this.history = new HandoffHistoryAccess(config.autoApprove === true, (waiting) => {
+      this.child?.connection.waitForInput(waiting || Boolean(this.turn?.dialogs.size))
+    })
+  }
 
   startTurn(input: StartTurnInput): AsyncIterable<ProviderEvent> {
-    return this.runTurn(input.providerSessionId, (child, turn) => this.prompt(child, turn, input))
+    return this.runTurn(input.providerSessionId, (child, turn) => this.prompt(child, turn, input), Boolean(input.readHandoffHistory))
   }
 
   compact(providerSessionId: string, options?: { customInstructions?: string }): AsyncIterable<ProviderEvent> {
@@ -98,7 +106,8 @@ export class PiSession implements ProviderInstance {
     })
   }
 
-  private async *runTurn(providerSessionId: string | undefined, run: (child: PiProcess, turn: PiTurn) => Promise<void>): AsyncGenerator<ProviderEvent> {
+  private async *runTurn(providerSessionId: string | undefined, run: (child: PiProcess, turn: PiTurn) => Promise<void>,
+    needsHistory = false): AsyncGenerator<ProviderEvent> {
     if (this.disposed || this.turn) {
       yield { type: 'error', message: 'The Pi session is closed or already running a turn.' }
       return
@@ -123,7 +132,7 @@ export class PiSession implements ProviderInstance {
     try {
       // Open in parallel with the event consumer. Pi may need an approval before
       // a turn settles, including when its prompt response is delayed.
-      const operation = this.runInProcess(providerSessionId, turn, run)
+      const operation = this.runInProcess(providerSessionId, turn, run, needsHistory)
       yield* turn.events
       await operation
     }
@@ -137,6 +146,7 @@ export class PiSession implements ProviderInstance {
     const turn = this.turn
     if (!turn || turn.events.closed || turn.interrupted) return
     turn.interrupted = true
+    this.history.end(turn.events)
     const child = this.child
     if (turn.compacting || turn.manualCompaction) {
       // Pi's generic abort leaves a manual compact running. Terminate the
@@ -177,6 +187,7 @@ export class PiSession implements ProviderInstance {
   }
 
   async respondApproval(requestId: string, allow: boolean, _reason?: string, choice?: ApprovalSelection): Promise<void> {
+    if (this.history.respond(requestId, allow, choice)) return
     const turn = this.turn
     const child = this.child
     const pending = turn?.dialogs.get(requestId)
@@ -284,10 +295,11 @@ export class PiSession implements ProviderInstance {
     await Promise.all([this.closeProcess(turn?.manualCompaction || turn?.compacting), this.forkConnection?.close(true)])
   }
 
-  private async runInProcess(providerSessionId: string | undefined, turn: PiTurn, run: (child: PiProcess, turn: PiTurn) => Promise<void>): Promise<void> {
+  private async runInProcess(providerSessionId: string | undefined, turn: PiTurn, run: (child: PiProcess, turn: PiTurn) => Promise<void>,
+    needsHistory: boolean): Promise<void> {
     let child: PiProcess
     try {
-      child = await this.openProcess(providerSessionId, turn)
+      child = await this.openProcess(providerSessionId, turn, needsHistory)
     }
     catch {
       if (turn.interrupted) this.finish(turn)
@@ -314,6 +326,7 @@ export class PiSession implements ProviderInstance {
     await this.applySelection(child, input)
     if (turn.interrupted || this.disposed) return
     turn.prompting = true
+    this.history.begin(input.readHandoffHistory, turn.events)
     const response = piRecord(await child.connection.request('prompt', { message: input.text }, undefined, true))
     if (response?.disposition === 'handled') await this.settle(turn)
     else if (!turn.finalizing && !turn.agentStarted && (turn.hadDialog || input.text.trimStart().startsWith('/'))) {
@@ -346,13 +359,22 @@ export class PiSession implements ProviderInstance {
     child.contextWindow = tokenCount(selected?.contextWindow) || undefined
   }
 
-  private async openProcess(requestedId: string | undefined, turn: PiTurn): Promise<PiProcess> {
-    if (this.child && (requestedId === undefined || requestedId === this.child.sessionFile)) return this.child
+  private async openProcess(requestedId: string | undefined, turn: PiTurn, needsHistory: boolean): Promise<PiProcess> {
+    if (this.child && (requestedId === undefined || requestedId === this.child.sessionFile)) {
+      if (!needsHistory || this.child.policy.history) return this.child
+      // The preceding native command may have bound a conversation before
+      // portable history was delivered. Reopen it with the tool enabled.
+      if (existsSync(this.child.sessionFile)) requestedId = this.child.sessionFile
+    }
     await this.closeProcess()
     if (this.disposed || turn.interrupted) throw new Error('Pi stopped during startup.')
     if (requestedId && (sessionFile({ sessionFile: requestedId }) !== requestedId || !(await stat(requestedId)).isFile()))
       throw new Error('The saved Pi session file is unavailable.')
-    const policy = await createPiToolPolicy(this.config.autoApprove === true)
+    const history = needsHistory ? await serveHandoffHistory((args, signal) => this.history.call(args, signal)) : undefined
+    const policy = await createPiToolPolicy(this.config.autoApprove === true, history).catch((error) => {
+      history?.close()
+      throw error
+    })
     let connection: PiConnection | undefined
     let loaded = false
     try {
@@ -423,7 +445,9 @@ export class PiSession implements ProviderInstance {
       }
       case 'tool_execution_start':
         if (!turn.interrupted && typeof event.toolCallId === 'string' && typeof event.toolName === 'string')
-          turn.events.push({ type: 'tool-call-begin', callId: event.toolCallId, toolName: event.toolName, args: event.args })
+          turn.events.push({ type: 'tool-call-begin', callId: event.toolCallId,
+            toolName: child.policy.history && event.toolName === piHistoryToolName ? handoffHistoryTool.label : event.toolName,
+            args: event.args })
         break
       case 'tool_execution_end':
         if (!turn.interrupted && typeof event.toolCallId === 'string')
@@ -497,7 +521,7 @@ export class PiSession implements ProviderInstance {
     if (pending) {
       clearTimeout(pending.timer)
       turn.dialogs.delete(id)
-      if (!turn.dialogs.size) this.child?.connection.waitForInput(false)
+      if (!turn.dialogs.size) this.child?.connection.waitForInput(this.history.waiting)
     }
     return pending
   }
@@ -558,6 +582,7 @@ export class PiSession implements ProviderInstance {
   private async settle(turn: PiTurn, aborted = false): Promise<void> {
     if (turn.finalizing) return
     turn.finalizing = true
+    this.history.end(turn.events)
     this.bindPersistedSession(turn)
     if (turn.interrupted) this.finish(turn)
     else if (turn.modelFailed || aborted) this.finish(turn, { type: 'error', message: 'Pi could not complete the response. Check its selected model and login.' })
@@ -595,6 +620,7 @@ export class PiSession implements ProviderInstance {
   }
 
   private finish(turn: PiTurn, event?: ProviderEvent): void {
+    this.history.end(turn.events)
     for (const requestId of turn.dialogs.keys()) {
       const pending = this.removeDialog(turn, requestId)
       turn.events.push({ type: pending?.kind === 'input' ? 'input-cancelled' : 'approval-cancelled', requestId })
