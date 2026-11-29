@@ -6707,7 +6707,11 @@ defineClientPayload({
   }
 
   function canDiscardComposer() {
-    return draftToolsReady() && Boolean(composerDraft()?.text || composerFiles().length || composerDraft()?.terminalExcerpts?.length) && !editingFollowUp() && !startPending()
+    const draft = composerDraft()
+    const text = composerText()
+    return draftToolsReady() && (draft?.text ?? '') === text
+      && Boolean(text || composerFiles().length || draft?.terminalExcerpts?.length)
+      && !editingFollowUp() && !startPending()
       && !composerFiles().some(file => file.status === 'uploading')
   }
 
