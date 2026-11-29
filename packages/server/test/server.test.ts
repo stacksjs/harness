@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { hostname, tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Database } from 'bun:sqlite'
 import { Terminal } from '@harness/ansi'
@@ -26,6 +26,11 @@ import { fixtureGitRepository, fixturePullRequest, serveFixtureGit } from './fix
 let dir: string
 let harness: HarnessServer
 let port: number
+
+function installRejectingGitHook(hook: string): void {
+  mkdirSync(dirname(hook), { recursive: true })
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+}
 
 /**
  * The two tables the engine needs, standalone.
@@ -3309,7 +3314,7 @@ describe('harness serve — HTTP', () => {
     expect(git('rev-parse', 'HEAD')).toBe(main)
     git('remote', 'set-url', '--push', 'publish', publishing)
     const hook = join(publishing, 'hooks', 'pre-receive')
-    writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    installRejectingGitHook(hook)
     const first = await send(action, input)
     expect(first.status).toBe(201)
     const branch = 'feature/publish-reviewed-change'
@@ -3440,7 +3445,7 @@ describe('harness serve — HTTP', () => {
       expect(git('rev-parse', 'HEAD')).toBe(base)
       setActor('fixture-user')
       const hook = join(fixture.bare, 'hooks', 'pre-receive')
-      writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+      installRejectingGitHook(hook)
       const first = await post(action, input)
       const committed = git('rev-parse', 'HEAD')
       expect(first).toMatchObject({ status: 201, body: { commit: committed, publication: { id, pushed: false, retryPullRequest: true } } })
@@ -4175,7 +4180,7 @@ describe('harness serve — HTTP', () => {
     const refreshed = await (await fetch(route)).json()
     expect(refreshed.files).toEqual(['a.txt', 'b.txt'])
     const hook = join(project, '.git', 'hooks', 'pre-commit')
-    writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    installRejectingGitHook(hook)
     expect((await post(refreshed.revision, 'Hook will reject')).status).toBe(503)
     expect(git('rev-parse', 'HEAD')).toBe(initial)
     expect(git('diff', '--cached', '--name-only')).toBe('a.txt\nb.txt')
@@ -4233,7 +4238,7 @@ describe('harness serve — HTTP', () => {
     expect((await send(preview.revision, [0, 1, 2])).status).toBe(409)
     expect((await send(preview.revision, [3])).status).toBe(409)
     const hook = join(project, '.git', 'hooks', 'pre-commit')
-    writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    installRejectingGitHook(hook)
     const index = readFileSync(join(project, '.git', 'index'))
     expect((await send(preview.revision, [1])).status).toBe(503)
     expect(git('rev-parse', 'HEAD')).toBe(original)
@@ -4316,7 +4321,7 @@ describe('harness serve — HTTP', () => {
     expect((await send(preview.revision, 'Stale working content', [2])).status).toBe(409)
     const refreshed = await read()
     const hook = join(project, '.git', 'hooks', 'pre-commit')
-    writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    installRejectingGitHook(hook)
     expect((await send(refreshed.revision, 'Hook will reject', [2])).status).toBe(503)
     expect(readFileSync(realIndex)).toEqual(before)
     expect(git('rev-parse', 'HEAD')).toBe(original)
@@ -4343,7 +4348,7 @@ describe('harness serve — HTTP', () => {
 
     const source = git('rev-parse', 'HEAD')
     writeFileSync(join(project, picked), 'Working change for the feature branch\n')
-    writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    installRejectingGitHook(hook)
     const stagedTree = git('write-tree')
     const branchReview = await read()
     const omit = branchReview.files.flatMap((file: string, index: number) => file === picked ? [] : [index])
