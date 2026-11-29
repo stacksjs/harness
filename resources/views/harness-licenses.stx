@@ -52,13 +52,13 @@ function preserveLicenseQuery(event) {
         @if(view.selected.attribution?.name)
           <p class="mb-0 mt-2 text-xs">Icons by {{ view.selected.attribution.name }}</p>
         @endif
-        @if(view.selected.source || view.selected.attribution?.licenseUrl)
+        @if(view.selected.source || view.selected.upstreamLicense)
           <div class="flex flex-wrap gap-x-4 items-center mt-1">
             @if(view.selected.source)
               <a href="{{ view.selected.source }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center min-h-11 text-sm underline underline-offset-4">Project source</a>
             @endif
-            @if(view.selected.attribution?.licenseUrl)
-              <a href="{{ view.selected.attribution.licenseUrl }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center min-h-11 text-sm underline underline-offset-4">Upstream license</a>
+            @if(view.selected.upstreamLicense)
+              <a href="{{ view.selected.upstreamLicense }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center min-h-11 text-sm underline underline-offset-4">Upstream license</a>
             @endif
           </div>
         @endif

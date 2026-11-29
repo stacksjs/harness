@@ -62,7 +62,7 @@ import { ProviderModelNames } from './provider-model-names'
 import { kiroCredentialDirectory, KiroCredentialStore, respondKiroAccounts } from './kiro-accounts'
 import { ProviderRuntime, releaseWorktrees, sessionWorkspacePath, worktreesOfProfile } from './runtime'
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
-import { licenseCatalogView, readLicenseCatalog } from './open-source-licenses'
+import { licenseCatalogView, nativeLicenseVersions, readLicenseCatalog } from './open-source-licenses'
 import { settingsSection, workspaceReturn } from './settings-location'
 import { usageWorkspace } from './usage'
 import type { HistoryProvider, NativeUsageFeed } from './native-usage'
@@ -91,6 +91,8 @@ import type { TerminalScope } from './workspace-terminals'
 export interface ServeOptions {
   port?: number
   hostname?: string
+  /** Executable explicitly selected by the local Craft desktop launcher. */
+  craftExecutable?: string
   databasePath?: string
   /** Host-owned storage for projectless sessions. */
   scratchDirectory?: string
@@ -3118,7 +3120,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
         srv.timeout(request, 30)
         try {
-          licenseCatalog ??= readLicenseCatalog(process.cwd())
+          licenseCatalog ??= nativeLicenseVersions(options.craftExecutable, findDenShell())
+            .then(versions => readLicenseCatalog(process.cwd(), versions))
           const view = await licenseCatalogView(await licenseCatalog, url.searchParams)
           const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-licenses.stx'), view)
           return new Response(html, { status: view.missing ? 404 : 200, headers })

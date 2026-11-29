@@ -63,6 +63,13 @@ try {
         await page.getByRole('link', { name: 'About', exact: true }).click()
         await about.waitFor()
         assert.equal(new URL(page.url()).searchParams.get('from'), from)
+        const runtime = new URLSearchParams({ from, package: 'native:bun@' + Bun.version })
+        await page.goto(origin + '/settings/about/licenses?' + runtime)
+        await page.getByRole('heading', { name: 'Bun', exact: true }).waitFor()
+        assert.match(await page.locator('[data-license-notice]').first().innerText(), /JavaScriptCore/u)
+        assert.equal(await page.getByRole('link', { name: 'Upstream license' }).getAttribute('href'),
+          'https://github.com/oven-sh/bun/blob/bun-v' + Bun.version + '/LICENSE.md')
+        await capture('native-runtime')
         console.log('PASS', engine.name(), colorScheme, `${width}x${height}`)
       }
       finally {

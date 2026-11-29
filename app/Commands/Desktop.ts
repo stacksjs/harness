@@ -56,6 +56,7 @@ export default function (cli: CLI) {
       const { engine, access, markWindowSpawned } = await serve({
         port,
         remote,
+        craftExecutable: craftBin,
         // Bound to every interface only when there is something to let in.
         ...(remote ? { hostname: '0.0.0.0' } : {}),
       })

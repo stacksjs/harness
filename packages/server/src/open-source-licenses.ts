@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { workspaceReturn } from './settings-location'
@@ -21,9 +22,70 @@ interface LicenseEntry {
   version: string
   license: string
   source: string
+  upstreamLicense?: string
   attribution: { name: string, licenseUrl: string } | null
   surfaces: Set<string>
   files: Map<string, string>
+}
+
+const nativeTools = {
+  bun: {
+    name: 'Bun', surface: 'Host runtime', repo: 'oven-sh/bun', tag: 'bun-v', versions: ['1.3.14'],
+  },
+  craft: {
+    name: 'Craft', surface: 'Desktop launcher', repo: 'craft-native/craft', tag: 'v', versions: ['0.0.499', '0.0.553'],
+  },
+  den: {
+    name: 'Den', surface: 'Optional workspace shell', repo: 'den-shell/den', tag: 'v', versions: ['0.2.3', '0.2.4'],
+  },
+} as const
+
+type NativeTool = keyof typeof nativeTools
+type NativeVersions = Partial<Record<NativeTool, string>>
+const exactVersion = /^\d+\.\d+\.\d+$/u
+
+function probeVersion(executable: string | null | undefined, pattern: RegExp): Promise<string | undefined> {
+  if (!executable) return Promise.resolve(undefined)
+  return new Promise(resolve => {
+    execFile(executable, ['--version'], { timeout: 1500, maxBuffer: 8192, windowsHide: true }, (error, stdout) => {
+      // Empty version means the expected executable was found but reported no
+      // recognizable release. Its entry can still link to the upstream project.
+      resolve(error ? '' : stdout.match(pattern)?.[1] ?? '')
+    })
+  })
+}
+
+export async function nativeLicenseVersions(craft: string | undefined, den: string | null): Promise<NativeVersions> {
+  const [craftVersion, denVersion] = await Promise.all([
+    probeVersion(craft, /^craft version (\d+\.\d+\.\d+)(?:\r?$|\s)/im),
+    probeVersion(den, /^Den Shell v(\d+\.\d+\.\d+)(?:\r?$|\s)/im),
+  ])
+  return { bun: Bun.version, craft: craftVersion, den: denVersion }
+}
+
+function installedNativeNotices(root: string, versions: NativeVersions): LicenseEntry[] {
+  const entries: LicenseEntry[] = []
+  for (const tool of Object.keys(nativeTools) as NativeTool[]) {
+    const installedVersion = versions[tool]
+    if (installedVersion === undefined) continue
+    const info = nativeTools[tool]
+    const version = exactVersion.test(installedVersion) ? installedVersion : ''
+    const archived = info.versions.some(release => release === version)
+    const ref = archived ? info.tag + version : 'HEAD'
+    const repo = 'https://github.com/' + info.repo
+    entries.push({
+      id: 'native:' + tool + (version ? '@' + version : ''),
+      name: info.name,
+      version,
+      license: 'MIT',
+      source: archived ? repo + '/tree/' + ref : repo,
+      upstreamLicense: repo + '/blob/' + ref + '/LICENSE.md',
+      attribution: null,
+      surfaces: new Set([info.surface]),
+      files: new Map(archived ? [['LICENSE.md', join(root, 'resources/licenses/native', tool + '.txt')]] : []),
+    })
+  }
+  return entries
 }
 
 async function readManifest(directory: string): Promise<PackageManifest | null> {
@@ -91,7 +153,7 @@ async function installedPackage(from: string, name: string, resolutions: Map<str
   }
 }
 
-export async function readLicenseCatalog(root: string): Promise<LicenseEntry[]> {
+export async function readLicenseCatalog(root: string, nativeVersions: NativeVersions = {}): Promise<LicenseEntry[]> {
   const entries = new Map<string, LicenseEntry>()
   const visited = new Set<string>()
   const manifests = new Map<string, Promise<PackageManifest | null>>()
@@ -144,7 +206,7 @@ export async function readLicenseCatalog(root: string): Promise<LicenseEntry[]> 
   await visit(join(root, 'packages/server'), 'Host server', true)
   await visit(join(root, 'packages/drivers'), 'Provider adapters', true)
   await visit(join(root, 'packages/client'), 'Workspace client', true)
-  return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version, undefined, { numeric: true }))
+  return [...entries.values(), ...installedNativeNotices(root, nativeVersions)].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version, undefined, { numeric: true }))
 }
 
 export async function licenseCatalogView(catalog: readonly LicenseEntry[], params: URLSearchParams) {
@@ -178,7 +240,7 @@ export async function licenseCatalogView(catalog: readonly LicenseEntry[], param
     from, query, missing: selectedId !== null && !selected, listHref: href(),
     aboutHref: '/settings/about?' + new URLSearchParams({ from }),
     entries: selected || selectedId !== null ? [] : catalog.map(row),
-    selected: selected ? { ...row(selected), source: selected.source, attribution: selected.attribution } : null,
+    selected: selected ? { ...row(selected), source: selected.source, upstreamLicense: selected.upstreamLicense ?? selected.attribution?.licenseUrl ?? '', attribution: selected.attribution } : null,
     notices,
   }
 }

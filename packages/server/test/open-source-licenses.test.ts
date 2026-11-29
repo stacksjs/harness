@@ -65,3 +65,28 @@ it('reads installed runtime versions and complete package notices without exposi
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('matches native tool notices to the installed release and keeps unknown versions separate', async () => {
+  const root = join(import.meta.dir, '../../..')
+  const catalog = await readLicenseCatalog(root, { bun: '1.3.14', craft: '0.0.553', den: '0.2.3' })
+  const expected = [
+    ['native:bun@1.3.14', 'Bun', 'bun-v1.3.14', /JavaScriptCore/u],
+    ['native:craft@0.0.553', 'Craft', 'v0.0.553', /Permission is hereby granted/u],
+    ['native:den@0.2.3', 'Den', 'v0.2.3', /Permission is hereby granted/u],
+  ] as const
+  for (const [id, name, tag, text] of expected) {
+    const view = await licenseCatalogView(catalog, new URLSearchParams({ package: id }))
+    expect(view.selected?.name).toBe(name)
+    expect(view.selected?.upstreamLicense).toEndWith('/blob/' + tag + '/LICENSE.md')
+    expect(view.notices[0]?.text).toMatch(text)
+  }
+
+  const unknown = await readLicenseCatalog(root, { bun: '99.0.1', den: '' })
+  const future = await licenseCatalogView(unknown, new URLSearchParams({ package: 'native:bun@99.0.1' }))
+  expect(future.selected?.version).toBe('99.0.1')
+  expect(future.selected?.upstreamLicense).toEndWith('/blob/HEAD/LICENSE.md')
+  expect(future.notices).toEqual([])
+  const unreported = await licenseCatalogView(unknown, new URLSearchParams({ package: 'native:den' }))
+  expect(unreported.selected?.version).toBe('')
+  expect(unknown.filter(entry => entry.id.startsWith('native:craft'))).toEqual([])
+})
