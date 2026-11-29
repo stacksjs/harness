@@ -8,7 +8,7 @@
  * differs — so the engine tests exercise the same behaviour.
  */
 
-import type { EventPayload, HarnessEvent } from '@harness/contract'
+import type { DriverKind, EventPayload, HarnessEvent } from '@harness/contract'
 import { createHash } from 'node:crypto'
 import { Database } from 'bun:sqlite'
 import { GLOBAL_SESSION_ID } from '@harness/contract'
@@ -22,6 +22,19 @@ interface EventRow {
   command_id: string
   at: number | null
   recorded_at: number | null
+}
+
+interface UsageEventRow {
+  type: 'workspace.added' | 'session.created' | 'session.provider-switched' | 'turn.started' | 'turn.completed'
+  session_id: number | null
+  at: number
+  workspaceId: number | null
+  profileId: number | null
+  driverKind: DriverKind | null
+  model: string | null
+  tokensIn: number | null
+  tokensOut: number | null
+  cost: number | null
 }
 
 export interface EventLogCursor {
@@ -166,6 +179,30 @@ export class SqliteStore implements EngineStore {
       `SELECT ${eventColumns} FROM events WHERE id > ? AND id <= ?
        AND session_id IS NOT NULL AND type IN (${placeholders}) ORDER BY id ASC`,
     ).all(after, through, ...types).map(fromRow)
+  }
+
+  /**
+   * Read the small fields needed for usage in append order. Turn IDs are
+   * local to a session, and a later switch must not reattribute old usage.
+   * Forks copy transcript state, so only recorded completions count.
+   */
+  usageEvents(from: number, until: number): Iterable<UsageEventRow> {
+    return this.db.query<UsageEventRow, [number, number]>(`
+      SELECT type, session_id, at,
+        json_extract(payload, '$.workspaceId') AS workspaceId,
+        json_extract(payload, '$.profileId') AS profileId,
+        json_extract(payload, '$.driverKind') AS driverKind,
+        CASE type WHEN 'turn.started' THEN json_extract(payload, '$.codexSelection.model')
+          ELSE json_extract(payload, '$.model') END AS model,
+        json_extract(payload, '$.tokensIn') AS tokensIn,
+        json_extract(payload, '$.tokensOut') AS tokensOut,
+        json_extract(payload, '$.cost') AS cost
+      FROM events
+      WHERE type IN ('workspace.added', 'session.created', 'session.provider-switched')
+        OR (type = 'turn.started' AND json_type(payload, '$.codexSelection.model') = 'text')
+        OR (type = 'turn.completed' AND at >= ? AND at <= ?)
+      ORDER BY id
+    `).iterate(from, until)
   }
 
   async sessionIds(): Promise<number[]> {
