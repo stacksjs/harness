@@ -10,6 +10,7 @@ on:
       - 'packages/**'
       - 'resources/**'
       - 'scripts/drive-page.ts'
+      - 'scripts/drive-approval-feedback.ts'
       - 'scripts/drive-chat-settings.ts'
       - 'scripts/drive-assistant-citations.ts'
       - 'scripts/drive-thread-mentions.ts'
@@ -31,6 +32,7 @@ on:
       - 'packages/**'
       - 'resources/**'
       - 'scripts/drive-page.ts'
+      - 'scripts/drive-approval-feedback.ts'
       - 'scripts/drive-chat-settings.ts'
       - 'scripts/drive-assistant-citations.ts'
       - 'scripts/drive-thread-mentions.ts'
@@ -67,6 +69,9 @@ jobs:
       - run: test "$(bun --version)" = 1.3.14
       - run: bun install --frozen-lockfile
       - run: ./node_modules/.bin/playwright-core install --with-deps "$HARNESS_BROWSER"
+      - run: bun --config=/dev/null scripts/drive-approval-feedback.ts
+        env:
+          HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/approval-feedback
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

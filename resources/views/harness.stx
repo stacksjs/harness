@@ -710,7 +710,7 @@ defineClientPayload({
       </p>
       <p data-handoff-hint role="status" hidden :hidden="!pendingProviderSwitch()" :text="handoffHint()" class="text-neutral-600 text-xs dark:text-neutral-300"></p>
       <div data-composer-toolbar :data-image-follow-up="canSteerDraft() && composerFiles().length > 0">
-        <div class="flex gap-1 items-center shrink-0 me-auto">
+        <div :hidden="Boolean(approvalFeedbackTarget())" class="flex gap-1 items-center shrink-0 me-auto">
           <button type="button" data-attach-composer @click="chooseComposerFilesDialog" :hidden="Boolean(editingFollowUp())" :disabled="!composerFileActions() || startPending()" aria-label="Attach files" title="Attach files" class="shrink-0 harness-icon-button">
             <span class="size-4 i-hugeicons-attachment-01" aria-hidden="true"></span>
           </button>
@@ -718,7 +718,7 @@ defineClientPayload({
             <span class="size-4 i-hugeicons-bookmark-01" aria-hidden="true"></span>
           </button>
         </div>
-        <div data-composer-provider-controls>
+        <div data-composer-provider-controls :hidden="Boolean(approvalFeedbackTarget())">
         @include('../partials/harness-model-picker')
         </div>
         <div data-composer-actions class="flex flex-wrap gap-2 justify-end">
