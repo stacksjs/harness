@@ -24,7 +24,8 @@ import { join } from 'node:path'
  * so the codec is scoped to the code that uses it rather than being two more
  * names on `window` that anything could overwrite.
  */
-const ENTRY = `export { applyFollowUpEvent, approvalOutcomeLabel, claudeCompactionReturnAt, handoffDivider, modelSelectionLabel, encode, decode, terminalExcerptLabel, threadDisplayTitle, validTerminalExcerpts } from '@harness/contract'
+const ENTRY = `export { applyFollowUpEvent, approvalOutcomeLabel, assistantCitationHref, assistantCitationPreview, assistantPromptText, composeWithAssistantCitations, maxAssistantCitationComment, maxAssistantCitationText, mergeCitedPrompts, splitAssistantCitations, claudeCompactionReturnAt, handoffDivider, modelSelectionLabel, encode, decode, terminalExcerptLabel, threadDisplayTitle, validTerminalExcerpts } from '@harness/contract'
+export { clearAssistantSelection, revealAssistantCitation, watchAssistantSelection } from './packages/server/src/browser-assistant-citations'
 export { createTerminalDock } from './packages/server/src/browser-terminal-dock'
 export { addTranscriptFinalResponse, updateTranscriptMarkdown } from './packages/server/src/transcript-markdown'
 export { sendBrowserCommand } from './packages/server/src/browser-command'

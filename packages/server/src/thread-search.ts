@@ -1,5 +1,5 @@
 import type { HarnessState, SessionState } from '@harness/engine'
-import { threadDisplayTitle } from '@harness/contract'
+import { assistantPromptText, threadDisplayTitle } from '@harness/contract'
 import { basename } from 'node:path'
 
 interface ThreadSearchMatch {
@@ -39,7 +39,7 @@ export function searchThreads(state: HarnessState, profileId: number, query: str
     if (!matchMessages || messages.length >= RESULT_LIMIT) continue
     for (let index = session.turns.length - 1; index >= 0; index--) {
       const turn = session.turns[index]!
-      const text = [turn.prompt, turn.response].find(matchesAll)
+      const text = [assistantPromptText(turn.prompt), turn.response].find(matchesAll)
       if (!text) continue
       const offset = text.search(patterns[0]!)
       const start = Math.max(0, offset - 36)

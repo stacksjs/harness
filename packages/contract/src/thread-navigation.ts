@@ -1,3 +1,5 @@
+import { assistantPromptText } from './assistant-citations'
+
 export interface ThreadNavigation {
   title?: string
   pinnedOrder?: number | null
@@ -60,5 +62,5 @@ export function pinOrder(first: { id: number, navigation?: ThreadNavigation }, s
 }
 
 export function threadDisplayTitle(title?: string, firstPrompt?: string): string {
-  return title || firstPrompt?.trim().slice(0, 60) || 'New session'
+  return title || (firstPrompt ? assistantPromptText(firstPrompt).trim().slice(0, 60) : '') || 'New session'
 }

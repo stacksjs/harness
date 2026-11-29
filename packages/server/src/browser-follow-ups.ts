@@ -1,5 +1,5 @@
 import type { ClientCommand, ComposerUploads, QueuedFollowUp, TerminalExcerpt } from '@harness/contract'
-import { terminalExcerptLabel } from '@harness/contract'
+import { assistantPromptText, composeWithAssistantCitations, splitAssistantCitations, terminalExcerptLabel } from '@harness/contract'
 
 interface LocalFollowUp extends QueuedFollowUp {
   uploads?: ComposerUploads
@@ -21,6 +21,7 @@ interface FollowUpOptions {
   setText: (text: string) => void
   rememberDraft: () => void
   restoreDraft: () => void
+  restoreOrphan: (prompt: string) => void
   hasDraft: () => boolean
   editing: Writable<QueuedFollowUp | null>
   local: Writable<LocalFollowUp[]>
@@ -35,6 +36,7 @@ interface FollowUpOptions {
 export function createFollowUpActions(options: FollowUpOptions) {
   const { sessionId, editing, local, online, sending, pending, send } = options
   let originalExcerptIds: string[] = []
+  let originalText = ''
   let retry: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   let flushing: Promise<Set<string>> | undefined
@@ -44,10 +46,12 @@ export function createFollowUpActions(options: FollowUpOptions) {
     if (!box || options.inputBlocked()) return
     if (!editing()) options.rememberDraft()
     originalExcerptIds = (entry.terminalExcerpts ?? []).map(excerpt => excerpt.id)
+    originalText = entry.text
     editing.set({ ...entry })
-    box.value = entry.text
-    options.setText(entry.text)
-    box.setSelectionRange(entry.text.length, entry.text.length)
+    const { text } = splitAssistantCitations(entry.text)
+    box.value = text
+    options.setText(text)
+    box.setSelectionRange(text.length, text.length)
     box.focus()
   }
 
@@ -59,9 +63,10 @@ export function createFollowUpActions(options: FollowUpOptions) {
     editing.set(null)
     box.value = ''
     options.setText('')
-    if (saveOrphan && !options.hasDraft() && text !== entry.text) {
-      box.value = text
-      options.rememberDraft()
+    const citations = splitAssistantCitations(entry.text).citations
+    const edited = composeWithAssistantCitations(text, citations)
+    if (saveOrphan && !options.hasDraft() && edited !== originalText) {
+      options.restoreOrphan(edited)
       return
     }
     options.restoreDraft()
@@ -73,7 +78,7 @@ export function createFollowUpActions(options: FollowUpOptions) {
     if (!entry) return
     const excerpts = entry.terminalExcerpts ?? []
     const changed = excerpts.length !== originalExcerptIds.length || excerpts.some((excerpt, index) => excerpt.id !== originalExcerptIds[index])
-    await send({ type: 'session.queue.edit', sessionId, id: entry.id, text, previousText: entry.text,
+    await send({ type: 'session.queue.edit', sessionId, id: entry.id, text, previousText: originalText,
       ...(changed ? { terminalExcerpts: excerpts, previousTerminalExcerptIds: originalExcerptIds } : {}),
     })
     endEdit()
@@ -114,7 +119,7 @@ export function createFollowUpActions(options: FollowUpOptions) {
     const fragment = template.content.cloneNode(true) as DocumentFragment
     const message = fragment.querySelector('[data-steering-text]')
     if (!message) return
-    message.textContent = text
+    message.textContent = assistantPromptText(text)
     const document = history.ownerDocument
     for (const excerpt of excerpts ?? []) {
       const details = document.createElement('details')

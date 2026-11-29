@@ -12,7 +12,7 @@
         :data-editing="editingFollowUp()?.id === entry.id"
         :class="editingFollowUp()?.id === entry.id ? 'bg-blue-500/5 dark:bg-blue-500/10' : ''"
         class="flex flex-wrap gap-1.5 items-center justify-between px-2.5 py-1.5 min-w-0 text-[12px] border border-black/15 border-dashed rounded-lg dark:border-white/20">
-        <p class="overflow-y-auto max-h-20 min-w-0 break-words whitespace-pre-wrap" :text="entry.text"></p>
+        <p class="overflow-y-auto max-h-20 min-w-0 break-words whitespace-pre-wrap" :text="composerPromptPreview(entry.text)"></p>
         <template :for="excerpt in entry.terminalExcerpts ?? []" :key="excerpt.id">
           <details data-sent-terminal-excerpt>
             <summary :text="excerptLabel(excerpt)"></summary>

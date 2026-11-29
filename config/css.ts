@@ -326,6 +326,8 @@ const RESPONSIVE_SHELL = `
 [data-prompt-share] { display: flex; justify-content: flex-end; gap: 2px; margin-block-end: 4px; }
 [data-prompt-share] button { width: 30px; height: 28px; }
 [data-linked-turn] { outline: 1px solid var(--workspace-accent); outline-offset: 3px; border-radius: 8px; }
+.transcript-markdown ::highlight(harness-assistant-quote) { background-color: color-mix(in srgb, var(--workspace-accent) 35%, transparent); }
+[data-cited-response] { background-color: color-mix(in srgb, var(--workspace-accent) 20%, transparent); }
 [data-unavailable-message], [data-linked-prompt-notice] { margin: 4px auto; padding: 5px 8px; max-width: 100%; font-size: 13px; }
 [data-linked-prompt-notice] { display: flex; align-items: center; gap: 6px; border: 1px solid var(--workspace-line); border-radius: 6px; }
 [data-linked-prompt-notice] button { flex: none; }
@@ -1716,6 +1718,8 @@ const TOOL_DOT = `
 [data-tool-visibility="zen"] [data-tools],
 [data-tool-visibility="zen"] [data-response-pending] > :is([data-agent-label], [data-response], [data-thinking]),
 [data-zen-working] { display: none; }
+[data-transcript] [data-turn] > [data-response][data-quote-source] { display: block; }
+[data-transcript] [data-turn]:has(> [data-quote-source]) > [data-response]:not([data-quote-source]) { display: none; }
 [data-tool-visibility="zen"][data-transcript-state="running"] [data-response-pending] > [data-zen-working] { display: block; }
 @keyframes tool-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 /* Respect the setting rather than animating regardless - this dot sits in a

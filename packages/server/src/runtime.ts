@@ -17,7 +17,7 @@ import type { Engine, HarnessState, SessionState } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { sep } from 'node:path'
-import { compactCommand, inputResponseValues, textWithTerminalExcerpts } from '@harness/contract'
+import { compactCommand, inputResponseValues, textWithPromptContext } from '@harness/contract'
 import { resolveDriver } from '@harness/drivers'
 import { effectiveClaudeCompaction, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { nestedWorktrees, openCombinedRepository, openCombinedWorktree, planCombinedWorktree, releaseCombinedWorktree } from './combined-worktree'
@@ -314,7 +314,7 @@ export class ProviderRuntime {
     const turn = session?.turns.at(-1)
     if (!session || turn?.id !== turnId || turn.status !== 'running') return
     const compaction = turn.compaction === true
-    const promptText = textWithTerminalExcerpts(text, turn.terminalExcerpts)
+    const promptText = textWithPromptContext(text, turn.terminalExcerpts)
     const attachments = turn.attachments
 
     if (!this.options.engine.current.workspaces.get(session.workspaceId)?.trusted) {
@@ -687,7 +687,7 @@ export class ProviderRuntime {
         providerSessionId: fork.providerSessionId,
         providerTurnId: turn.providerTurnId,
         ...(inheritedProviderTurnIds?.length ? { inheritedProviderTurnIds } : {}),
-        prompt: textWithTerminalExcerpts(turn.prompt, turn.terminalExcerpts),
+        prompt: textWithPromptContext(turn.prompt, turn.terminalExcerpts),
         response: turn.response,
       })
       if (destination && (!destination.providerSessionId || destination.providerSessionId === fork.providerSessionId))
@@ -1151,7 +1151,7 @@ export class ProviderRuntime {
     if (running?.instance.steer && running.turnId === requested.turnId && !running.interrupted && !running.abandoned
       && session?.state === 'running' && this.options.engine.current.workspaces.get(session.workspaceId)?.trusted) {
       try {
-        outcome = await running.instance.steer(textWithTerminalExcerpts(requested.text, requested.terminalExcerpts))
+        outcome = await running.instance.steer(textWithPromptContext(requested.text, requested.terminalExcerpts))
       }
       catch {
         outcome = 'uncertain'

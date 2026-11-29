@@ -1,7 +1,7 @@
 import type { ComposerAttachment, ProviderContextUsage } from '@harness/contract'
 import type { HandoffHistoryMetadata, HistoricalContext, ReadHandoffHistory } from '@harness/drivers'
 import type { TurnState } from '@harness/engine'
-import { textWithTerminalExcerpts } from '@harness/contract'
+import { textWithPromptContext } from '@harness/contract'
 
 interface HistoricalItem {
   id: string
@@ -31,8 +31,8 @@ export function estimateNativeContext(turns: readonly TurnState[], throughTurn: 
   for (const turn of turns) {
     if (turn.id > throughTurn) break
     if (turn.compaction) continue
-    bytes += Buffer.byteLength(textWithTerminalExcerpts(turn.prompt, turn.terminalExcerpts)) + Buffer.byteLength(turn.response)
-    for (const message of turn.steered ?? []) bytes += Buffer.byteLength(textWithTerminalExcerpts(message.text, message.terminalExcerpts))
+    bytes += Buffer.byteLength(textWithPromptContext(turn.prompt, turn.terminalExcerpts)) + Buffer.byteLength(turn.response)
+    for (const message of turn.steered ?? []) bytes += Buffer.byteLength(textWithPromptContext(message.text, message.terminalExcerpts))
   }
   return Math.ceil(bytes / 4)
 }
@@ -47,10 +47,10 @@ function historicalItems(turns: readonly TurnState[], beforeTurn: number, throug
   for (const turn of turns) {
     if (turn.id > beforeTurn) break
     if (turn.id <= throughTurn || turn.compaction) continue
-    const prompt = textWithTerminalExcerpts(turn.prompt, turn.terminalExcerpts)
+    const prompt = textWithPromptContext(turn.prompt, turn.terminalExcerpts)
     if (prompt) items.push({ id: `${turn.id}:prompt`, turn: turn.id, role: 'user', text: prompt })
     for (const [index, message] of (turn.steered ?? []).entries()) {
-      items.push({ id: `${turn.id}:steer:${index + 1}`, turn: turn.id, role: 'user', text: textWithTerminalExcerpts(message.text, message.terminalExcerpts) })
+      items.push({ id: `${turn.id}:steer:${index + 1}`, turn: turn.id, role: 'user', text: textWithPromptContext(message.text, message.terminalExcerpts) })
     }
     for (const [index, call] of turn.toolCalls.entries()) {
       if (call.ok !== null) items.push({ id: `${turn.id}:tool:${index + 1}`, turn: turn.id, role: 'activity', text: `${call.name}: ${call.ok ? 'succeeded' : 'failed'}` })

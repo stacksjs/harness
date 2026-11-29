@@ -8,7 +8,7 @@
  */
 
 import type { ClaudeAccountCompaction, HostSettings, ProjectSettings, ThreadNavigation } from '@harness/contract'
-import { approvalOutcomeLabel, handoffDivider, modelSelectionLabel, terminalExcerptLabel } from '@harness/contract'
+import { approvalOutcomeLabel, assistantCitationHref, assistantPromptText, handoffDivider, modelSelectionLabel, splitAssistantCitations, terminalExcerptLabel } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, isForkableResponse, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { existsSync } from 'node:fs'
@@ -310,11 +310,13 @@ export function viewProps(state: HarnessState, options: {
           branch: active.branch,
           turns: active.turns.map((turn, index) => {
             const selection = turn.modelSelection ?? turn.codexSelection
+            const prompt = splitAssistantCitations(turn.prompt)
             const handoff = turn.switchedProvider ? handoffDivider(turn.switchedProvider, turn.providerHandoff, turn.freshContext) : undefined
             const unresolvedToolState = turn.status === 'interrupted' ? 'interrupted' : 'running'
             return {
               id: turn.id,
-              prompt: turn.prompt,
+              prompt: prompt.text,
+              ...(prompt.citations.length ? { citedPrompt: turn.prompt, citations: prompt.citations.map(citation => ({ href: assistantCitationHref(citation), text: escapeTranscriptText(citation.text), comment: citation.comment ? escapeTranscriptText(citation.comment) : undefined })) } : {}),
               terminalExcerpts: (turn.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })),
               attachments: (turn.attachments ?? []).map(({ id, name, image }) => ({ id, image, nameHtml: escapeTranscriptText(name) })),
               response: turn.response,
@@ -338,7 +340,7 @@ export function viewProps(state: HarnessState, options: {
                 ? escapeTranscriptText(modelSelectionLabel({ ...selection, model: turn.modelName ?? selection.model })) : undefined,
               steerable: turn.steerable === true,
               canReplaceWithImage: turn.canReplaceWithImage === true,
-              steered: (turn.steered ?? []).map(message => ({ ...message, terminalExcerpts: (message.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })) })),
+              steered: (turn.steered ?? []).map(message => ({ ...message, text: assistantPromptText(message.text), terminalExcerpts: (message.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })) })),
               ...(turn.approvals ? { approvals: turn.approvals.map(({ outcome, ...request }) => ({
                 ...request, ...(outcome ? { outcome: approvalOutcomeLabel(outcome) } : {}),
               })) } : {}),

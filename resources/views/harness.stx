@@ -518,6 +518,14 @@ defineClientPayload({
       </nav>
     @endif
     <div data-transcript-viewport class="relative min-h-0 min-w-0 @if(activeSession)flex-1@endif">
+    <button type="button" data-cite-assistant-selection ref="citeAssistantSelectionButton" hidden
+      :hidden="!selectedAssistantCitation() || !canCiteAssistant()"
+      :disabled="citationTooLong()" :aria-label="citationTooLong() ? 'Selection is too long to cite' : 'Cite selection in composer'"
+      @click="addAssistantCitation"
+      class="inline-flex fixed z-50 gap-1.5 items-center px-3 min-h-11 font-medium text-neutral-900 text-xs dark:text-neutral-100 bg-white dark:bg-neutral-800 border border-black/15 rounded-lg dark:border-white/20 shadow-md">
+      <span class="size-4 i-hugeicons-quote-down" aria-hidden="true"></span>
+      <span :text="citationTooLong() ? 'Shorten selection' : 'Cite'"></span>
+    </button>
     <div data-transcript :data-tool-visibility="transcriptToolVisibility()" :data-transcript-state="uiState()" ref="transcriptBox" @scroll="trackTranscriptPosition" @click="handleTranscriptControl" @keydown="handleTranscriptKeyboard" tabindex="0" role="region" aria-label="Conversation" class="overflow-y-auto min-w-0 @if(activeSession)h-full@endif">
       {{--
         A blank canvas says the app is broken; an empty state says what to do.
@@ -572,7 +580,8 @@ defineClientPayload({
           <p data-fresh-context hidden :hidden="!turn.freshContext" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>
           <div class="sr-only" :hidden="turn.automaticCompaction">You</div>
           <p data-automatic-compaction hidden :hidden="!turn.automaticCompaction" class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>
-          <div data-user-prompt class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5" :text="turn.prompt"></div>
+          <div data-user-prompt :data-cited-prompt="turn.citations?.length ? turn.citedPrompt : null" class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5" :hidden="!turn.prompt" :text="turn.prompt"></div>
+          @include('../partials/harness-live-citations')
           <template :for="excerpt in turn.terminalExcerpts ?? []" :key="excerpt.id">
             <details data-sent-terminal-excerpt>
               <summary :text="excerptLabel(excerpt)"></summary>
@@ -763,6 +772,7 @@ defineClientPayload({
       @include('../partials/harness-composer-file-menu')
       @include('../partials/harness-composer-attachments')
       @include('../partials/harness-composer-terminal-excerpts')
+      @include('../partials/harness-composer-citations')
       <textarea
         data-prompt
         @paste="composerFileActions()?.paste($event)"
@@ -828,6 +838,7 @@ defineClientPayload({
         <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
       </button>
     </div>
+    @include('../partials/harness-assistant-citation-dialog')
     @include('../partials/harness-model-batch')
     @include('../partials/harness-prompt-stash')
     @endif
@@ -1820,7 +1831,18 @@ defineClientPayload({
   const terminalExcerptDialog = useRef('terminalExcerptDialog')
   const previewedTerminalExcerpt = state(null)
   let terminalExcerptTrigger = null
-  const hasComposerMessage = derived(() => Boolean(composerText().trim() || composerTerminalExcerpts().length || (editingFollowUp() ? editingFollowUp()?.attachments?.length : composerFiles().length)))
+  const selectedAssistantCitation = state(null)
+  const citeAssistantSelectionButton = useRef('citeAssistantSelectionButton')
+  const assistantCitationDialog = useRef('assistantCitationDialog')
+  const assistantCitationComment = useRef('assistantCitationComment')
+  const previewedCitationIndex = state(-1)
+  let assistantCitationTrigger
+  let stopAssistantSelection
+  const composerCitations = derived(() => draftToolsReady()
+    ? composerDraftTools.splitAssistantCitations(editingFollowUp()?.text ?? composerDraft()?.text ?? '').citations
+    : [])
+  const previewedCitation = derived(() => composerCitations()[previewedCitationIndex()] ?? null)
+  const hasComposerMessage = derived(() => Boolean(composerText().trim() || composerCitations().length || composerTerminalExcerpts().length || (editingFollowUp() ? editingFollowUp()?.attachments?.length : composerFiles().length)))
   const uploadScope = promptScope === 'projectless' ? `scratch:${Number(activeProfile) || 0}` : promptScope
   const pendingFirstPrompt = useSessionStorage('harness.pendingPrompt.v2', null)
   const startedBackgroundThread = state(null)
@@ -1910,6 +1932,7 @@ defineClientPayload({
   const draftDiscardTemplate = useRef('draftDiscardTemplate')
   const sidebarDraftTemplate = useRef('sidebarDraftTemplate')
   const draftToolsReady = state(false)
+  let deferredCitationRestore = false
   let composerDraftTools
   let composerRecall
   let sidebarDrafts
@@ -6532,7 +6555,8 @@ defineClientPayload({
           void shareLink(copy, composerDraftTools.threadLink(origin, sessionId, Number(turn?.dataset.turn)), 'Message link copied.')
         }
         else {
-          const text = turn?.querySelector('[data-user-prompt]')?.textContent || ''
+          const prompt = turn?.querySelector('[data-user-prompt]')
+          const text = prompt?.getAttribute('data-cited-prompt') || prompt?.textContent || ''
           void shareLink(copy, composerDraftTools.newThreadLink(origin, text), 'Prompt link copied.')
         }
       }
@@ -6550,11 +6574,111 @@ defineClientPayload({
 
   function handleTranscriptKeyboard(event) { transcriptMenuKeyboard?.(event) }
 
+  function canCiteAssistant() {
+    const form = promptRef.current?.form
+    return Boolean(draftToolsReady() && form && !form.hidden && !inputRequest() && !startPending())
+  }
+
+  function citationTooLong() {
+    return Boolean(selectedAssistantCitation()?.text.length > composerDraftTools?.maxAssistantCitationText)
+  }
+
+  function citedComposerText(text) {
+    return composerDraftTools?.composeWithAssistantCitations(text, composerCitations()) ?? text
+  }
+
+  function citationLabel(citation) {
+    return composerDraftTools?.assistantCitationPreview(citation) ?? ''
+  }
+
+  function citationSource(citation) {
+    return composerDraftTools?.assistantCitationHref(citation)
+  }
+
+  function setComposerCitations(citations) {
+    const box = promptRef.current
+    if (!box) return
+    const text = composerDraftTools.composeWithAssistantCitations(box.value, citations)
+    const editing = editingFollowUp()
+    if (editing) {
+      editingFollowUp.set({ ...editing, text })
+      return
+    }
+    const draft = { ...composerDraft(), text, start: box.selectionStart, end: box.selectionEnd,
+      direction: box.selectionDirection, commandId: undefined, discardedDraft: undefined,
+      createdAt: composerDraft()?.createdAt ?? Date.now() }
+    composerDraft.set(text || draft.files?.length || draft.terminalExcerpts?.length ? draft : null)
+    rememberPrompt(true)
+    sidebarDrafts?.update()
+  }
+
+  function addAssistantCitation() {
+    const citation = selectedAssistantCitation()
+    const transcript = transcriptRef.current
+    if (!citation || !transcript || !canCiteAssistant() || citationTooLong()) return
+    try {
+      const previous = composerCitations()
+      const existing = previous.findIndex(item => item.sessionId === citation.sessionId && item.turnId === citation.turnId
+        && item.variant === citation.variant && item.start === citation.start && item.text === citation.text)
+      if (existing === -1) {
+        setComposerCitations([...previous, citation])
+        transcriptAnnouncement.set('Assistant quote added to the composer.')
+      }
+      composerDraftTools.clearAssistantSelection(transcript)
+      selectedAssistantCitation.set(null)
+      openAssistantCitation(existing === -1 ? previous.length : existing, promptRef.current)
+    }
+    catch (error) { stxAlert(error.message) }
+  }
+
+  function openAssistantCitation(index, trigger) {
+    const dialog = assistantCitationDialog.current
+    const citation = composerCitations()[index]
+    if (!dialog || dialog.open || !citation || startPending()) return
+    assistantCitationTrigger = trigger
+    previewedCitationIndex.set(index)
+    assistantCitationComment.current.value = citation.comment || ''
+    dialog.showModal()
+    assistantCitationComment.current.focus({ preventScroll: true })
+  }
+
+  function closeAssistantCitation() { assistantCitationDialog.current?.close() }
+
+  function followAssistantCitation() {
+    assistantCitationTrigger = null
+    closeAssistantCitation()
+  }
+
+  function finishAssistantCitation() {
+    previewedCitationIndex.set(-1)
+    const target = assistantCitationTrigger === null ? null
+      : assistantCitationTrigger?.isConnected ? assistantCitationTrigger : promptRef.current
+    assistantCitationTrigger = undefined
+    target?.focus({ preventScroll: true })
+  }
+
+  function saveAssistantCitationComment() {
+    const comment = assistantCitationComment.current?.value.trim()
+    const index = previewedCitationIndex()
+    if (index < 0 || !previewedCitation() || !canCiteAssistant()) return
+    setComposerCitations(composerCitations().map((citation, position) => position === index ? { ...citation, comment: comment || undefined } : citation))
+    closeAssistantCitation()
+  }
+
+  function removeAssistantCitation(index) {
+    if (startPending()) return
+    setComposerCitations(composerCitations().filter((_citation, position) => position !== index))
+    promptRef.current?.focus({ preventScroll: true })
+  }
+
+  function composerPromptPreview(text) { return composerDraftTools?.assistantPromptText(text) ?? text }
+
   function revealLinkedTurn() {
     const transcript = transcriptRef.current
     const outcome = transcript && composerDraftTools?.linkedTurn(transcript)
     missingTurnLink.set(outcome === 'missing')
     if (outcome) followingTranscript.set(false)
+    if (transcript) composerDraftTools?.revealAssistantCitation(transcript)
   }
 
   useEventListener('hashchange', revealLinkedTurn, { target: window })
@@ -6649,7 +6773,10 @@ defineClientPayload({
   }
 
   function stashLabel(entry) {
-    return entry.text.trim().replace(/\s+/g, ' ').slice(0, 120) || entry.files[0]?.name || (entry.terminalExcerpts?.length ? 'Terminal output' : 'Saved prompt')
+    const prompt = composerDraftTools?.splitAssistantCitations(entry.text)
+    const firstQuote = prompt?.citations[0]
+    return (prompt?.text ?? entry.text).trim().replace(/\s+/g, ' ').slice(0, 120) || (firstQuote ? citationLabel(firstQuote) : '')
+      || entry.files[0]?.name || (entry.terminalExcerpts?.length ? 'Terminal output' : 'Saved prompt')
   }
 
   function refreshPromptStash() {
@@ -6688,7 +6815,7 @@ defineClientPayload({
   async function stashCurrentPrompt() {
     const box = promptRef.current
     if (!box || box.form?.hidden || !promptStash || startPending() || editingFollowUp() || !hasComposerMessage()) return
-    const text = box.value
+    const text = citedComposerText(box.value)
     const files = composerFiles()
     const upload = composerDraft()?.upload
     const terminalExcerpts = composerTerminalExcerpts()
@@ -6700,7 +6827,7 @@ defineClientPayload({
       stashEntries.set(await promptStash.save(text, files, upload, terminalExcerpts))
       if (localStorage.getItem(promptDraftKey) !== snapshot)
         throw new Error('The draft changed in another tab. Your saved prompt is in the stash.')
-      if (box.value !== text || composerDraft()?.upload?.draft !== upload?.draft) return
+      if (citedComposerText(box.value) !== text || composerDraft()?.upload?.draft !== upload?.draft) return
       localStorage.removeItem(promptDraftKey)
       box.value = ''
       composerText.set('')
@@ -6744,10 +6871,10 @@ defineClientPayload({
         throw new Error('The draft changed in another tab. Your saved prompt is still in the stash.')
       if (box.form?.hidden || !promptStash.entries().some(item => item.id === entry.id)) return
       const files = [...composerFiles(), ...restored.filter(file => !seen.has(file.id) && !seen.has(file.key))]
-      const existing = box.value.trimEnd()
-      const text = existing && entry.text ? existing + '\n\n' + entry.text : existing || entry.text
+      const merged = composerDraftTools.mergeCitedPrompts(citedComposerText(box.value), entry.text)
+      const { text } = composerDraftTools.splitAssistantCitations(merged)
       const terminalExcerpts = mergeTerminalExcerpts(entry.terminalExcerpts)
-      const draft = { ...composerDraft(), text, files, ...(files.length ? { upload } : {}), terminalExcerpts,
+      const draft = { ...composerDraft(), text: merged, files, ...(files.length ? { upload } : {}), terminalExcerpts,
         start: text.length, end: text.length, discardedDraft: undefined, commandId: undefined }
       localStorage.setItem(promptDraftKey, JSON.stringify(draft))
       unclaimedFiles = undefined
@@ -6790,10 +6917,10 @@ defineClientPayload({
       const ids = new Set(current.map(file => file.id))
       const files = [...current, ...restored.filter(file => !ids.has(file.id))]
       if (files.length > 100) throw new Error('The composer holds up to 100 attachments. Remove a file before restoring.')
-      const existing = box.value.trimEnd()
-      const text = existing && entry.text ? existing + '\n\n' + entry.text : existing || entry.text
+      const merged = composerDraftTools.mergeCitedPrompts(citedComposerText(box.value), entry.text)
+      const { text } = composerDraftTools.splitAssistantCitations(merged)
       const terminalExcerpts = mergeTerminalExcerpts(entry.terminalExcerpts)
-      const draft = { ...composerDraft(), text, files, ...(files.length ? { upload } : {}), terminalExcerpts,
+      const draft = { ...composerDraft(), text: merged, files, ...(files.length ? { upload } : {}), terminalExcerpts,
         start: text.length, end: text.length, rewoundOperation: entry.operation, discardedDraft: undefined, commandId: undefined }
       localStorage.setItem(promptDraftKey, JSON.stringify(draft))
       restoredRewind.set(entry.operation)
@@ -6840,7 +6967,7 @@ defineClientPayload({
     delete remainder.files
     delete remainder.upload
     delete remainder.discardedDraft
-    const text = promptRef.current?.value ?? remainder.text ?? ''
+    const text = promptRef.current ? citedComposerText(promptRef.current.value) : remainder.text ?? ''
     composerDraft.set(files.length ? { ...remainder, text, files, upload } : text || remainder.terminalExcerpts?.length ? { ...remainder, text } : null)
     rememberPrompt()
     sidebarDrafts?.update()
@@ -6873,14 +7000,16 @@ defineClientPayload({
     if (editingFollowUp()) return
     if (!box.value) sharedPromptNotice.set('')
     const previous = composerDraft()
+    if (deferCitationRestore(previous?.text)) return
     // Autofocus can report a caret or selection before the saved text is restored.
     // Only a deliberate editor change can clear the saved value through this path.
     if (!box.value && previous?.text && edited !== true) return
-    if (!box.value && !previous?.files?.length && !previous?.terminalExcerpts?.length) {
+    if (!box.value && !previous?.files?.length && !previous?.terminalExcerpts?.length && !composerCitations().length) {
       if (previous?.text) composerDraft.set(null)
       return
     }
-    const { value: text, selectionStart: start, selectionEnd: end, selectionDirection: direction } = box
+    const text = citedComposerText(box.value)
+    const { selectionStart: start, selectionEnd: end, selectionDirection: direction } = box
     if (previous?.text === text && composerDraftTools?.wasComposerDraftDiscarded(localStorage, promptDraftKey)) return
     const codexSelection = draftCodexSelection()
     const modelSelection = draftModelSelection()
@@ -6917,7 +7046,7 @@ defineClientPayload({
 
   function canDiscardComposer() {
     const draft = composerDraft()
-    const text = composerText()
+    const text = citedComposerText(composerText())
     return draftToolsReady() && (draft?.text ?? '') === text
       && Boolean(text || composerFiles().length || draft?.terminalExcerpts?.length)
       && !editingFollowUp() && !startPending()
@@ -7162,6 +7291,7 @@ defineClientPayload({
       })
     }
     draftToolsReady.set(true)
+    if (deferredCitationRestore) restorePrompt()
     expireUndoNotices()
     if (initialRewoundPrompt && requestedRewind() === initialRewoundPrompt.operation) await restoreEarlierPrompt()
     if (!resumeProjectClone()) await openIncomingPromptLink()
@@ -7176,7 +7306,7 @@ defineClientPayload({
       const box = here ? promptRef.current : null
       if (box) rememberPrompt()
       const claim = newCommandId()
-      const entry = composerDraftTools.discardComposerDraft(localStorage, key, claim, box?.value)
+      const entry = composerDraftTools.discardComposerDraft(localStorage, key, claim, box ? citedComposerText(box.value) : undefined)
       if (!entry) return
       const groups = draftUndo()
       const mergeLatest = visibleUndo()?.action === 'discarded'
@@ -7238,9 +7368,16 @@ defineClientPayload({
     if (skipped) stxAlert(skipped === 1 ? 'A draft changed and could not be restored.' : `${skipped} drafts changed and could not be restored.`)
   }
 
+  function deferCitationRestore(text) {
+    if (draftToolsReady() || !text?.includes('harness-citation:v1/')) return false
+    deferredCitationRestore = true
+    return true
+  }
+
   function restorePrompt() {
     const box = promptRef.current
-    if (!box) return
+    if (!box || deferCitationRestore(composerDraft()?.text)) return
+    deferredCitationRestore = false
     // The server-rendered field can receive input before the client mounts.
     if (box.value) {
       rememberPrompt()
@@ -7249,6 +7386,7 @@ defineClientPayload({
     const saved = composerDraft()
     const pending = pendingFirstPrompt()
     const first = sessionId && pending?.sessionId === sessionId && typeof pending.text === 'string' ? pending : null
+    if (deferCitationRestore(first?.text)) return
     if (first) pendingFirstPrompt.set(null)
     const current = typeof saved?.text === 'string' ? saved : first
     if (!current?.text && !current?.files?.length && !current?.terminalExcerpts?.length) return
@@ -7275,7 +7413,8 @@ defineClientPayload({
       if (Array.isArray(selection?.repositories)) draftRepositoryKeys.set(selection.repositories.filter(key => typeof key === 'string'))
       void loadDraftWorktreeOptions()
     }
-    box.value = current.text
+    box.value = composerDraftTools?.splitAssistantCitations(current.text).text ?? current.text
+    composerText.set(box.value)
     const start = Number.isInteger(current.start) ? current.start : box.value.length
     const end = Number.isInteger(current.end) ? current.end : start
     box.setSelectionRange(start, end, current.direction)
@@ -7284,8 +7423,8 @@ defineClientPayload({
   }
 
   function armFreshProviderSession() {
-    if (composerFiles().length) {
-      composerFilesError.set('Remove the attachments before running this command.')
+    if (composerFiles().length || composerCitations().length) {
+      composerFilesError.set(composerCitations().length ? 'Remove assistant quotes before running this command.' : 'Remove the attachments before running this command.')
       return
     }
     if (!sessionId || !runningTurnId()) {
@@ -7433,13 +7572,14 @@ defineClientPayload({
   async function sendPrompt(mode = followUpPreference(), background = false) {
     const box = promptRef.current
     const raw = box?.value ?? ''
-    const text = raw.trim()
+    const plainText = raw.trim()
+    const text = citedComposerText(plainText)
     if (!hasComposerMessage() || startPending() || composerFilesPending() || conversationRewind()) return
     const files = editingFollowUp() ? [] : composerFiles()
     const terminalExcerpts = composerTerminalExcerpts()
-    const compacting = composerCompaction(text, draftProvider().split(':')[0])
-    if ((files.length || terminalExcerpts.length) && (['/clear', '/compact'].includes(text.toLowerCase()) || compacting)) {
-      composerFilesError.set(terminalExcerpts.length ? 'Remove terminal excerpts before running this command.' : 'Remove the attachments before running this command.')
+    const compacting = composerCompaction(plainText, draftProvider().split(':')[0])
+    if ((files.length || terminalExcerpts.length || composerCitations().length) && (['/clear', '/compact'].includes(plainText.toLowerCase()) || compacting)) {
+      composerFilesError.set(composerCitations().length ? 'Remove assistant quotes before running this command.' : terminalExcerpts.length ? 'Remove terminal excerpts before running this command.' : 'Remove the attachments before running this command.')
       return
     }
     composerFilesError.set('')
@@ -7679,11 +7819,8 @@ defineClientPayload({
         return
       }
     }
-    if (sessionId && !startPending() && !editingFollowUp() && !composerFiles().length
-      && promptRef.current && transcriptRef.current && composerRecall?.step(event, promptRef.current, transcriptRef.current)) {
-      rememberPrompt(true)
-      return
-    }
+    if (sessionId && !startPending() && !editingFollowUp() && !composerFiles().length && promptRef.current && transcriptRef.current
+      && composerRecall?.step(event, promptRef.current, transcriptRef.current, composerCitations(), setComposerCitations)) return
     if (event.key === 'Escape' && editingFollowUp()) {
       event.preventDefault()
       followUpActions()?.endEdit()
@@ -8230,7 +8367,7 @@ defineClientPayload({
     }
     const box = promptRef.current
     if (!box) return
-    const draft = { ...composerDraft(), text: box.value, start: box.selectionStart, end: box.selectionEnd,
+    const draft = { ...composerDraft(), text: citedComposerText(box.value), start: box.selectionStart, end: box.selectionEnd,
       direction: box.selectionDirection, terminalExcerpts: excerpts, commandId: undefined, discardedDraft: undefined,
       createdAt: composerDraft()?.createdAt ?? Date.now() }
     composerDraft.set(draft.text || draft.files?.length || excerpts.length ? draft : null)
@@ -8887,6 +9024,10 @@ defineClientPayload({
     if (initialInputActivity.some(request => request.attachments?.length))
       void nextTick(() => initialInputActivity.forEach(request => paintQuestionFiles(transcriptRef.current, sessionId, request)))
     if (transcript) {
+      const citeButton = citeAssistantSelectionButton.current
+      if (citeButton) stopAssistantSelection = codec.watchAssistantSelection(
+        transcript, citeButton, sessionId, canCiteAssistant, citation => selectedAssistantCitation.set(citation),
+      )
       transcriptHighlighter = createTranscriptHighlighter(transcript)
       transcriptHighlighter?.update(transcript)
     }
@@ -8907,6 +9048,10 @@ defineClientPayload({
       sessionId, online: sessionOnline, inputBlocked: () => Boolean(inputRequest()),
       editor: () => promptRef.current, setText: text => composerText.set(text),
       rememberDraft: rememberPrompt, restoreDraft: restorePrompt, hasDraft: () => Boolean(composerDraft()?.text || composerFiles().length || composerDraft()?.terminalExcerpts?.length),
+      restoreOrphan(text) {
+        composerDraft.set({ text, createdAt: Date.now() })
+        restorePrompt()
+      },
       editing: editingFollowUp, local: localFollowUps, sending: outboxSending, pending: queueActionPending,
       send: sendCommand, alert: stxAlert,
       transcript: () => transcriptRef.current, steeringMessage: () => steeringMessage.current,
@@ -9042,6 +9187,7 @@ defineClientPayload({
         // Only the user's half opens a new exchange; the assistant's turn is
         // the reply within it.
         if (payload.role === 'user') {
+          const cited = codec.splitAssistantCitations(payload.text ?? '')
           responseByTurn.set(payload.turnId, '')
           if (!initialHasTurns && !liveTurns().length) currentThreadTitle.set(threadDisplayTitle(threadNavigation().title, payload.text))
           if (payload.switchedProvider || payload.freshContext) rewindableTurns.set([])
@@ -9053,7 +9199,9 @@ defineClientPayload({
           runningTurnId.set(payload.turnId)
           liveTurns.update(turns => [...turns, {
             id: payload.turnId,
-            prompt: payload.text ?? '',
+            prompt: cited.text,
+            citations: cited.citations,
+            citedPrompt: payload.text ?? '',
             attachments: payload.attachments ?? [],
             terminalExcerpts: payload.terminalExcerpts ?? [],
             automaticCompaction: payload.automaticCompaction === true,
@@ -9291,6 +9439,7 @@ defineClientPayload({
   }
 
   onUnmounted(() => sidebarDrafts?.dispose())
+  onUnmounted(() => stopAssistantSelection?.())
   onUnmounted(stopWorkspaceStatusRequests)
   useEventListener('pagehide', stopWorkspaceStatusRequests, { target: window })
   useEventListener('pageshow', (event) => {

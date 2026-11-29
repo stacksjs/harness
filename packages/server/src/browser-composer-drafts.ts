@@ -1,3 +1,5 @@
+import { assistantPromptText } from '@harness/contract'
+
 const draftPrefix = 'harness.composer.v1:'
 
 interface ComposerDraft {
@@ -85,7 +87,7 @@ function sidebarDraft(key: string, draft: Partial<ComposerDraft> | null): Sideba
   const query = workspace ? new URLSearchParams({ workspace }) : new URLSearchParams({ profile: profile!, project: 'none' })
   if (id) query.set('draft', id)
   const count = Array.isArray(draft.files) ? draft.files.length : 0
-  const title = (typeof draft.text === 'string' && draft.text.trim().split(/\r?\n/u, 1)[0])
+  const title = (typeof draft.text === 'string' && assistantPromptText(draft.text).trim().split(/\r?\n/u, 1)[0])
     || (draft.terminalExcerpts?.length ? 'Terminal output' : '')
     || (count === 1 ? '1 attachment' : `${count} attachments`)
   const timestamp = id ? Number.parseInt(id.split('_')[1]!, 36) : 0

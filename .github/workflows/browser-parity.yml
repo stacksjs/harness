@@ -11,6 +11,7 @@ on:
       - 'resources/**'
       - 'scripts/drive-page.ts'
       - 'scripts/drive-chat-settings.ts'
+      - 'scripts/drive-assistant-citations.ts'
       - 'scripts/drive-kiro.ts'
       - 'scripts/drive-pi.ts'
       - 'scripts/drive-issues.ts'
@@ -28,6 +29,7 @@ on:
       - 'resources/**'
       - 'scripts/drive-page.ts'
       - 'scripts/drive-chat-settings.ts'
+      - 'scripts/drive-assistant-citations.ts'
       - 'scripts/drive-kiro.ts'
       - 'scripts/drive-pi.ts'
       - 'scripts/drive-issues.ts'
@@ -75,6 +77,9 @@ jobs:
       - run: bun --config=/dev/null scripts/drive-chat-settings.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity
+      - run: bun --config=/dev/null scripts/drive-assistant-citations.ts
+        env:
+          HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/assistant-citations
       - run: bun --config=/dev/null scripts/drive-thread-notifications.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity

@@ -18,7 +18,17 @@
     @if(turn.freshContext)<p data-fresh-context class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>@endif
     @if(!turn.automaticCompaction)<div class="sr-only">You</div>@endif
     @if(turn.automaticCompaction)<p data-automatic-compaction class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>@endif
-    <div data-user-prompt class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5">{{ turn.prompt }}</div>
+    <div data-user-prompt @if(!turn.prompt)hidden@endif @if(turn.citedPrompt)data-cited-prompt="{{ turn.citedPrompt }}"@endif class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5">{{ turn.prompt }}</div>
+    @foreach((turn.citations || []) as citation)
+      <details data-sent-citation class="mb-3 ms-auto px-2 py-1 max-w-[90%] w-fit text-xs bg-neutral-100 dark:bg-neutral-800 border border-black/10 rounded-lg dark:border-white/15">
+        <summary class="px-1 py-2 font-medium cursor-pointer">Assistant quote</summary>
+        <blockquote class="overflow-auto px-2 py-1 max-h-56 break-words whitespace-pre-wrap border-neutral-400 border-s-2 dark:border-neutral-500" tabindex="0">{!! citation.text !!}</blockquote>
+        @if(citation.comment)
+          <p data-citation-comment class="pt-2 px-2 break-words whitespace-pre-wrap">{!! citation.comment !!}</p>
+        @endif
+        <a href="{{ citation.href }}" class="inline-block px-2 py-2 underline underline-offset-2">View source response</a>
+      </details>
+    @endforeach
     @foreach(turn.terminalExcerpts as excerpt)
       <details data-sent-terminal-excerpt>
         <summary>{{ excerpt.label }}</summary>
@@ -180,7 +190,17 @@
     @if(liveTurn.freshContext)<p data-fresh-context class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>@endif
     @if(!liveTurn.automaticCompaction)<div class="sr-only">You</div>@endif
     @if(liveTurn.automaticCompaction)<p data-automatic-compaction class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>@endif
-    <div data-user-prompt class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5">{{ liveTurn.prompt }}</div>
+    <div data-user-prompt @if(!liveTurn.prompt)hidden@endif @if(liveTurn.citedPrompt)data-cited-prompt="{{ liveTurn.citedPrompt }}"@endif class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5">{{ liveTurn.prompt }}</div>
+    @foreach((liveTurn.citations || []) as citation)
+      <details data-sent-citation class="mb-3 ms-auto px-2 py-1 max-w-[90%] w-fit text-xs bg-neutral-100 dark:bg-neutral-800 border border-black/10 rounded-lg dark:border-white/15">
+        <summary class="px-1 py-2 font-medium cursor-pointer">Assistant quote</summary>
+        <blockquote class="overflow-auto px-2 py-1 max-h-56 break-words whitespace-pre-wrap border-neutral-400 border-s-2 dark:border-neutral-500" tabindex="0">{!! citation.text !!}</blockquote>
+        @if(citation.comment)
+          <p data-citation-comment class="pt-2 px-2 break-words whitespace-pre-wrap">{!! citation.comment !!}</p>
+        @endif
+        <a href="{{ citation.href }}" class="inline-block px-2 py-2 underline underline-offset-2">View source response</a>
+      </details>
+    @endforeach
     @foreach(liveTurn.terminalExcerpts as excerpt)
       <details data-sent-terminal-excerpt>
         <summary>{{ excerpt.label }}</summary>

@@ -1,3 +1,6 @@
+import type { AssistantCitation } from '@harness/contract'
+import { composeWithAssistantCitations, splitAssistantCitations } from '@harness/contract'
+
 type Direction = 'backward' | 'forward'
 
 interface RecallEntry {
@@ -9,7 +12,8 @@ function transcriptPrompts(transcript: HTMLElement): RecallEntry[] {
   const history: RecallEntry[] = []
   for (const row of transcript.querySelectorAll<HTMLElement>('[data-turn]')) {
     if (row.querySelector('[data-automatic-compaction]:not([hidden])')) continue
-    const text = row.querySelector('[data-user-prompt]')?.textContent
+    const prompt = row.querySelector('[data-user-prompt]')
+    const text = prompt?.getAttribute('data-cited-prompt') || prompt?.textContent
     const id = row.dataset.turn
     if (!id || !text?.trim()) continue
     // Consecutive repeats share one position, using the most recent turn.
@@ -84,11 +88,15 @@ export function createPromptRecall() {
   let recalled: RecallEntry | undefined
   return {
     reset() { recalled = undefined },
-    step(event: KeyboardEvent, editor: HTMLTextAreaElement, transcript: HTMLElement): boolean {
+    step(
+      event: KeyboardEvent, editor: HTMLTextAreaElement, transcript: HTMLElement,
+      citations: readonly AssistantCitation[], applyCitations: (citations: AssistantCitation[]) => void,
+    ): boolean {
       if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
         || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return false
-      if (recalled?.text !== editor.value) recalled = undefined
-      if (!recalled && editor.value) return false
+      const draft = composeWithAssistantCitations(editor.value, citations)
+      if (recalled?.text !== draft) recalled = undefined
+      if (!recalled && draft) return false
 
       const direction = event.key === 'ArrowUp' ? 'backward' : 'forward'
       if (!recalled && direction === 'forward') return false
@@ -104,10 +112,11 @@ export function createPromptRecall() {
 
       event.preventDefault()
       recalled = entry
-      const value = entry?.text ?? ''
-      editor.value = value
-      editor.setSelectionRange(value.length, value.length)
+      const prompt = splitAssistantCitations(entry?.text ?? '')
+      editor.value = prompt.text
+      editor.setSelectionRange(prompt.text.length, prompt.text.length)
       editor.scrollTop = editor.scrollHeight
+      applyCitations(prompt.citations)
       return true
     },
   }

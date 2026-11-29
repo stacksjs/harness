@@ -22,7 +22,7 @@ export function clearPromptLink(element: Element): void {
 export function linkedTurn(transcript: HTMLElement): 'opened' | 'missing' | null {
   const hash = transcript.ownerDocument.location?.hash
   transcript.querySelector('[data-linked-turn]')?.removeAttribute('data-linked-turn')
-  const id = /^#turn-([1-9]\d*)$/u.exec(hash ?? '')?.[1]
+  const id = /^#turn-([1-9]\d*)(?:-quote-(?:answer|response)-\d+-[1-9]\d*-[a-z\d]{1,7})?$/u.exec(hash ?? '')?.[1]
   if (!id) return null
   const turn = transcript.querySelector<HTMLElement>('[data-turn="' + id + '"]')
   if (!turn) return 'missing'
