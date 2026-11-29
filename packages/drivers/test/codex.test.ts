@@ -281,7 +281,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 })
 
 describe('codex provider handoff', () => {
-  it.each(['native', 'legacy', 'ambiguous', 'stopped', 'resumed', 'resume-missing'] as const)('starts the new request correctly with %s history delivery', async (mode) => {
+  it.each(['native', 'legacy', 'ambiguous', 'stopped', 'resumed', 'resume-missing', 'native-command', 'legacy-command'] as const)('starts the new request correctly with %s history delivery', async (mode) => {
     const workspacePath = mkdtempSync(join(tmpdir(), 'harness-codex-handoff-'))
     const binaryPath = join(workspacePath, 'codex-fixture')
     try {
@@ -300,19 +300,29 @@ for await (const line of createInterface({ input: process.stdin })) {
     else respond({ result: { thread: { id: params.threadId } } })
   }
   else if (method === 'thread/inject_items') {
-    if (mode === 'legacy') respond({ error: { code: -32601 } })
+    if (mode === 'legacy' || mode === 'legacy-command') respond({ error: { code: -32601 } })
     else if (mode === 'ambiguous') respond({ error: { code: -32603 } })
     else if (mode !== 'stopped') respond({ result: {} })
   }
-  else if (method === 'turn/start') respond({ result: { turn: { id: 'new-native-turn' } } })
+  else if (method === 'turn/start') {
+    respond({ result: { turn: { id: 'new-native-turn' } } })
+    if (mode.endsWith('-command')) {
+      await Bun.sleep(30)
+      console.log(JSON.stringify({ method: 'turn/completed', params: {
+        threadId: params.threadId, turn: { id: 'new-native-turn', status: 'completed', items: [] },
+      } }))
+    }
+  }
   else respond({ result: {} })
 }
 `, { mode: 0o755 })
       const instance = await CodexDriver.create({ binaryPath, workspacePath })
       try {
         const returning = mode === 'resumed' || mode === 'resume-missing'
+        const command = mode.endsWith('-command')
         const input: StartTurnInput = {
-          text: 'The current request stays separate.',
+          text: command ? '/fixture-command optional' : 'The current request stays separate.',
+          ...(command ? { deferInlineHistory: true } : {}),
           ...(returning ? { providerSessionId: 'original-native-thread', requireResume: true } : {}),
           historicalContext: {
             items: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Original assistant response.' }] }],
@@ -336,7 +346,15 @@ for await (const line of createInterface({ input: process.stdin })) {
           expect((await events.next()).value).toMatchObject({ type: 'error', message: expect.stringContaining('retry in a fresh conversation') })
           expect((await events.next()).done).toBe(true)
         }
-        else expect((await events.next()).value).toEqual({ type: 'steering-ready' })
+        else {
+          expect((await events.next()).value).toEqual({ type: 'steering-ready' })
+          if (command) {
+            const completion = (await events.next()).value
+            expect(completion?.type).toBe('turn-complete')
+            expect(completion?.handoffDeferred).toBe(mode === 'legacy-command' ? true : undefined)
+            expect((await events.next()).done).toBe(true)
+          }
+        }
         const requests = readFileSync(join(workspacePath, 'requests.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
         expect(requests.map(request => request.method)).toEqual([
           'initialize', returning ? 'thread/resume' : 'thread/start',
@@ -345,7 +363,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         ])
         if (mode !== 'resume-missing')
           expect(requests[2]?.params).toEqual({ threadId: input.providerSessionId ?? 'new-native-thread', items: input.historicalContext?.items })
-        if (mode === 'native' || mode === 'legacy' || mode === 'resumed') expect(requests[3]?.params.input).toEqual([{ type: 'text', text: mode === 'legacy' ? input.historicalContext?.inlinePrompt : input.text }])
+        if (command || mode === 'native' || mode === 'legacy' || mode === 'resumed') expect(requests[3]?.params.input).toEqual([{ type: 'text', text: mode === 'legacy' ? input.historicalContext?.inlinePrompt : input.text }])
       }
       finally {
         await instance.stop()

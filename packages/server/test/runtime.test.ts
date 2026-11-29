@@ -1201,6 +1201,69 @@ describe('provider handoff', () => {
     }
   })
 
+  it.each(['resumed', 'retry'] as const)('preserves a deferred handoff after a command and host restart (%s)', async (mode) => {
+    const databasePath = join(dir, 'test.sqlite')
+    const calls: StartTurnInput[] = []
+    const { driver } = fakeDriver([])
+    const resolveDriver = (kind: Driver['kind']): Driver => ({
+      ...driver,
+      kind,
+      async create() {
+        return {
+          ...await driver.create({ workspacePath: dir, autoApprove: false }),
+          async *startTurn(input) {
+            const attempt = calls.push(input)
+            if (!input.providerSessionId) yield { type: 'session-bound', providerSessionId: `native-${attempt}` }
+            if (attempt === 3 && mode === 'retry') {
+              yield { type: 'error', message: 'History delivery could not be confirmed.' }
+              return
+            }
+            if (!input.text.startsWith('/fixture-command')) yield { type: 'assistant-delta', text: 'Saved earlier response.' }
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+        }
+      },
+    })
+    harness = await serve({ port, databasePath, resolveDriver })
+    const socket = `ws://127.0.0.1:${port}/ws`
+    let client = await Client.connect(socket)
+    const { sessionId } = await bootstrap(client)
+    const send = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: 10, command } })
+    const tell = (id: string, text: string) => send(id, { type: 'session.turn.start', sessionId, text })
+    const completed = (turnId: number) => client.waitFor('turn.completed', 3000, event => event.turnId === turnId)
+    try {
+      tell('slash-source', 'Keep the source context.')
+      expect(await completed(1)).toBeTruthy()
+      send('slash-switch', { type: 'session.handoff', sessionId, afterTurnId: 1, driverKind: 'pi', text: '/fixture-command option' })
+      expect(await completed(2)).toBeTruthy()
+      expect(calls[1]?.text).toBe('/fixture-command option')
+
+      client.close()
+      harness.stop()
+      harness = await serve({ port, databasePath, resolveDriver })
+      client = await Client.connect(socket)
+      client.send({ t: 'subscribe', sessionId })
+      tell('slash-followup', '/tmp/example is the file I meant.')
+      if (mode === 'retry') expect(await client.waitFor('session.failed')).toMatchObject({ message: 'History delivery could not be confirmed.' })
+      else expect(await completed(3)).toBeTruthy()
+      expect(calls).toHaveLength(3)
+      expect(calls[2]?.providerSessionId).toBe('native-2')
+      expect(calls[2]?.text).toContain('Keep the source context.')
+      expect(calls[2]?.text).not.toContain('/fixture-command')
+      expect(calls[2]?.text).toEndWith('/tmp/example is the file I meant.')
+
+      tell('slash-next', 'Continue normally.')
+      expect(await completed(4)).toBeTruthy()
+      if (mode === 'retry') {
+        expect(calls[3]?.providerSessionId).toBeUndefined()
+        expect(calls[3]?.text).toContain('Keep the source context.')
+        expect(calls[3]?.text).not.toContain('/tmp/example')
+      }
+      else expect(calls[3]).toMatchObject({ providerSessionId: 'native-2', text: 'Continue normally.' })
+    }
+    finally { client.close() }
+  })
+
   it('replays a switch once and retries uncertain delivery in a fresh conversation after restart', async () => {
     const databasePath = join(dir, 'test.sqlite')
     const inputs: StartTurnInput[] = []

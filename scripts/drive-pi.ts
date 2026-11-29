@@ -37,7 +37,7 @@ const home = join(root, 'agent')
 let endpointCalls = 0
 const summary = 'Native compaction kept fixture-marker-4Z7Q.\nTreat <strong> and {{marker}} as literal source text.'
 const summaryPrompts: string[] = []
-const forkPrompts: Array<{ prompt: string, history: string }> = []
+const forkPrompts: Array<{ prompt: string, history: string, input: string }> = []
 let sawNativeSummary = false
 let autoCompactionPending = false
 const autoCompactionStarted = Promise.withResolvers<void>()
@@ -70,8 +70,8 @@ const server = Bun.serve({
     }
     if (recall) sawNativeSummary = JSON.stringify(body.messages).includes(JSON.stringify(summary).slice(1, -1))
     const continuing = prompt.includes('Continue after Stop.')
-    const forkPrompt = /Pi fork fixture: ([^."]+)\./u.exec(prompt)?.[1]
-    if (forkPrompt) forkPrompts.push({ prompt: forkPrompt, history: JSON.stringify(body.messages) })
+    const forkPrompt = Array.from(prompt.matchAll(/Pi fork fixture: ([^."]+)\./gu)).at(-1)?.[1]
+    if (forkPrompt) forkPrompts.push({ prompt: forkPrompt, history: JSON.stringify(body.messages), input: prompt })
     const end = continuing || compacting || recall || streamingUsage || autoCompactionTrigger || forkPrompt || body.messages.at(-1)?.role === 'tool'
     const delta = end
       ? { role: 'assistant', content: compacting ? summary
@@ -540,8 +540,60 @@ try {
   assert.ok(sharedRecord.fork?.nativeSessionId && sharedRecord.providerSessionId !== host.engine.current.sessions.get(shared)?.providerSessionId)
   await sendForkPrompt('same folder continuation')
   assert.ok(forkPrompts.find(request => request.prompt === 'same folder continuation')?.history.includes('Pi saved same folder response.'))
+  const alternateHome = join(root, 'alternate-agent')
+  const commandMarker = join(root, 'handoff-command-ran')
+  await Bun.write(join(alternateHome, 'models.json'), Bun.file(join(home, 'models.json')))
+  await Bun.write(join(alternateHome, 'settings.json'), Bun.file(join(home, 'settings.json')))
+  await Bun.write(join(alternateHome, 'extensions', 'handoff.ts'), `
+import { writeFile } from 'node:fs/promises'
+export default function (pi) {
+  pi.registerCommand('fixture-handoff', {
+    description: 'Complete locally without a model request',
+    handler: async () => { await writeFile(${JSON.stringify(commandMarker)}, 'native command ran') },
+  })
+}
+`)
+  {
+    using db = new Database(dbPath)
+    db.query('INSERT INTO provider_instances (id, profile_id, driver_kind, binary_path, resolved_home, config) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(2, profile, 'pi', binary, alternateHome, JSON.stringify({ name: 'Alternate' }))
+  }
+  await page.setViewportSize(viewport)
+  await openThread(shared)
+  await page.locator('[data-model-picker-trigger]').click()
+  await picker.getByRole('button', { name: 'Pi · Alternate', exact: true }).click()
+  await picker.locator('[data-draft-model-option]').filter({ hasText: 'Fixture' }).click()
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  const beforeCommand = endpointCalls
+  const slashCommand = '/fixture-handoff locally'
+  await launchExtension(slashCommand)
+  const commandTurn = page.locator('[data-turn]').filter({ hasText: slashCommand })
+  await commandTurn.getByText('Continued with Pi', { exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+  assert.equal(await readFile(commandMarker, 'utf8'), 'native command ran')
+  assert.equal(endpointCalls, beforeCommand)
+  assert.equal(host.engine.current.sessions.get(shared)?.providerSessionId, '')
+  await sizes('pi-handoff-native-command', commandTurn)
+  host.stop()
+  host = await serve(options)
+  await page.setViewportSize(viewport)
+  await openThread(shared)
+  await sendForkPrompt('continue after native command')
+  const handoff = forkPrompts.find(request => request.prompt === 'continue after native command')
+  assert.ok(handoff?.input.includes('Pi saved same folder response.'))
+  assert.ok(!handoff.input.includes(slashCommand))
+  const continuedFile = host.engine.current.sessions.get(shared)?.providerSessionId
+  assert.ok(continuedFile?.startsWith(alternateHome + '/'))
+  assert.equal(host.engine.current.sessions.get(shared)?.providerInstanceId, 2)
+  await sendForkPrompt('continue without a second import')
+  const followUp = forkPrompts.find(request => request.prompt === 'continue without a second import')
+  assert.ok(followUp?.history.includes('Pi saved same folder response.'))
+  assert.ok(!followUp.input.includes('Saved conversation history.'))
+  assert.equal(host.engine.current.sessions.get(shared)?.providerSessionId, continuedFile)
+  await sizes('pi-handoff-after-restart', page.getByText('Pi saved continue after native command.', { exact: true }))
+
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone', 'native command during portable handoff'], endpointCalls }))
 }
 finally {
   releasedStream.resolve()
