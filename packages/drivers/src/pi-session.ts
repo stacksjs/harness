@@ -3,6 +3,7 @@ import type { PiRecord } from './pi-rpc'
 import type { DriverConfig, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
 import { validInputAnswers } from '@harness/contract'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { EventQueue } from './event-queue'
@@ -35,6 +36,7 @@ interface PiTurn {
   prompting: boolean
   agentStarted: boolean
   hadDialog: boolean
+  bound: boolean
   finalizing: boolean
   modelFailed: boolean
   tokensIn: number
@@ -77,6 +79,7 @@ export class PiSession implements ProviderInstance {
       prompting: false,
       agentStarted: false,
       hadDialog: false,
+      bound: false,
       finalizing: false,
       modelFailed: false,
       tokensIn: 0,
@@ -185,7 +188,7 @@ export class PiSession implements ProviderInstance {
     }
     if (turn.interrupted || this.disposed) return
     try {
-      turn.events.push({ type: 'session-bound', providerSessionId: child.sessionFile })
+      this.bindPersistedSession(turn)
       await this.applySelection(child, input)
       if (turn.interrupted || this.disposed) return
       turn.prompting = true
@@ -292,6 +295,7 @@ export class PiSession implements ProviderInstance {
         break
       }
       case 'message_end': {
+        this.bindPersistedSession(turn)
         const message = piRecord(event.message)
         if (message?.role !== 'assistant') break
         const usage = piRecord(message.usage)
@@ -388,9 +392,19 @@ export class PiSession implements ProviderInstance {
   private settle(turn: PiTurn, aborted = false): void {
     if (turn.finalizing) return
     turn.finalizing = true
+    this.bindPersistedSession(turn)
     if (turn.interrupted) this.finish(turn)
     else if (turn.modelFailed || aborted) this.finish(turn, { type: 'error', message: 'Pi could not complete the response. Check its selected model and login.' })
     else this.finish(turn, { type: 'turn-complete', tokensIn: turn.tokensIn, tokensOut: turn.tokensOut, costMicros: turn.costMicros })
+  }
+
+  private bindPersistedSession(turn: PiTurn): void {
+    const path = this.child?.sessionFile
+    // Pi reserves a filename immediately but can finish an extension command
+    // before writing any native history. Such a turn has no file to resume.
+    if (turn.bound || !path || !existsSync(path)) return
+    turn.bound = true
+    turn.events.push({ type: 'session-bound', providerSessionId: path })
   }
 
   private finish(turn: PiTurn, event?: ProviderEvent): void {

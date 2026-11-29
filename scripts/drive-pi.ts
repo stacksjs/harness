@@ -88,6 +88,10 @@ export default function (pi) {
       pi.appendEntry('harness-timeout', { expired, declined })
     },
   })
+  pi.registerCommand('fixture-command-only', {
+    description: 'Complete before Pi writes its first session file',
+    handler: async () => { pi.appendEntry('harness-command-only', { handled: true }) },
+  })
 }
 `)
 
@@ -259,8 +263,30 @@ try {
   assert.ok(!JSON.stringify(host.engine.current.sessions.get(sessionId)).includes('Review item 2'), 'A private answer must stay out of the Harness transcript')
   await page.reload()
   await page.locator('[data-question-activity]').filter({ hasText: 'Edit handoff notes' }).getByText('Edit handoff notes', { exact: true }).waitFor()
+
+  // The native Pi CLI reserves a file on startup but does not persist it before
+  // the first real model turn. A command-only turn must survive this restart.
+  const fresh = derivedId('pi-fixture-command-only')
+  await host.engine.dispatch({ id: 'pi-fixture-command-only', at, command: {
+    type: 'session.create', workspaceId: workspace, driverKind: 'pi', providerInstanceId: 1, model: 'local-fixture/scratch',
+  } })
+  const commandOnly = '/fixture-command-only'
+  await host.engine.dispatch({ id: 'pi-fixture-first-turn', at, command: { type: 'session.turn.start', sessionId: fresh, text: commandOnly } })
+  const firstTurn = host.engine.current.sessions.get(fresh)?.turns.at(-1)
+  assert.ok(firstTurn)
+  await host.runtime.runTurn(fresh, firstTurn.id, commandOnly)
+  assert.equal(host.engine.current.sessions.get(fresh)?.state, 'idle')
+  assert.equal(host.engine.current.sessions.get(fresh)?.providerSessionId, '')
+  host.stop()
+  host = await serve(options)
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + fresh)
+  await page.locator('[data-composer][data-session-online="true"]').waitFor()
+  await message.fill('Continue after Stop.')
+  await send.click()
+  await page.getByText('Continued on Pi.', { exact: true }).waitFor()
+  assert.ok(existsSync(host.engine.current.sessions.get(fresh)?.providerSessionId ?? ''))
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn'], endpointCalls }))
 }
 finally {
   await browser.close()
