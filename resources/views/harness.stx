@@ -8926,11 +8926,10 @@ defineClientPayload({
       const replacement = { ...tab, key: crypto.randomUUID(), group, name: undefined, started: false }
       const updated = tabs.map(item => item.key === key ? replacement : item)
       if (restartInput) terminalController()?.input(replacement, restartInput)
-      if (activeKey === key) showSelectedTerminal(updated, replacement.key)
-      else {
-        saveTerminalTabs(updated, activeKey)
-        requestAnimationFrame(showTerminalProcess)
-      }
+      // The restart press already focused the viewport. The close reply
+      // can arrive after the user has moved focus back to the composer.
+      saveTerminalTabs(updated, activeKey === key ? replacement.key : activeKey)
+      requestAnimationFrame(showTerminalProcess)
       return
     }
     const remaining = tabs.filter(item => item.key !== key)

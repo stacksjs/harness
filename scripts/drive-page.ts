@@ -992,6 +992,15 @@ check('phone Terminal opens directly and returns focus to the header', !await ph
 const terminalTouchContext = await browser.newContext({ colorScheme, hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } })
 try {
   const touch = await terminalTouchContext.newPage()
+  const terminalCloseReply = Promise.withResolvers<() => void>()
+  await touch.routeWebSocket('**/ws', (client) => {
+    const upstream = client.connectToServer()
+    upstream.onMessage((message) => {
+      const frame = typeof message === 'string' ? null : decode(message) as { t?: string }
+      if (frame?.t === 'term-closed') terminalCloseReply.resolve(() => client.send(message))
+      else client.send(message)
+    })
+  })
   await touch.goto(page.url())
   const touchTitle = touch.locator('[data-workspace-title]')
   await touchTitle.tap()
@@ -1197,8 +1206,18 @@ try {
       !button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
       && document.activeElement?.matches('[data-terminal-keyboard-input]') === true))
   await restartWithKeyboard.tap()
+  const releaseTerminalClose = await Promise.race([
+    terminalCloseReply.promise,
+    Bun.sleep(10_000).then(() => { throw new Error('Did not receive the terminal close reply') }),
+  ])
+  await touchPrompt.fill('Draft during terminal restart')
+  releaseTerminalClose()
   await screen.filter({ hasText: 'Harness test terminal' }).waitFor()
   check('the phone can restart an exited terminal with one tap', !await restartWithKeyboard.isVisible())
+  await touch.keyboard.insertText(' stays in chat')
+  check('a late terminal restart leaves focus and input in the composer',
+    await touchPrompt.evaluate(element => element === document.activeElement)
+      && await touchPrompt.inputValue() === 'Draft during terminal restart stays in chat')
 }
 finally { await terminalTouchContext.close() }
 await page.setViewportSize({ width: 1280, height: 800 })

@@ -406,6 +406,7 @@ export function createTerminalDock(options: TerminalDockOptions) {
 
   function close(key: string, action: CloseAction): void {
     const pane = panes.get(key)
+    if (action === 'restart') host(key)?.focus({ preventScroll: true })
     if (!pane || pane.id === null) {
       panes.delete(key)
       options.updateStatus(key, null)
@@ -413,7 +414,6 @@ export function createTerminalDock(options: TerminalDockOptions) {
     }
     else if (options.send({ t: 'term-close', termId: pane.id })) {
       pane.closing = action
-      if (action === 'restart') host(key)?.focus({ preventScroll: true })
       status(pane, { busy: true, error: '' })
     }
   }
