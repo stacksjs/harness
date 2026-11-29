@@ -65,6 +65,25 @@ export function renderTranscriptMarkdown(source: string): string {
   return markdown.render(source)
 }
 
+export function referencedThreadIds(source: string): number[] {
+  if (!source.includes('](/s/') && !source.includes('](</s/')) return []
+  const ids = new Set<number>()
+  for (const token of markdown.parse(source, {})) {
+    for (const child of token.children ?? []) {
+      if (child.type !== 'link_open') continue
+      const match = /^\/s\/([1-9]\d*)(?:#turn-[1-9]\d*)?$/u.exec(String(child.attrGet('href') ?? ''))
+      const id = Number(match?.[1])
+      if (Number.isSafeInteger(id)) ids.add(id)
+    }
+  }
+  return [...ids]
+}
+
+/** Render linked prompts with the same safe Markdown rules as the transcript. */
+export function renderLinkedUserPrompt(source: string): string {
+  return referencedThreadIds(source).length ? renderTranscriptMarkdown(source) : ''
+}
+
 let pullRequestMarkdown: typeof markdown | undefined
 
 export function renderPullRequestCommentMarkdown(source: string): string {

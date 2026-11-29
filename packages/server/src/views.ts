@@ -19,7 +19,7 @@ import { settingsSections } from './settings-location'
 import type { SettingsSection } from './settings-location'
 import { threadTitle } from './thread-search'
 import { threadSidebarLayout } from './thread-sidebar'
-import { escapeTranscriptText } from './transcript-markdown'
+import { escapeTranscriptText, renderLinkedUserPrompt } from './transcript-markdown'
 
 interface ProjectSummary {
   id: number
@@ -311,12 +311,15 @@ export function viewProps(state: HarnessState, options: {
           turns: active.turns.map((turn, index) => {
             const selection = turn.modelSelection ?? turn.codexSelection
             const prompt = splitAssistantCitations(turn.prompt)
+            const promptHtml = renderLinkedUserPrompt(prompt.text)
             const handoff = turn.switchedProvider ? handoffDivider(turn.switchedProvider, turn.providerHandoff, turn.freshContext) : undefined
             const unresolvedToolState = turn.status === 'interrupted' ? 'interrupted' : 'running'
             return {
               id: turn.id,
               prompt: prompt.text,
-              ...(prompt.citations.length ? { citedPrompt: turn.prompt, citations: prompt.citations.map(citation => ({ href: assistantCitationHref(citation), text: escapeTranscriptText(citation.text), comment: citation.comment ? escapeTranscriptText(citation.comment) : undefined })) } : {}),
+              ...(promptHtml ? { promptHtml } : {}),
+              ...(promptHtml || prompt.citations.length ? { originalPrompt: encodeURIComponent(JSON.stringify(turn.prompt)) } : {}),
+              ...(prompt.citations.length ? { citations: prompt.citations.map(citation => ({ href: assistantCitationHref(citation), text: escapeTranscriptText(citation.text), comment: citation.comment ? escapeTranscriptText(citation.comment) : undefined })) } : {}),
               terminalExcerpts: (turn.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })),
               attachments: (turn.attachments ?? []).map(({ id, name, image }) => ({ id, image, nameHtml: escapeTranscriptText(name) })),
               response: turn.response,

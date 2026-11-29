@@ -66,7 +66,7 @@ import { settingsSection, workspaceReturn } from './settings-location'
 import { usageWorkspace } from './usage'
 import type { HistoryProvider, NativeUsageFeed } from './native-usage'
 import { NativeUsageHistory } from './native-usage'
-import { searchThreads } from './thread-search'
+import { searchThreadMentions, searchThreads } from './thread-search'
 import { respondWorkspaceEditor } from './workspace-editors'
 import { createWorkspaceFileSearch } from './workspace-file-search'
 import { respondWorkspaceFile } from './workspace-files'
@@ -2527,7 +2527,14 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
       if (url.pathname === '/threads/search' && request.method === 'GET') {
         const profileId = Number(url.searchParams.get('profile'))
-        return Response.json({ results: searchThreads(engine.current, profileId, url.searchParams.get('q') ?? '') }, {
+        const query = url.searchParams.get('q') ?? ''
+        const current = Number(url.searchParams.get('session')) || undefined
+        const session = current === undefined ? undefined : engine.current.sessions.get(current)
+        const scopedProfile = session && engine.current.workspaces.get(session.workspaceId)?.profileId
+        const results = url.searchParams.get('mode') === 'mention'
+          ? (current === undefined || scopedProfile === profileId ? searchThreadMentions(engine.current, profileId, query, current) : [])
+          : searchThreads(engine.current, profileId, query)
+        return Response.json({ results }, {
           headers: { 'cache-control': 'no-store' },
         })
       }

@@ -11,9 +11,31 @@ interface ThreadSearchMatch {
 }
 
 const RESULT_LIMIT = 24
+const MENTION_LIMIT = 5
 
 export function threadTitle(session: SessionState): string {
   return threadDisplayTitle(session.navigation?.title, session.turns[0]?.prompt)
+}
+
+export function searchThreadMentions(state: HarnessState, profileId: number, query: string, currentSession?: number): ThreadSearchMatch[] {
+  const terms = query.toLowerCase().trim().slice(0, 120).split(/\s+/u).filter(Boolean)
+  if (!state.profiles.has(profileId) || !terms.length) return []
+  const exact = terms.join(' ')
+  const matches: Array<ThreadSearchMatch & { rank: number, activity: number }> = []
+  for (const session of state.sessions.values()) {
+    const workspace = state.workspaces.get(session.workspaceId)
+    if (workspace?.profileId !== profileId || !workspace.trusted || session.id === currentSession || session.navigation?.archivedAt) continue
+    const title = threadTitle(session)
+    const foldedTitle = title.toLowerCase()
+    const project = workspace.scratch ? 'No project' : basename(workspace.path) || workspace.path
+    const subject = `${foldedTitle} ${project.toLowerCase()} ${session.branch.toLowerCase()}`
+    if (!terms.every(term => subject.includes(term))) continue
+    const rank = foldedTitle === exact ? 0 : foldedTitle.startsWith(exact) ? 1
+      : terms.every(term => foldedTitle.includes(term)) ? 2 : 3
+    matches.push({ id: session.id, title, project, rank, activity: session.lastActivityAt ?? 0 })
+  }
+  return matches.sort((left, right) => left.rank - right.rank || right.activity - left.activity || right.id - left.id)
+    .slice(0, MENTION_LIMIT).map(({ id, title, project }) => ({ id, title, project }))
 }
 
 export function searchThreads(state: HarnessState, profileId: number, query: string): ThreadSearchMatch[] {

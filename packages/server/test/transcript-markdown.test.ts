@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test'
-import { renderPullRequestCommentMarkdown, renderTranscriptMarkdown } from '../src/transcript-markdown'
+import { referencedThreadIds, renderLinkedUserPrompt, renderPullRequestCommentMarkdown, renderTranscriptMarkdown } from '../src/transcript-markdown'
 
 it('renders prose, tables and open fences using the same renderer for streaming and history', () => {
   const html = renderTranscriptMarkdown('## Result\n\n**Passed**\n\n| Test | Result |\n| --- | --- |\n| Build | OK |\n\n```ts\nconst size = 2 < 3\n')
@@ -40,4 +40,16 @@ it('omits raw GitHub markup and hidden review markers while retaining them liter
   expect(html).not.toContain('hidden metadata')
   expect(html).not.toContain('alert(1)')
   expect(html).toContain('&lt;!-- example syntax --&gt;')
+})
+
+it('identifies deduplicated local thread links and keeps code examples literal', () => {
+  const text = [
+    '[Reference](/s/12) and [Earlier turn](</s/14#turn-2>).',
+    'Another [reference](/s/12), and `[Example](/s/200)`.',
+    '\\[Escaped](/s/300) and [External](https://example.test/s/400).',
+    '```md\n[Example](/s/500)\n```',
+  ].join('\n\n')
+  expect(referencedThreadIds(text)).toEqual([12, 14])
+  expect(renderLinkedUserPrompt(text)).toContain('href="/s/12">Reference')
+  expect(renderLinkedUserPrompt('`[Example](/s/200)`')).toBe('')
 })

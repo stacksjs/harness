@@ -25,6 +25,7 @@ import type { RepositoryRestoreTarget } from './checkpoint'
 import { capture, restore, restoreRepositories, rewindReference } from './checkpoint'
 import { imageContentType } from './composer-attachments'
 import { estimateNativeContext, HandoffCapacityError, handoffHistoryReader, historicalContext } from './handoff'
+import { appendReferencedThreadContext } from './referenced-thread-context'
 import type { KiroCredentialStore } from './kiro-accounts'
 import { missingReferences, resolveForDriver } from './mcp'
 import type { SavedProviderInstances, SavedProviderLaunch } from './provider-instances'
@@ -314,7 +315,6 @@ export class ProviderRuntime {
     const turn = session?.turns.at(-1)
     if (!session || turn?.id !== turnId || turn.status !== 'running') return
     const compaction = turn.compaction === true
-    const promptText = textWithPromptContext(text, turn.terminalExcerpts)
     const attachments = turn.attachments
 
     if (!this.options.engine.current.workspaces.get(session.workspaceId)?.trusted) {
@@ -322,6 +322,7 @@ export class ProviderRuntime {
       return
     }
 
+    const promptText = appendReferencedThreadContext(this.options.engine.current, session, text, textWithPromptContext(text, turn.terminalExcerpts))
     if (turn.freshContext) await this.stopSession(sessionId)
     const savedHandoff = session.handoff
     const handoff = savedHandoff?.pending ? savedHandoff : undefined
@@ -1151,7 +1152,8 @@ export class ProviderRuntime {
     if (running?.instance.steer && running.turnId === requested.turnId && !running.interrupted && !running.abandoned
       && session?.state === 'running' && this.options.engine.current.workspaces.get(session.workspaceId)?.trusted) {
       try {
-        outcome = await running.instance.steer(textWithPromptContext(requested.text, requested.terminalExcerpts))
+        const prompt = appendReferencedThreadContext(this.options.engine.current, session, requested.text, textWithPromptContext(requested.text, requested.terminalExcerpts))
+        outcome = await running.instance.steer(prompt)
       }
       catch {
         outcome = 'uncertain'

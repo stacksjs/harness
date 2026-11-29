@@ -8,12 +8,24 @@ interface RecallEntry {
   text: string
 }
 
+export function originalUserPrompt(element: Element | null | undefined): string {
+  const encoded = element?.getAttribute('data-original-prompt')
+  if (encoded) {
+    try {
+      const value: unknown = JSON.parse(decodeURIComponent(encoded))
+      if (typeof value === 'string') return value
+    }
+    catch {}
+  }
+  return element?.textContent ?? ''
+}
+
 function transcriptPrompts(transcript: HTMLElement): RecallEntry[] {
   const history: RecallEntry[] = []
   for (const row of transcript.querySelectorAll<HTMLElement>('[data-turn]')) {
     if (row.querySelector('[data-automatic-compaction]:not([hidden])')) continue
     const prompt = row.querySelector('[data-user-prompt]')
-    const text = prompt?.getAttribute('data-cited-prompt') || prompt?.textContent
+    const text = originalUserPrompt(prompt)
     const id = row.dataset.turn
     if (!id || !text?.trim()) continue
     // Consecutive repeats share one position, using the most recent turn.

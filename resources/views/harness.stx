@@ -580,7 +580,7 @@ defineClientPayload({
           <p data-fresh-context hidden :hidden="!turn.freshContext" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>
           <div class="sr-only" :hidden="turn.automaticCompaction">You</div>
           <p data-automatic-compaction hidden :hidden="!turn.automaticCompaction" class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>
-          <div data-user-prompt :data-cited-prompt="turn.citations?.length ? turn.citedPrompt : null" class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5" :hidden="!turn.prompt" :text="turn.prompt"></div>
+          <div data-user-prompt :data-original-prompt="turn.originalPrompt || null" class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5" :hidden="!turn.prompt"><div class="transcript-markdown" data-linked-user-prompt hidden :hidden="!turn.promptHtml" :html="turn.promptHtml || ''"></div><span :hidden="Boolean(turn.promptHtml)" :text="turn.prompt"></span></div>
           @include('../partials/harness-live-citations')
           <template :for="excerpt in turn.terminalExcerpts ?? []" :key="excerpt.id">
             <details data-sent-terminal-excerpt>
@@ -6556,7 +6556,7 @@ defineClientPayload({
         }
         else {
           const prompt = turn?.querySelector('[data-user-prompt]')
-          const text = prompt?.getAttribute('data-cited-prompt') || prompt?.textContent || ''
+          const text = composerDraftTools.originalUserPrompt(prompt)
           void shareLink(copy, composerDraftTools.newThreadLink(origin, text), 'Prompt link copied.')
         }
       }
@@ -7258,11 +7258,13 @@ defineClientPayload({
   async function connectComposerDrafts() {
     composerDraftTools = await import(codecUrl)
     const projectId = Number(activeWorkspaceId || draftProject?.id) || 0
-    if (projectId && !activeScratchSession) {
+    const profileId = Number(providerProfileId || activeProfile)
+    if ((projectId && !activeScratchSession) || profileId) {
       fileMentionPicker = composerDraftTools.createFileMentionPicker({
         editor: () => promptRef.current,
         popup: () => composerFilePopup.current,
-        scope: sessionId ? { session: String(sessionId) } : { workspace: String(projectId) },
+        scope: projectId && !activeScratchSession ? (sessionId ? { session: String(sessionId) } : { workspace: String(projectId) }) : undefined,
+        threads: profileId ? { profile: String(profileId), ...(sessionId ? { session: String(sessionId) } : {}) } : undefined,
         updateMenu: menu => composerFileMenu.set(menu),
         inserted: promptEdited,
       })
@@ -9188,6 +9190,7 @@ defineClientPayload({
         // the reply within it.
         if (payload.role === 'user') {
           const cited = codec.splitAssistantCitations(payload.text ?? '')
+          const promptHtml = codec.renderLinkedUserPrompt(cited.text)
           responseByTurn.set(payload.turnId, '')
           if (!initialHasTurns && !liveTurns().length) currentThreadTitle.set(threadDisplayTitle(threadNavigation().title, payload.text))
           if (payload.switchedProvider || payload.freshContext) rewindableTurns.set([])
@@ -9201,7 +9204,8 @@ defineClientPayload({
             id: payload.turnId,
             prompt: cited.text,
             citations: cited.citations,
-            citedPrompt: payload.text ?? '',
+            promptHtml,
+            originalPrompt: promptHtml || cited.citations.length ? encodeURIComponent(JSON.stringify(payload.text ?? '')) : '',
             attachments: payload.attachments ?? [],
             terminalExcerpts: payload.terminalExcerpts ?? [],
             automaticCompaction: payload.automaticCompaction === true,

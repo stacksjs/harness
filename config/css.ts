@@ -30,6 +30,7 @@ const TRANSCRIPT_MARKDOWN = `
 .transcript-markdown ol { list-style: decimal; }
 .transcript-markdown blockquote { border-inline-start: 2px solid rgb(127 127 127 / 42%); padding-inline-start: 0.8em; }
 .transcript-markdown a { text-decoration: underline; text-underline-offset: 2px; }
+[data-linked-user-prompt] { white-space: normal; }
 .transcript-table-scroll { overflow-x: auto; }
 .transcript-table table { width: 100%; border-spacing: 0; }
 .transcript-markdown :where(th, td) { padding: 0.25em 0.6em; border: 1px solid rgb(127 127 127 / 24%); text-align: start; }
