@@ -1,7 +1,7 @@
 import type { CLI } from '@stacksjs/types'
 import process from 'node:process'
 import { ChatGptCredentialStore, driverKinds, nativeProviderAuth, prepareCodexHome, startChatGptAuthorization } from '@harness/drivers'
-import { addSavedProvider, chatGptCredentialDirectory, removeSavedProvider, SavedProviderInstances } from '@harness/server'
+import { addSavedProvider, chatGptCredentialDirectory, kiroCredentialDirectory, KiroCredentialStore, removeSavedProvider, SavedProviderInstances } from '@harness/server'
 import { boot, DB_PATH } from '../Support/engine'
 
 function asId(value: string): number {
@@ -52,7 +52,7 @@ export default function (cli: CLI) {
       const providers = profileAccounts(id)
       if (providers.length === 0) console.log('No named provider accounts have been added.')
       for (const provider of providers)
-        console.log(`${provider.id}  ${provider.launch.chatGptClientId ? 'chatgpt-plan' : provider.kind}  ${provider.name}`)
+        console.log(`${provider.id}  ${provider.launch.chatGptClientId ? 'chatgpt-plan' : provider.launch.kiroCredentialId ? 'kiro-api-key' : provider.kind}  ${provider.name}`)
     })
 
   cli
@@ -60,12 +60,15 @@ export default function (cli: CLI) {
     .action(async (profile: string, account: string) => {
       const profileId = asId(profile)
       const accountId = asId(account)
-      const clientId = profileAccounts(profileId).find(provider => provider.id === accountId)?.launch.chatGptClientId
+      const launch = profileAccounts(profileId).find(provider => provider.id === accountId)?.launch
+      const clientId = launch?.chatGptClientId
       if (clientId) {
         const store = new ChatGptCredentialStore(chatGptCredentialDirectory())
         if (!(await store.signOut(clientId, { forget: true })).revoked)
           console.log('The host credential was removed. OpenAI revocation could not be confirmed.')
       }
+      if (launch?.kiroCredentialId)
+        await new KiroCredentialStore(kiroCredentialDirectory()).remove(launch.kiroCredentialId)
       if (!removeSavedProvider(DB_PATH, profileId, accountId))
         throw new Error('No account with that ID belongs to this profile.')
       console.log(`Removed account ${account}.`)
@@ -141,9 +144,11 @@ export default function (cli: CLI) {
         if (!account) throw new Error('The named provider account is unavailable for this workspace.')
         if (account.launch.chatGptClientId)
           throw new Error('Use harness:provider-chatgpt-connect or harness:provider-chatgpt-disconnect for this account.')
-        if (account.kind !== 'claude' && account.kind !== 'codex')
+        if (account.launch.kiroCredentialId)
+          throw new Error('Manage this Kiro API key in Harness Settings.')
+        if (account.kind !== 'claude' && account.kind !== 'codex' && account.kind !== 'kiro')
           throw new Error('Use the provider’s own login command for this account.')
-        const config = { ...account.launch, workspacePath: workspace.path }
+        const config = { ...account.launch, workspacePath: workspace.path, ...(account.kind === 'kiro' ? { kiroApiKey: null } : {}) }
         if (account.kind === 'codex' && config.codexSharedHome) await prepareCodexHome(config)
         const command = nativeProviderAuth(account.kind, config, options.logout ? 'logout' : 'login')
         const child = Bun.spawn(command.argv, { cwd: workspace.path, env: command.env, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' })

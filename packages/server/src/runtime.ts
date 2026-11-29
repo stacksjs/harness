@@ -25,6 +25,7 @@ import type { RepositoryRestoreTarget } from './checkpoint'
 import { capture, restore, restoreRepositories, rewindReference } from './checkpoint'
 import { imageContentType } from './composer-attachments'
 import { estimateNativeContext, HandoffCapacityError, historicalContext } from './handoff'
+import type { KiroCredentialStore } from './kiro-accounts'
 import { missingReferences, resolveForDriver } from './mcp'
 import type { SavedProviderInstances, SavedProviderLaunch } from './provider-instances'
 import { providerLaunchConfig } from './provider-instances'
@@ -39,6 +40,7 @@ export interface RuntimeOptions {
   resolve?: (kind: DriverKind) => Driver | null
   savedProviders?: Pick<SavedProviderInstances, 'find'>
   chatGptCredentials?: ChatGptCredentialStore
+  kiroCredentials?: KiroCredentialStore
   composerAttachmentPath?: (attachment: ComposerAttachment) => string
   /** Resolve a session's workspace path. Defaults to the projection. */
   workspacePath?: (state: HarnessState, sessionId: number) => string | null
@@ -62,6 +64,7 @@ export interface RuntimeOptions {
 interface Running {
   instance: ProviderInstance
   savedLaunch?: SavedProviderLaunch
+  kiroCredentialVersion?: string
   claudeAutoCompactAfter?: number
   /** Provider's own session id, so the next turn resumes rather than restarts. */
   providerSessionId?: string
@@ -143,6 +146,18 @@ export class ProviderRuntime {
       })
       return null
     }
+    const kiroCredentialId = savedLaunch?.kiroCredentialId
+    const kiroConnection = kiroCredentialId
+      ? await this.options.kiroCredentials?.connection(kiroCredentialId).catch(() => null) : null
+    if (kiroCredentialId && !kiroConnection) {
+      await this.stopSession(sessionId)
+      await this.emit({
+        type: 'thread.error',
+        sessionId,
+        message: 'Update the Kiro API key for this account on the Harness host.',
+      })
+      return null
+    }
 
     const claudeAutoCompactAfter = driverKind === 'claude' && session
       ? effectiveClaudeCompaction(this.options.engine.current, session).autoCompactAfter
@@ -153,7 +168,8 @@ export class ProviderRuntime {
       if (existing.savedLaunch?.binaryPath !== savedLaunch?.binaryPath
         || existing.savedLaunch?.home !== savedLaunch?.home
         || existing.savedLaunch?.codexSharedHome !== savedLaunch?.codexSharedHome
-        || existing.savedLaunch?.chatGptClientId !== clientId) {
+        || existing.savedLaunch?.chatGptClientId !== clientId
+        || existing.savedLaunch?.kiroCredentialId !== kiroCredentialId) {
         await this.emit({
           type: 'thread.error',
           sessionId,
@@ -161,7 +177,8 @@ export class ProviderRuntime {
         })
         return null
       }
-      if (existing.claudeAutoCompactAfter === claudeAutoCompactAfter) return existing
+      if (existing.claudeAutoCompactAfter === claudeAutoCompactAfter
+        && existing.kiroCredentialVersion === kiroConnection?.version) return existing
       await this.stopSession(sessionId)
     }
 
@@ -227,6 +244,8 @@ export class ProviderRuntime {
     }
     const launch = {
       ...providerConfig,
+      ...(kiroConnection ? { home: kiroConnection.home, kiroApiKey: kiroConnection.apiKey }
+        : driverKind === 'kiro' && savedId !== undefined ? { kiroApiKey: null } : {}),
       workspacePath,
       autoApprove: this.options.autoApprove,
       model: session?.model || undefined,
@@ -273,6 +292,7 @@ export class ProviderRuntime {
     const running: Running = {
       instance,
       ...(savedLaunch ? { savedLaunch } : {}),
+      ...(kiroConnection ? { kiroCredentialVersion: kiroConnection.version } : {}),
       ...(claudeAutoCompactAfter === undefined ? {} : { claudeAutoCompactAfter }),
       approvals: new Map(),
       inputs: new Map(),
@@ -417,7 +437,8 @@ export class ProviderRuntime {
         // undefined, so an empty string must not be passed through as a resume
         // target.
         providerSessionId,
-        ...(returning || nativeFork || resumeSessionAt || turn.replacesTurnId !== undefined ? { requireResume: true } : {}),
+        ...(returning || nativeFork || resumeSessionAt || turn.replacesTurnId !== undefined
+          || (running.savedLaunch?.kiroCredentialId && providerSessionId) ? { requireResume: true } : {}),
         ...claudeResume,
       })
       if (!events) throw new Error('This provider does not support manual compaction in Harness.')

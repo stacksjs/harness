@@ -58,6 +58,7 @@ import { readRepositoryPullRequestChecks } from './repository-pull-request-check
 import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, syncRepository } from './repository-sync'
 import type { RepositorySyncAction } from './repository-sync'
 import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances } from './provider-instances'
+import { kiroCredentialDirectory, KiroCredentialStore, respondKiroAccounts } from './kiro-accounts'
 import { defaultWorkspacePath, ProviderRuntime, releaseWorktrees, worktreesOfProfile } from './runtime'
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
 import { settingsSection, workspaceReturn } from './settings-location'
@@ -92,6 +93,7 @@ export interface ServeOptions {
   /** Host-owned storage for projectless sessions. */
   scratchDirectory?: string
   chatGptCredentialDirectory?: string
+  kiroCredentialDirectory?: string
   /** Override the default CLI history homes for an isolated host or fixture. */
   usageHistoryHomes?: Partial<Record<HistoryProvider, string>>
   /** TypeScript definitions supplied by the host operator. */
@@ -242,6 +244,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const projectSetup = new ProjectSetup(databasePath)
   const settlementAbort = new AbortController()
   const chatGptCredentials = new ChatGptCredentialStore(options.chatGptCredentialDirectory ?? chatGptCredentialDirectory())
+  const kiroCredentials = new KiroCredentialStore(options.kiroCredentialDirectory ?? kiroCredentialDirectory())
   const engine = new Engine({
     store,
     reducer: reduce,
@@ -357,6 +360,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     resolve: options.resolveDriver,
     savedProviders,
     chatGptCredentials,
+    kiroCredentials,
     composerAttachmentPath: attachment => composerAttachments.path(attachment),
     workspacePath: options.workspacePath,
     previewOwner,
@@ -466,11 +470,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }).catch(() => {})
   }
   const resolveDriver = options.resolveDriver ?? resolveRegisteredDriver
-  type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'models' | 'agents' | 'usage'>
+  type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'models' | 'agents' | 'usage' | 'authentication'>
   const driverProbes = new Map<string, { at: number, refreshed: boolean, result: Promise<PublicProbe> }>()
 
-  function probeDriver(kind: DriverKind, config: DriverConfig, { includeModels, includeUsage }: DriverProbeOptions, refresh = false): Promise<PublicProbe> {
-    const key = JSON.stringify([kind, config.workspacePath, config.binaryPath, config.home, config.codexSharedHome, includeModels, includeUsage])
+  function probeDriver(kind: DriverKind, config: DriverConfig, { includeModels, includeUsage }: DriverProbeOptions, refresh = false, credentialVersion?: string): Promise<PublicProbe> {
+    const key = JSON.stringify([kind, config.workspacePath, config.binaryPath, config.home, config.codexSharedHome, includeModels, includeUsage,
+      config.kiroApiKey === null, credentialVersion])
     const now = Date.now()
     for (const [key, value] of driverProbes) {
       if (now - value.at >= 30_000) driverProbes.delete(key)
@@ -482,8 +487,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       const driver = resolveDriver(kind)
       if (!driver) return { status: 'unavailable' }
       try {
-        const { status, version, models, agents, usage } = await driver.probe(config, { includeModels, includeUsage })
-        return { status, version, ...(includeModels && models ? { models } : {}),
+        const { status, version, models, agents, usage, authentication } = await driver.probe(config, { includeModels, includeUsage })
+        return { status, version, ...(authentication ? { authentication } : {}), ...(includeModels && models ? { models } : {}),
           ...(includeModels && agents ? { agents } : {}), ...(includeUsage && usage ? { usage } : {}) }
       }
       catch {
@@ -1797,6 +1802,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const removedSessions = deleted.payload.sessionIds ?? []
         await Promise.all(removedSessions.map(id => runtime.stopRemovedSession(id)))
         for (const id of removedSessions) pruneQuestionAttachments(id)
+        await Promise.allSettled(savedProviders.list(deleted.payload.profileId, process.cwd())
+          .flatMap(({ launch }) => launch.kiroCredentialId ? [kiroCredentials.remove(launch.kiroCredentialId)] : []))
       }
       const released = await releaseWorktrees(doomed ?? [], allowProjectCommands)
       for (const entry of released) {
@@ -2491,6 +2498,17 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       // Driver availability, for the composer's agent picker. Probes spawn
       // provider CLIs, so results are held briefly — a dropdown opened twice
       // should not fork ten processes.
+      if (url.pathname === '/providers/kiro-key') {
+        const site = request.headers.get('sec-fetch-site')
+        if (site === 'cross-site' || site === 'same-site' || !canUseHostPrivileges(request, url)
+          || !isLoopbackHost(srv.requestIP(request)?.address ?? ''))
+          return new Response(null, { status: 403, headers: { 'cache-control': 'private, no-store' } })
+        const profileId = Number(url.searchParams.get('profile'))
+        if (!engine.current.profiles.has(profileId))
+          return Response.json({ error: 'Choose a Harness profile.' }, { status: 404, headers: { 'cache-control': 'private, no-store' } })
+        return respondKiroAccounts(request, url, profileId, databasePath, savedProviders, kiroCredentials)
+      }
+
       if (url.pathname === '/drivers') {
         const workspaceId = Number(url.searchParams.get('workspace'))
         const workspace = engine.current.workspaces.get(workspaceId)
@@ -2515,10 +2533,18 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           ? Promise.all(savedProviders.list(accountProfileId, accountProjectPath)
               .filter(({ launch }) => !launch.chatGptClientId || hostPrivileges)
               .map(async ({ id, kind, name, launch }) => {
-                const account = { id, kind, name, ...(launch.chatGptClientId ? { auth: 'chatgpt' } : {}) }
+                const account = { id, kind, name, ...(launch.chatGptClientId ? { auth: 'chatgpt' }
+                  : launch.kiroCredentialId ? { auth: 'kiro-key' } : {}) }
                 try {
                   const config = await providerLaunchConfig(chatGptCredentials, launch)
-                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind), refresh && kind === 'kiro') }
+                  if (kind === 'kiro') {
+                    const connection = launch.kiroCredentialId ? await kiroCredentials.connection(launch.kiroCredentialId) : null
+                    if (launch.kiroCredentialId && !connection) return { ...account, status: 'unauthenticated', keyConfigured: false }
+                    const launchConfig = connection ? { ...config, home: connection.home, kiroApiKey: connection.apiKey } : { ...config, kiroApiKey: null }
+                    return { ...account, ...(connection ? { keyConfigured: true } : {}),
+                      ...await probeDriver(kind, { ...launchConfig, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind), refresh, connection?.version) }
+                  }
+                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind)) }
                 }
                 catch {
                   return { ...account, status: 'failed' }
