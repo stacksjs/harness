@@ -220,7 +220,7 @@ export function viewProps(state: HarnessState, options: {
     remoteEnabled: options.remoteEnabled === true,
     canLaunchWorkspaceEditor: options.canLaunchWorkspaceEditor === true,
     canInitializeGit: Boolean(options.canLaunchWorkspaceEditor && !options.missingThread && selectedWorkspace?.trusted && !selectedWorkspace.scratch
-      && !active?.isolate && !active?.worktreePath && !active?.navigation?.archivedAt && !existsSync(join(selectedWorkspace.path, '.git'))),
+      && !active?.isolate && !active?.worktreePath && !active?.importedCheckoutPath && !active?.navigation?.archivedAt && !existsSync(join(selectedWorkspace.path, '.git'))),
     workflowsEnabled: options.workflowsEnabled === true,
     workflowThreadPane: options.workflowThreadPane === true,
     settingsSection: options.settingsSection ?? null,
@@ -309,6 +309,7 @@ export function viewProps(state: HarnessState, options: {
           // Shown in the header when the session has a checkout of its own, so
           // it is obvious the agent is not editing the workspace directly.
           branch: active.branch,
+          importedCheckout: active.importedCheckoutPath ? basename(active.importedCheckoutPath) : undefined,
           turns: active.turns.map((turn, index) => {
             const selection = turn.modelSelection ?? turn.codexSelection
             const prompt = splitAssistantCitations(turn.prompt)

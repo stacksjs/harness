@@ -85,6 +85,7 @@ interface Running {
   interrupted: boolean
 }
 
+const unavailableImportedCheckout = 'The imported linked checkout is no longer available. Restore its Git worktree registration to continue.'
 let counter = 0
 function commandId(prefix: string): string {
   return `${prefix}_${++counter}_${Math.random().toString(36).slice(2, 10)}`
@@ -136,10 +137,15 @@ export class ProviderRuntime {
       })
       return null
     }
+    const importedCheckout = session?.importedCheckoutPath
+      ? await sessionWorkspacePath(this.options.engine.current, sessionId, this.options.workspacePath) : null
+    if (session?.importedCheckoutPath && !importedCheckout) {
+      await this.emit({ type: 'thread.error', sessionId, message: unavailableImportedCheckout })
+      return null
+    }
     if (session?.importedNative && workspace) {
       const { canResumeImportedConversation } = await import('./native-history-scope')
-      const project = session.worktreePath || (this.options.workspacePath
-        ? this.options.workspacePath(this.options.engine.current, sessionId) : workspace.path)
+      const project = importedCheckout ?? await sessionWorkspacePath(this.options.engine.current, sessionId, this.options.workspacePath)
       if (!project || !await canResumeImportedConversation(session.importedNative, driverKind, project, savedLaunch)) {
         await this.emit({
           type: 'thread.error',
@@ -208,9 +214,7 @@ export class ProviderRuntime {
     if (!session?.worktreePath && !await this.ensureWorktree(sessionId, allowProjectCommands, restoreMissing)) return null
 
     const state = this.options.engine.current
-    const workspacePath = state.sessions.get(sessionId)?.worktreePath || (this.options.workspacePath
-      ? this.options.workspacePath(state, sessionId)
-      : defaultWorkspacePath(state, sessionId))
+    const workspacePath = importedCheckout ?? await sessionWorkspacePath(state, sessionId, this.options.workspacePath)
 
     if (!workspacePath) {
       await this.emit({ type: 'thread.error', sessionId, message: 'session has no workspace path' })
@@ -435,6 +439,9 @@ export class ProviderRuntime {
       }
       if (!this.options.engine.current.workspaces.get(session.workspaceId)?.trusted)
         throw new Error('Trust this workspace before sending a message.')
+      if (session.importedCheckoutPath && !await sessionWorkspacePath(this.options.engine.current, sessionId))
+        throw new Error(unavailableImportedCheckout)
+      if (running.abandoned || running.interrupted || running.turnId !== turnId) return
       const nativeHistory = running.instance.acceptsHistoricalContext ? history : undefined
       const providerSessionId = running.providerSessionId ?? (session.providerSessionId || undefined)
       const nativeFork = Boolean(providerSessionId && session.fork?.nativeSessionId === providerSessionId)
@@ -942,9 +949,7 @@ export class ProviderRuntime {
     const session = state.sessions.get(sessionId)
     if (!session || !state.workspaces.get(session.workspaceId)?.trusted) return
     const combined = session.combinedWorktree
-    const workspacePath = session.worktreePath || (this.options.workspacePath
-      ? this.options.workspacePath(state, sessionId)
-      : defaultWorkspacePath(state, sessionId))
+    const workspacePath = await sessionWorkspacePath(state, sessionId, this.options.workspacePath)
     if (!workspacePath || !existsSync(workspacePath)) return
 
     const message = `harness checkpoint: session ${sessionId}, turn ${turnId}`
@@ -1119,9 +1124,7 @@ export class ProviderRuntime {
         && state.workspaces.get(session.workspaceId)?.trusted === true
     }
     const fail = (message: string) => this.record({ type: 'thread.checkpoint.restore-failed', sessionId, checkpointId, message })
-    const workspacePath = session.worktreePath || (this.options.workspacePath
-      ? this.options.workspacePath(state, sessionId)
-      : defaultWorkspacePath(state, sessionId))
+    const workspacePath = await sessionWorkspacePath(state, sessionId, this.options.workspacePath)
     if (!allowed() || !workspacePath) {
       await fail('The workspace is unavailable for rewind.')
       return
@@ -1289,15 +1292,20 @@ export async function releaseWorktrees(
   return released
 }
 
-/** A session's workspace path, or null when it has none. */
-export function defaultWorkspacePath(state: HarnessState, sessionId: number): string | null {
+/** Validate a borrowed worktree before using it. Owned worktrees have a separate lifecycle. */
+export async function sessionWorkspacePath(
+  state: HarnessState,
+  sessionId: number,
+  override?: RuntimeOptions['workspacePath'],
+): Promise<string | null> {
   const session = state.sessions.get(sessionId)
   if (!session) return null
-  // An isolated session runs in its own checkout, and everything that follows
-  // the workspace path — the agent's cwd, checkpoints, the diff — follows it
-  // there without knowing the difference.
   if (session.worktreePath) return session.worktreePath
-  return state.workspaces.get(session.workspaceId)?.path ?? null
+  const workspace = state.workspaces.get(session.workspaceId)
+  const checkout = session.importedCheckoutPath
+  if (!checkout) return override ? override(state, sessionId) : workspace?.path ?? null
+  if (!workspace?.trusted || await realpath(checkout).catch(() => null) !== checkout) return null
+  return await worktree.primaryLinkedCheckout(checkout, 1000) === workspace.path ? checkout : null
 }
 
 /** The workspace a session belongs to, ignoring any worktree. */

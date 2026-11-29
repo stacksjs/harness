@@ -60,7 +60,7 @@ import type { RepositorySyncAction } from './repository-sync'
 import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances } from './provider-instances'
 import { ProviderModelNames } from './provider-model-names'
 import { kiroCredentialDirectory, KiroCredentialStore, respondKiroAccounts } from './kiro-accounts'
-import { defaultWorkspacePath, ProviderRuntime, releaseWorktrees, worktreesOfProfile } from './runtime'
+import { ProviderRuntime, releaseWorktrees, sessionWorkspacePath, worktreesOfProfile } from './runtime'
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
 import { settingsSection, workspaceReturn } from './settings-location'
 import { usageWorkspace } from './usage'
@@ -698,16 +698,21 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       projectHistorySources(workspace.profileId), workspace.path, AbortSignal.timeout(10_000),
     )
     const saved = savedProviders.list(workspace.profileId, workspace.path)
-    const historyAccounts = new Map(await Promise.all((['claude', 'codex', 'pi'] as const).map(async (kind) => {
-      const accounts = [{ id: undefined, launch: undefined }, ...saved.filter(account => account.kind === kind)]
-      const scopes = await Promise.all(accounts.map(async ({ id, launch }) => ({
-        providerInstanceId: id, scope: await nativeHistoryScope(kind, workspace.path, launch),
-      })))
-      return [kind, scopes] as const
-    })))
+    type HistoryAccounts = Parameters<typeof nativeImportedConversation>[2]
+    const historyAccounts = new Map<string, HistoryAccounts>()
     const sessions: number[] = []
     for (const thread of threads) {
-      const binding = await nativeImportedConversation(thread.candidate, workspace.path, historyAccounts.get(thread.provider) ?? [])
+      const checkout = thread.history.checkoutPath ?? workspace.path
+      const key = thread.provider + '\0' + checkout
+      let accounts = historyAccounts.get(key)
+      if (!accounts) {
+        const configured = [{ id: undefined, launch: undefined }, ...saved.filter(account => account.kind === thread.provider)]
+        accounts = await Promise.all(configured.map(async ({ id, launch }) => ({
+          providerInstanceId: id, scope: await nativeHistoryScope(thread.provider, checkout, launch),
+        })))
+        historyAccounts.set(key, accounts)
+      }
+      const binding = await nativeImportedConversation(thread.candidate, checkout, accounts)
       const current = engine.current.workspaces.get(workspace.id)
       if (closing || !current?.trusted || current.path !== workspace.path || current.profileId !== workspace.profileId)
         throw new InvalidCommand('The project changed during import. Check its trust settings and try again.')
@@ -770,13 +775,13 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     })))
   }
 
-  function workspaceFileRoot(params: URLSearchParams): string | null {
+  async function workspaceFileRoot(params: URLSearchParams): Promise<string | null> {
     const sessionId = params.get('session')
     const session = sessionId === null ? undefined : engine.current.sessions.get(Number(sessionId))
     const workspaceId = sessionId === null ? Number(params.get('workspace')) : session?.workspaceId
     const workspace = workspaceId === undefined ? undefined : engine.current.workspaces.get(workspaceId)
     if (!workspace?.trusted || workspace.scratch) return null
-    return session ? defaultWorkspacePath(engine.current, session.id) : workspace.path
+    return session ? sessionWorkspacePath(engine.current, session.id) : workspace.path
   }
 
   async function reviewRepositoryPath(root: string, session: SessionState | undefined, repository: string): Promise<string | null> {
@@ -794,7 +799,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     function writableProject() {
       if ('workspaceId' in scope) return engine.current.workspaces.get(scope.workspaceId)
       const session = engine.current.sessions.get(scope.sessionId)
-      if (!session || session.isolate || session.worktreePath || session.navigation?.archivedAt) return undefined
+      if (!session || session.isolate || session.worktreePath || session.importedCheckoutPath || session.navigation?.archivedAt) return undefined
       return engine.current.workspaces.get(session.workspaceId)
     }
 
@@ -873,8 +878,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     const trusted = () => engine.current.workspaces.get(session.workspaceId)?.trusted === true
     if (!trusted()) throw new RepositoryCommitError('Trust this workspace to recover the Git branch action.')
     const workspace = engine.current.workspaces.get(session.workspaceId)!
-    const localPath = session.worktreePath ? null
-      : await reviewRepositoryPath(workspace.path, session, attempt.repositoryKey).then(path => path && realpath(path)).catch(() => null)
+    const root = session.worktreePath ? null : await sessionWorkspacePath(engine.current, session.id)
+    const localPath = root
+      ? await reviewRepositoryPath(root, session, attempt.repositoryKey).then(path => path && realpath(path)).catch(() => null) : null
     const verify = (branch: string) => session.worktreePath ? runtime.verifyBranchAttempt(session, attempt, branch)
       : Promise.resolve(localPath === attempt.path)
     const switched = (localPath === attempt.path || (session.worktreePath
@@ -950,7 +956,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       if (submitted) return respond({ error: 'The previous Git branch action was recovered. Refresh the review before continuing.' }, 409)
     }
     const worktree = session.worktreePath
-    const root = worktree || workspace.path
+    const root = await sessionWorkspacePath(engine.current, sessionId)
+    if (!root) return respond({ error: 'The thread’s checkout is unavailable.' }, 404)
     if (worktree && !await runtime.checkProjectWorktree({ workspaceId: workspace.id, sessionId, checkout: root }))
       return respond({ error: 'The thread’s worktree is unavailable.' }, 404)
     const repository = await reviewRepositoryPath(root, session, key).then(path => path && realpath(path)).catch(() => null)
@@ -963,9 +970,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     const authorize = () => {
       const current = engine.current.sessions.get(sessionId)
       return !closing && current?.worktreePath === worktree && current.workspaceId === workspace.id
+        && current.importedCheckoutPath === session.importedCheckoutPath
         && !current.navigation?.archivedAt && engine.current.workspaces.get(workspace.id)?.trusted === true
-        && ![...engine.current.sessions.values()].some(thread => isTurnActive(thread.state)
-          && (worktree ? thread.worktreePath === root : thread.workspaceId === workspace.id && !thread.worktreePath))
+        && ![...engine.current.sessions.values()].some(thread => isTurnActive(thread.state) && sharesCheckout(engine.current, current, thread))
     }
 
     const canPublish = () => authorize() && !request.signal.aborted
@@ -2103,6 +2110,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return
         }
         const scope = { workspaceId: workspace.id, sessionId: session?.id, resumeKey: frame.resumeKey }
+        const cwd = session ? await sessionWorkspacePath(engine.current, session.id) : workspace.path
+        if (!cwd) {
+          send(socket, { t: 'term-error', message: 'The thread checkout is unavailable.' })
+          return
+        }
+        if (!sockets.has(socket) || !terminalScopeExists(scope)) return
         const jobHistory = session && frame.resumeKey ? projectSetup.history(workspace.id, session.id, frame.resumeKey) : null
         if (jobHistory) {
           if (!workspace.trusted || frame.projectScriptId) {
@@ -2157,15 +2170,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           send(socket, { t: 'term-error', message: 'This project script is no longer available.' })
           return
         }
-        const cwd = session ? defaultWorkspacePath(engine.current, session.id) : workspace.path
-        if (script && !cwd) {
-          send(socket, { t: 'term-error', message: 'The thread checkout is unavailable.' })
-          return
-        }
         const cols = Number.isFinite(frame.cols) ? Math.min(500, Math.max(20, Math.floor(frame.cols!))) : 80
         const rows = Number.isFinite(frame.rows) ? Math.min(200, Math.max(5, Math.floor(frame.rows!))) : 24
         try {
-          terminals.open(socket, scope, shellKind, { cwd: cwd ?? workspace.path, cols, rows, shell,
+          terminals.open(socket, scope, shellKind, { cwd, cols, rows, shell,
             useHostShellOverride: shellKind === 'system' && !frame.projectScriptId,
             denIntegration: shellKind === 'den', command: script?.command }, saved, script)
         }
@@ -2349,7 +2357,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     port,
     hostname,
 
-    fetch(request, srv) {
+    async fetch(request, srv) {
       const url = new URL(request.url)
 
       // Delivery carries its own workflow-only credential. Keep its path out of pairing redirects.
@@ -2501,9 +2509,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403 })
         const id = Number(diffRoute[1])
         const session = engine.current.sessions.get(id)
-        const path = session?.worktreePath || (options.workspacePath
-          ? options.workspacePath(engine.current, id)
-          : defaultWorkspacePath(engine.current, id))
+        const path = await sessionWorkspacePath(engine.current, id, options.workspacePath)
         const workspace = session && engine.current.workspaces.get(session.workspaceId)
         return renderWorkspaceReview(path, url, diffRoute[2], session, Boolean(workspace?.trusted && !workspace.scratch),
           canUseHostPrivileges(request, url) && isLoopbackHost(srv.requestIP(request)?.address ?? ''))
@@ -2523,7 +2529,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           : null
         if (projectScriptsRoute[2] === 'project-settlement') {
           if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
-          const receipt = scope && workspaceFileRoot(params) ? projectSetup.latestSettlement(scope) : null
+          const receipt = scope && await workspaceFileRoot(params) ? projectSetup.latestSettlement(scope) : null
           if (!receipt) return Response.json(null, { headers })
           const output = terminals.projectJobTail(receipt)
           // Checkout verification can still be running before the PTY is attachable.
@@ -2535,7 +2541,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }
         if (projectScriptsRoute[2] === 'project-setup') {
           if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
-          const receipt = scope && workspaceFileRoot(params) ? projectSetup.read(scope) : null
+          const receipt = scope && await workspaceFileRoot(params) ? projectSetup.read(scope) : null
           const script = receipt && projectScripts.get(session.workspaceId, receipt.scriptId)
           return Response.json(receipt && {
             name: receipt.name, resumeKey: receipt.resumeKey, status: receipt.status, exitCode: receipt.exitCode,
@@ -2591,7 +2597,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return Response.json({ error: 'Open the workspace on the Harness host to launch an editor.' }, { status: 403, headers })
         if (request.method !== 'GET' && request.method !== 'POST')
           return new Response(null, { status: 405, headers: { ...headers, allow: 'GET, POST' } })
-        const root = workspaceFileRoot(url.searchParams)
+        const root = await workspaceFileRoot(url.searchParams)
         if (!root) return Response.json({ error: 'Open a trusted workspace to launch an editor.' }, { status: 404, headers })
         return respondWorkspaceEditor(root, url, request.method)
       }
@@ -2599,7 +2605,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       if (request.method === 'GET' && url.pathname === '/workspace-repositories') {
         if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403 })
         const headers = { 'cache-control': 'private, no-store' }
-        const root = workspaceFileRoot(url.searchParams)
+        const root = await workspaceFileRoot(url.searchParams)
         if (!root) return Response.json({ error: 'Project repositories are unavailable.' }, { status: 404, headers })
         return Promise.all([isWorkspaceGitRoot(root), scanProjectRepositories(root), projectWorktreeLayout(root)])
           .then(([hasProjectRepository, repositories, layout]) => Response.json({
@@ -2612,7 +2618,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       if (request.method === 'GET' && /^\/workspace-files\/(?:search|tree|preview|content|download|terminal-target)$/u.test(url.pathname)) {
         if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403 })
         const headers = { 'cache-control': 'private, no-store' }
-        const root = workspaceFileRoot(url.searchParams)
+        const root = await workspaceFileRoot(url.searchParams)
         if (!root) return Response.json({ error: 'Workspace files are unavailable.' }, { status: 404, headers })
         const response = url.pathname === '/workspace-files/search'
           ? searchWorkspaceFiles(root, url.searchParams.get('q') ?? '', url.searchParams.get('refresh') === '1')

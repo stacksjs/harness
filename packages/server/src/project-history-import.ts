@@ -9,6 +9,7 @@ import { primaryLinkedCheckout } from './worktree'
 type RecordValue = Record<string, unknown>
 type HistoryMessage = { role: 'user' | 'assistant', text: string, codexEvent?: boolean }
 type ImportedHistory = { provider: ProjectHistoryProvider, id: string, candidate: RecentHistoryCandidate, history: ImportedThreadHistory }
+type ProjectHistoryCandidate = RecentHistoryCandidate & { checkoutPath?: string }
 
 const maxFileBytes = 8 * 1024 * 1024
 const maxBatchBytes = 48 * 1024 * 1024
@@ -123,19 +124,20 @@ async function readTranscript(candidate: RecentHistoryCandidate, signal: AbortSi
 export async function scanProjectThreadImport(sources: ProjectHistorySource[], project: string, signal: AbortSignal) {
   const deadline = performance.now() + 8_000
   const scan = { incomplete: false }
-  const candidates: RecentHistoryCandidate[] = []
-  const checkoutMatches = new Map<string, boolean>()
+  const candidates: ProjectHistoryCandidate[] = []
+  const checkoutMatches = new Map<string, string | null>()
   await scanRecentHistory(sources, Date.now(), deadline, scan, async (candidate) => {
     if (!candidate.id || !isAbsolute(candidate.cwd)) return
-    let matches = checkoutMatches.get(candidate.cwd)
-    if (matches === undefined) {
+    let checkout = checkoutMatches.get(candidate.cwd)
+    if (checkout === undefined) {
       const canonical = await realpath(candidate.cwd).catch(() => null)
-      matches = canonical === project
-      if (canonical && !matches && (await lstat(join(canonical, '.git')).catch(() => null))?.isFile())
-        matches = (await primaryLinkedCheckout(canonical, Math.max(1, Math.min(600, deadline - performance.now())))) === project
-      checkoutMatches.set(candidate.cwd, matches)
+      checkout = canonical === project ? canonical : null
+      if (canonical && !checkout && (await lstat(join(canonical, '.git')).catch(() => null))?.isFile()
+        && await primaryLinkedCheckout(canonical, Math.max(1, Math.min(600, deadline - performance.now()))) === project)
+        checkout = canonical
+      checkoutMatches.set(candidate.cwd, checkout)
     }
-    if (matches) candidates.push(candidate)
+    if (checkout) candidates.push({ ...candidate, ...(checkout !== project && { checkoutPath: checkout }) })
   }, signal)
   signal.throwIfAborted()
 
@@ -157,7 +159,10 @@ export async function scanProjectThreadImport(sources: ProjectHistorySource[], p
     }
     bytes += candidate.size
     const history = await readTranscript(candidate, signal).catch(() => undefined)
-    if (history) threads.set(key, { provider: candidate.provider, id, candidate, history })
+    if (history) threads.set(key, {
+      provider: candidate.provider, id, candidate,
+      history: { ...history, ...(candidate.checkoutPath && { checkoutPath: candidate.checkoutPath }) },
+    })
     else skipped++
   }
   signal.throwIfAborted()

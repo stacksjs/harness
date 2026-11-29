@@ -8594,9 +8594,14 @@ async function driveProjectHistoryImport(projectId: number, project: string): Pr
     await capture('history-import-complete-mobile', importPage)
     await open.click()
     await importPage.getByText(reply, { exact: true }).waitFor()
+    const worktree = importPage.locator('[data-imported-checkout]')
+    await worktree.waitFor({ state: 'visible' })
+    check('the imported thread names the linked checkout in the header',
+      (await worktree.textContent())?.trim() === 'imported-linked-notes')
     const imported = [...harness.engine.current.sessions.values()].find(thread => thread.turns.some(turn => turn.prompt === prompt))
     check('importing a project transcript displays the saved exchange without starting an agent',
       harness.engine.current.sessions.size === before + 1 && imported?.state === 'idle' && imported?.providerSessionId === ''
+      && imported?.importedCheckoutPath === realpathSync(project) && !imported.worktreePath
       && importedHistoryFollowUps.length === 0)
     await capture('history-import-transcript-mobile', importPage)
     await importPage.locator('[data-prompt]').fill('Follow up on the imported fixture.')
@@ -8610,7 +8615,11 @@ async function driveProjectHistoryImport(projectId: number, project: string): Pr
   }
   finally { await importPage.close() }
 }
-await driveProjectHistoryImport(scopedDocs, scopedDocsFolder)
+const importedCheckout = join(driveRoot, 'imported-linked-notes')
+execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false',
+  'commit', '--allow-empty', '-qm', 'Imported worktree fixture'], { cwd: scopedDocsFolder })
+execFileSync('git', ['worktree', 'add', '-q', '--detach', importedCheckout], { cwd: scopedDocsFolder })
+await driveProjectHistoryImport(scopedDocs, importedCheckout)
 
 async function driveWelcomeProjectBatch(): Promise<void> {
   const root = join(driveRoot, 'welcome-project-batch')

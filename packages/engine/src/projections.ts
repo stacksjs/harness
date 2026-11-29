@@ -49,6 +49,8 @@ export interface SessionState {
   kiroAgent?: string
   providerSessionId: string
   importedNative?: ImportedNativeConversation
+  /** An existing checkout owned by the user, independent of provider selection. */
+  importedCheckoutPath?: string
   /** Last confirmed native conversation and coverage for each provider account. */
   providerConversations?: Record<string, ProviderConversation>
   handoff?: { afterTurnId: number, pending: boolean, resumeNative?: true, deferredTurnId?: number }
@@ -319,12 +321,12 @@ function forgetUnconfirmedProviderTurn(session: SessionState): void {
   forgetProviderConversation(session)
 }
 
-type CheckoutScope = Pick<SessionState, 'workspaceId' | 'worktreePath'> & { id?: number }
+type CheckoutScope = Pick<SessionState, 'workspaceId' | 'worktreePath' | 'importedCheckoutPath'> & { id?: number }
 
 export function sharesCheckout(state: HarnessState, first: CheckoutScope, second: SessionState): boolean {
   if (first.id !== undefined && first.id === second.id) return true
   const path = (session: CheckoutScope) => {
-    const value = (session.worktreePath || state.workspaces.get(session.workspaceId)?.path)?.replaceAll('\\', '/').replace(/\/+$/u, '')
+    const value = (session.worktreePath || session.importedCheckoutPath || state.workspaces.get(session.workspaceId)?.path)?.replaceAll('\\', '/').replace(/\/+$/u, '')
     return value && /^[a-z]:\//iu.test(value) ? value.toLowerCase() : value
   }
   const a = path(first)
@@ -627,6 +629,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.kiroAgent ? { kiroAgent: p.kiroAgent } : {}),
         providerSessionId: p.importedHistory?.native?.sessionId ?? '',
         ...(p.importedHistory?.native && { importedNative: p.importedHistory.native }),
+        ...(p.importedHistory?.checkoutPath && { importedCheckoutPath: p.importedHistory.checkoutPath }),
         ...(fork ? {
           fork: { ...fork, state: fork.providerSessionId ? 'pending' : 'ready' },
           ...(!fork.providerSessionId ? { handoff: { afterTurnId: fork.turnId, pending: true } } : {}),

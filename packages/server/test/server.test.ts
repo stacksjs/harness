@@ -17,6 +17,7 @@ import { PullRequestReplyReceipts } from '../src/pull-request-reply-receipts'
 import { repositoryGitHubRequest } from '../src/repository-pull-request'
 import { planRepositoryBranch, startRepositoryBranch } from '../src/repository-feature-branch'
 import { serve } from '../src/server'
+import { worktreesOfProfile } from '../src/runtime'
 import { openReserved, plan } from '../src/worktree'
 import { fixtureForgejoCli } from './fixtures/forgejo-cli'
 import { fixtureGitHubCli } from './fixtures/github-cli'
@@ -2562,27 +2563,44 @@ describe('repository cloning', () => {
 })
 
 describe('recent native project history', () => {
-  it.each(['claude', 'codex', 'pi'] as const)('resumes an imported %s conversation only inside the original account home', async (kind) => {
+  it.each([
+    ['Claude Code thread', 'claude', false],
+    ['Codex thread', 'codex', false],
+    ['Pi thread', 'pi', false],
+    ['Codex linked worktree thread', 'codex', true],
+  ] as const)('resumes an imported %s in its original account and checkout', async (label, kind, linked) => {
     const databasePath = join(dir, 'resume-import.sqlite')
     prepareDatabase(databasePath)
     const project = join(realpathSync(dir), 'project')
+    const checkout = linked ? join(realpathSync(dir), 'linked-checkout') : project
     const home = join(realpathSync(dir), 'provider-home')
     const shifted = join(realpathSync(dir), 'different-home')
     const history = join(home, kind === 'claude' ? 'projects' : 'sessions')
     const nativeId = '19812f41-0516-4a87-a34a-02944483af7d'
     const transcript = join(history, nativeId + '.jsonl')
     mkdirSync(project)
+    const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: project, stderr: 'pipe' })
+    let originalHead = ''
+    if (linked) {
+      expect(git('init', '-qb', 'main').success).toBe(true)
+      expect(git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false',
+        'commit', '--allow-empty', '-qm', 'Fixture').success).toBe(true)
+      expect(git('worktree', 'add', '-qb', 'linked-fixture', checkout).success).toBe(true)
+      originalHead = git('rev-parse', 'HEAD').stdout.toString().trim()
+      writeFileSync(join(project, 'primary-only.md'), 'Main checkout fixture\n')
+      writeFileSync(join(checkout, 'linked-only.md'), 'Linked checkout fixture\n')
+    }
     mkdirSync(history, { recursive: true })
     mkdirSync(shifted)
     const rows = kind === 'claude' ? [
-      { type: 'user', cwd: project, sessionId: nativeId, message: { content: 'Original user prompt' } },
-      { type: 'assistant', cwd: project, sessionId: nativeId, message: { content: 'Original response' } },
+      { type: 'user', cwd: checkout, sessionId: nativeId, message: { content: 'Original user prompt' } },
+      { type: 'assistant', cwd: checkout, sessionId: nativeId, message: { content: 'Original response' } },
     ] : kind === 'codex' ? [
-      { type: 'session_meta', payload: { id: nativeId, cwd: project } },
+      { type: 'session_meta', payload: { id: nativeId, cwd: checkout } },
       { type: 'event_msg', payload: { type: 'user_message', message: 'Original user prompt' } },
       { type: 'response_item', payload: { type: 'message', role: 'assistant', content: 'Original response' } },
     ] : [
-      { type: 'session', id: nativeId, cwd: project },
+      { type: 'session', id: nativeId, cwd: checkout },
       { type: 'message', id: 'user', parentId: null, message: { role: 'user', content: 'Original user prompt' } },
       { type: 'message', id: 'assistant', parentId: 'user', message: { role: 'assistant', content: 'Original response' } },
     ]
@@ -2590,6 +2608,7 @@ describe('recent native project history', () => {
     const target = kind === 'pi' ? transcript : nativeId
     const inputs: StartTurnInput[] = []
     const homes: Array<string | undefined> = []
+    const checkouts: string[] = []
     const options: NonNullable<Parameters<typeof serve>[0]> = {
       port: 0, databasePath, usageHistoryHomes: { claude: join(dir, 'no-claude'), codex: join(dir, 'no-codex') },
       resolveDriver: driver => driver === kind ? {
@@ -2597,6 +2616,7 @@ describe('recent native project history', () => {
         probe: async () => ({ status: 'ready' }),
         create: async (config) => {
           homes.push(config.home)
+          checkouts.push(config.workspacePath)
           return {
             async *startTurn(input) {
               inputs.push(input)
@@ -2630,6 +2650,7 @@ describe('recent native project history', () => {
       const sessionId = sessions[0]!
       const imported = host.engine.current.sessions.get(sessionId)
       expect(imported).toMatchObject({ driverKind: kind, providerInstanceId: 17, providerSessionId: target, state: 'idle' })
+      if (linked) expect(imported).toMatchObject({ importedCheckoutPath: checkout, worktreePath: '', isolate: false })
       expect(inputs).toEqual([])
       host.stop()
       host = await serve(options)
@@ -2647,7 +2668,7 @@ describe('recent native project history', () => {
           if (turn?.prompt === message && (turn.status === 'complete' || turn.status === 'failed')) return thread
           await Bun.sleep(15)
         }
-        throw new Error('The imported follow-up did not finish.')
+        throw new Error('The imported ' + label + ' follow-up did not finish.')
       }
       db.query('UPDATE provider_instances SET resolved_home = ? WHERE id = 17').run(shifted)
       const denied = await followUp('native-wrong-home', 'Do not send on a different account')
@@ -2665,6 +2686,35 @@ describe('recent native project history', () => {
       expect(inputs[1]).toMatchObject({ text: 'Follow up in the original conversation', providerSessionId: target, requireResume: true })
       expect(inputs[1]?.historicalContext).toBeUndefined()
       expect(homes).toEqual([home])
+      expect(checkouts).toEqual([checkout])
+      if (linked) {
+        const base = `http://127.0.0.1:${host.server.port}`
+        const files = `${base}/workspace-files/preview?session=${sessionId}`
+        expect(await (await fetch(files + '&path=linked-only.md')).json()).toMatchObject({ text: 'Linked checkout fixture\n' })
+        expect((await fetch(files + '&path=primary-only.md')).status).toBe(404)
+        const diff = await fetch(`${base}/s/${sessionId}/diff?comparison=uncommitted`).then(result => result.text())
+        expect(diff).toContain('linked-only.md')
+        expect(diff).not.toContain('primary-only.md')
+        expect(git('-C', checkout, 'rev-parse', 'HEAD').stdout.toString().trim()).toBe(originalHead)
+
+        const moved = checkout + '-moved'
+        expect(git('worktree', 'move', checkout, moved).success).toBe(true)
+        mkdirSync(checkout)
+        writeFileSync(join(checkout, 'linked-only.md'), 'Unrelated replacement folder\n')
+        const lost = await followUp('native-moved-checkout', 'Do not send in the replacement folder')
+        expect(lost.lastError).toContain('linked checkout is no longer available')
+        expect(inputs).toHaveLength(2)
+        expect((await fetch(files + '&path=linked-only.md')).status).toBe(404)
+        client.send({ t: 'term-open', workspaceId, sessionId })
+        expect(await client.until('term-error')).toMatchObject({ message: 'The thread checkout is unavailable.' })
+        rmSync(checkout, { recursive: true })
+        expect(git('worktree', 'move', moved, checkout).success).toBe(true)
+
+        expect(worktreesOfProfile(host.engine.current, workspaceId)).toEqual([])
+        client.send({ t: 'dispatch', envelope: { id: 'forget-borrowed-worktree', at: 101, command: { type: 'profile.delete', profileId: workspaceId } } })
+        expect(await client.until('dispatched')).toMatchObject({ id: 'forget-borrowed-worktree' })
+        expect(readFileSync(join(checkout, 'linked-only.md'), 'utf8')).toBe('Linked checkout fixture\n')
+      }
     }
     finally {
       client?.close()

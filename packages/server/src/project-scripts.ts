@@ -162,12 +162,12 @@ async function scriptOperation(request: Request): Promise<Record<string, unknown
   finally { void reader.cancel().catch(() => {}) }
 }
 
-export async function respondProjectScripts(request: Request, scripts: ProjectScripts, workspaceId: number, root: () => string | null,
+export async function respondProjectScripts(request: Request, scripts: ProjectScripts, workspaceId: number, root: () => string | null | Promise<string | null>,
   resolveSetup?: (action: 'retry-setup' | 'skip-setup') => boolean,
 ): Promise<Response> {
   const headers = { 'cache-control': 'private, no-store' }
   const json = (data: unknown, status = 200) => Response.json(data, { status, headers })
-  const cwd = root()
+  const cwd = await root()
   if (!cwd) return json({ error: 'Open a trusted project thread to manage its scripts.' }, 403)
   try {
     if (request.method === 'GET') {
@@ -178,7 +178,7 @@ export async function respondProjectScripts(request: Request, scripts: ProjectSc
         if (!(error instanceof ProjectScriptError)) throw error
         importError = error.message
       }
-      if (root() !== cwd) return json({ error: 'The project checkout changed. Open Scripts again.' }, 409)
+      if (await root() !== cwd) return json({ error: 'The project checkout changed. Open Scripts again.' }, 409)
       const saved = scripts.list(workspaceId)
       return json({
         scripts: saved,
@@ -191,10 +191,10 @@ export async function respondProjectScripts(request: Request, scripts: ProjectSc
     if (operation.action === 'import') {
       const selected = (await readProjectScriptImports(cwd)).find(script => script.key === operation.key)
       if (!selected) return json({ error: 'The script changed in t3.json. Open Scripts again to review it.' }, 409)
-      if (root() !== cwd) return json({ error: 'The project checkout changed. Open Scripts again.' }, 409)
+      if (await root() !== cwd) return json({ error: 'The project checkout changed. Open Scripts again.' }, 409)
       return json({ script: scripts.save(workspaceId, projectScriptInput(selected)) }, 201)
     }
-    if (root() !== cwd) return json({ error: 'The project checkout changed. Open Scripts again.' }, 409)
+    if (await root() !== cwd) return json({ error: 'The project checkout changed. Open Scripts again.' }, 409)
     if (operation.action === 'retry-setup' || operation.action === 'skip-setup') {
       if (!resolveSetup?.(operation.action)) return json({ error: 'This setup run can no longer be changed. Reload the thread.' }, 409)
       return new Response(null, { status: 204, headers })

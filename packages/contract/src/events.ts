@@ -110,6 +110,7 @@ export interface ImportedThreadHistory {
   title?: string
   lastActivityAt: number
   turns: Array<{ prompt: string, response: string }>
+  checkoutPath?: string
   native?: ImportedNativeConversation
 }
 
