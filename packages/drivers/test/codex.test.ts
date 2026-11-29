@@ -71,6 +71,114 @@ for await (const line of createInterface({ input: process.stdin })) {
   })
 })
 
+it('binds the handoff history MCP reader to the current approved Codex turn across restart', async () => {
+  const workspacePath = mkdtempSync(join(tmpdir(), 'harness-codex-handoff-'))
+  const binaryPath = join(workspacePath, 'codex-fixture')
+  const configPath = join(workspacePath, 'configuration.json')
+  try {
+    writeFileSync(binaryPath, `#!${process.execPath}
+import { createInterface } from 'node:readline'
+import { writeFileSync } from 'node:fs'
+const threadId = 'handoff-thread'
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) continue
+  const respond = result => console.log(JSON.stringify({ id, result }))
+  if (method === 'thread/start' || method === 'thread/resume') {
+    writeFileSync(${JSON.stringify(configPath)}, JSON.stringify({ method, config: params.config }), { mode: 0o600 })
+    respond({ thread: { id: threadId } })
+  }
+  else if (method === 'turn/start') respond({ turn: { id: 'history-turn' } })
+  else if (method === 'turn/interrupt') {
+    respond({})
+    console.log(JSON.stringify({ method: 'turn/completed', params: {
+      threadId, turn: { id: 'history-turn', status: 'interrupted' },
+    } }))
+  }
+  else respond({})
+}
+`, { mode: 0o755 })
+
+    for (const providerSessionId of [undefined, 'handoff-thread']) {
+      const previewOwner = 'a'.repeat(64)
+      const instance = await CodexDriver.create({ binaryPath, workspacePath, previewOwner })
+      let reads = 0
+      try {
+        const events = instance.startTurn({
+          text: 'Recover old conversation text.',
+          providerSessionId,
+          readHandoffHistory: ({ itemId }) => {
+            reads++
+            return itemId === '1:reply'
+              ? { item: { id: itemId, role: 'assistant', turn: 1, textLength: 6, text: 'saved!' }, nextTextOffset: null }
+              : { error: 'This item is not available.' }
+          },
+        })[Symbol.asyncIterator]()
+        if (!providerSessionId) expect((await events.next()).value).toMatchObject({ type: 'session-bound' })
+        expect((await events.next()).value).toEqual({ type: 'steering-ready' })
+
+        const { method, config } = await Bun.file(configPath).json()
+        expect(method).toBe(providerSessionId ? 'thread/resume' : 'thread/start')
+        expect(config[`shell_environment_policy.set.${PREVIEW_THREAD_ENV}`]).toBe(previewOwner)
+        const { url, http_headers: headers } = config['mcp_servers.harness-handoff-history']
+        expect(new URL(url).hostname).toBe('127.0.0.1')
+        const post = (method: string, params: unknown, extraHeaders = headers) => fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extraHeaders },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        })
+        const call = (itemId: string) => post('tools/call', { name: 'read_thread_history', arguments: { itemId } })
+        expect((await post('tools/list', {}, {})).status).toBe(403)
+        expect((await post('tools/list', {}, { ...headers, origin: 'https://other.example' })).status).toBe(403)
+        const list = await (await post('tools/list', {})).json()
+        expect(list.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['read_thread_history'])
+
+        const approved = call('1:reply')
+        const approval = (await events.next()).value
+        expect(approval).toMatchObject({ type: 'approval-request', toolName: 'Read saved conversation history' })
+        expect(reads).toBe(0)
+        await instance.respondApproval(approval.requestId, true)
+        const result = await (await approved).json()
+        expect(JSON.parse(result.result.content[0].text)).toMatchObject({ item: { text: 'saved!' } })
+        expect(reads).toBe(1)
+
+        const denied = call('1:reply')
+        const denial = (await events.next()).value
+        await instance.respondApproval(denial.requestId, false)
+        expect((await (await denied).json()).result.isError).toBe(true)
+        expect(reads).toBe(1)
+
+        const cancelled = call('1:reply')
+        const pending = (await events.next()).value
+        await instance.interrupt()
+        expect((await events.next()).value).toEqual({ type: 'approval-cancelled', requestId: pending.requestId })
+        expect((await events.next()).value).toMatchObject({ type: 'turn-complete' })
+        expect((await (await cancelled).json()).result.isError).toBe(true)
+        expect((await (await call('1:reply')).json()).result.isError).toBe(true)
+        expect(reads).toBe(1)
+
+        const ordinary = instance.startTurn({ text: 'An unrelated request.', providerSessionId: 'handoff-thread' })[Symbol.asyncIterator]()
+        expect((await ordinary.next()).value).toEqual({ type: 'steering-ready' })
+        expect((await (await call('1:reply')).json()).result.isError).toBe(true)
+        expect(reads).toBe(1)
+        await instance.interrupt()
+        expect((await ordinary.next()).value).toMatchObject({ type: 'turn-complete' })
+
+        const wrongThread = instance.startTurn({
+          text: 'Read a different conversation.',
+          providerSessionId: 'wrong-thread',
+          readHandoffHistory: () => { throw new Error('The reader must remain unreachable.') },
+        })[Symbol.asyncIterator]()
+        expect((await wrongThread.next()).value).toMatchObject({ type: 'error', message: expect.stringContaining('different Codex conversation') })
+        await instance.stop()
+        await expect(post('tools/list', {})).rejects.toThrow()
+      }
+      finally { await instance.stop() }
+    }
+  }
+  finally { rmSync(workspacePath, { recursive: true, force: true }) }
+}, 15_000)
+
 it('retains the latest matching native turn occupancy rather than cumulative usage', async () => {
   const workspacePath = mkdtempSync(join(tmpdir(), 'harness-codex-context-'))
   const binaryPath = join(workspacePath, 'codex-fixture')

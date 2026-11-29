@@ -16,7 +16,7 @@
  * from, which is how a harness session survives a server restart.
  */
 
-import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, DriverProbeOptions, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ProviderModel, ProviderUsage, StartTurnInput } from './types'
+import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, DriverProbeOptions, ForkInput, ForkResult, HandoffHistoryQuery, ProbeResult, ProviderEvent, ProviderInstance, ProviderModel, ProviderUsage, ReadHandoffHistory, StartTurnInput } from './types'
 import type { ApprovalSelection, InputAnswer, ProviderContextUsage, SteeringOutcome } from '@harness/contract'
 import { codexApproval } from './codex-approval'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -24,11 +24,13 @@ import { spawn } from 'node:child_process'
 import { codexAccountArgs, codexEnvironment } from './account-environment'
 import { generateCodexCommitMessage, generateCodexPullRequestText } from './commit-message'
 import { CodexHomeLayoutError, prepareCodexHome } from './codex-home-layout'
+import { codexHandoffHistoryTool, serveCodexHandoffHistory } from './codex-handoff-history'
 import { parseCodexModelPage } from './codex-models'
 import { parseCodexUsage, routesToNativeCodex } from './codex-usage'
 import { managedChatGptArgs, openManagedChatGptBroker } from './chatgpt/token-broker'
 import { probeBinary } from './cli-driver'
 import { EventQueue } from './event-queue'
+import { handoffHistoryTool } from './handoff-history-tool'
 import { toolInputQuestions } from './input-questions'
 import { prepareMcpConsent } from './mcp-consent'
 import type { McpConsentResponse } from './mcp-consent'
@@ -192,9 +194,11 @@ export function readableError(message: unknown): string {
   }
 }
 
-function previewThreadConfig(config: DriverConfig): Record<string, unknown> {
+function scopedThreadConfig(config: DriverConfig, extra?: Record<string, unknown>): Record<string, unknown> {
   // Scope ownership to commands run by the thread, through Codex's shell policy.
-  return config.previewOwner ? { config: { [`shell_environment_policy.set.${PREVIEW_THREAD_ENV}`]: config.previewOwner } } : {}
+  const overrides = { ...extra }
+  if (config.previewOwner) overrides[`shell_environment_policy.set.${PREVIEW_THREAD_ENV}`] = config.previewOwner
+  return Object.keys(overrides).length ? { config: overrides } : {}
 }
 
 /**
@@ -205,7 +209,7 @@ function previewThreadConfig(config: DriverConfig): Record<string, unknown> {
  * rejected with "unknown variant" only once a real thread is started, which is
  * far too late to find out; a test pins the strings instead.
  */
-export function threadStartParams(config: DriverConfig): Record<string, unknown> {
+export function threadStartParams(config: DriverConfig, extra?: Record<string, unknown>): Record<string, unknown> {
   return {
     cwd: config.workspacePath,
     // `untrusted`, not `on-request`: on-request lets the *model* decide when
@@ -215,7 +219,7 @@ export function threadStartParams(config: DriverConfig): Record<string, unknown>
     approvalPolicy: config.autoApprove ? 'never' : 'untrusted',
     sandbox: config.autoApprove ? 'workspace-write' : 'read-only',
     ...(config.model ? { model: config.model } : {}),
-    ...previewThreadConfig(config),
+    ...scopedThreadConfig(config, extra),
   }
 }
 
@@ -239,6 +243,10 @@ class CodexInstance implements ProviderInstance {
   private readonly approvals = new Map<string, { id: number | string, approval: ReturnType<typeof codexApproval> }>()
   private readonly mcpConsents = new Map<string, { id: number | string, consent: NonNullable<ReturnType<typeof prepareMcpConsent>> }>()
   private readonly inputs = new Map<string, number | string>()
+  private readonly handoffApprovals = new Map<string, (allow: boolean) => void>()
+  private nextHandoffApproval = 0
+  private historyMcp?: Awaited<ReturnType<typeof serveCodexHandoffHistory>>
+  private historyTurn?: { read: ReadHandoffHistory, queue: EventQueue, abort: AbortController }
   private threadId: string | null = null
   private turnId: string | null = null
   private readonly answerItems = new Map<string, Map<string, CodexAnswerItem>>()
@@ -286,7 +294,9 @@ class CodexInstance implements ProviderInstance {
     }
     this.child = child
 
-    const read = createLineReader(line => this.onLine(line))
+    const read = createLineReader((line) => {
+      if (this.child === child) this.onLine(line)
+    })
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => read(chunk))
     // stderr is Codex's own tracing. It is not part of the protocol and
@@ -300,6 +310,7 @@ class CodexInstance implements ProviderInstance {
       this.turnId = null
       this.answerItems.clear()
       this.compaction = undefined
+      this.closeHandoffHistory()
       this.inputs.clear()
       this.approvals.clear()
       this.finishRequests(message)
@@ -530,6 +541,49 @@ class CodexInstance implements ProviderInstance {
     this.queue.push({ type: 'approval-request', requestId, toolName: consent.name, args: null, connector: consent.connector })
   }
 
+  private async readHandoffHistory(args: HandoffHistoryQuery, signal: AbortSignal): Promise<ReturnType<ReadHandoffHistory>> {
+    const turn = this.historyTurn
+    if (!turn || turn.queue.closed || signal.aborted || turn.abort.signal.aborted)
+      return { error: 'No handoff history is available to this turn.' }
+    const requestSignal = AbortSignal.any([signal, turn.abort.signal])
+    if (!this.config.autoApprove) {
+      const requestId = `handoff-history:${++this.nextHandoffApproval}`
+      const allow = await new Promise<boolean>((resolve) => {
+        const settle = (approved: boolean) => {
+          requestSignal.removeEventListener('abort', abort)
+          this.handoffApprovals.delete(requestId)
+          resolve(approved)
+        }
+        const abort = () => {
+          settle(false)
+          turn.queue.push({ type: 'approval-cancelled', requestId })
+        }
+        this.handoffApprovals.set(requestId, settle)
+        requestSignal.addEventListener('abort', abort, { once: true })
+        turn.queue.push({ type: 'approval-request', requestId, toolName: handoffHistoryTool.label, args,
+          choices: [
+            { id: 'allow-once', decision: 'allowed', scope: 'once', label: 'Allow' },
+            { id: 'deny-once', decision: 'denied', scope: 'once', label: 'Deny' },
+          ] })
+      })
+      if (!allow) return { error: 'The history request was declined or cancelled.' }
+    }
+    if (requestSignal.aborted || turn.queue.closed || this.historyTurn !== turn)
+      return { error: 'This turn has ended.' }
+    return turn.read(args)
+  }
+
+  private endHistoryTurn(): void {
+    this.historyTurn?.abort.abort()
+    this.historyTurn = undefined
+  }
+
+  private closeHandoffHistory(): void {
+    this.endHistoryTurn()
+    this.historyMcp?.close()
+    this.historyMcp = undefined
+  }
+
   private rememberAnswerItem(turnId: unknown, item: { type?: unknown, id?: unknown, phase?: unknown, text?: unknown } | null | undefined, complete: boolean): void {
     if (!this.queue || this.queue.closed || typeof turnId !== 'string' || !turnId || (this.turnId && turnId !== this.turnId)
       || item?.type !== 'agentMessage' || typeof item.id !== 'string' || !item.id) return
@@ -614,6 +668,7 @@ class CodexInstance implements ProviderInstance {
 
       case 'turn/completed': {
         if (this.turnId && frame.params?.turn?.id && this.turnId !== frame.params.turn.id) return
+        this.endHistoryTurn()
         this.inputs.clear()
         this.approvals.clear()
         this.cancelMcpConsents()
@@ -650,7 +705,11 @@ class CodexInstance implements ProviderInstance {
       default:
         if (frame.method === 'item/started' || frame.method === 'item/completed')
           this.rememberAnswerItem(frame.params?.turnId, frame.params?.item, frame.method === 'item/completed')
-        for (const event of translateNotification(frame)) this.queue?.push(event)
+        for (const event of translateNotification(frame)) {
+          this.queue?.push(event.type === 'tool-call-begin' && this.historyMcp && event.toolName === codexHandoffHistoryTool
+            ? { ...event, toolName: handoffHistoryTool.label }
+            : event)
+        }
     }
   }
 
@@ -698,6 +757,7 @@ class CodexInstance implements ProviderInstance {
 
   private beginTurn(input: StartTurnInput, compacting: boolean): AsyncIterable<ProviderEvent> {
     const queue = new EventQueue()
+    this.endHistoryTurn()
     this.compaction = compacting ? { confirmed: false } : undefined
     this.queue = queue
     this.turnId = null
@@ -710,6 +770,7 @@ class CodexInstance implements ProviderInstance {
     this.cancelMcpConsents()
 
     void this.run(input, queue, compacting).catch((error: unknown) => {
+      if (this.historyTurn?.queue === queue) this.endHistoryTurn()
       queue.finish({ type: 'error', message: error instanceof Error ? error.message : String(error) })
     })
 
@@ -719,17 +780,30 @@ class CodexInstance implements ProviderInstance {
   private async run(input: StartTurnInput, queue: EventQueue, compacting: boolean): Promise<void> {
     if (compacting && (!input.providerSessionId || (this.threadId && this.threadId !== input.providerSessionId)))
       throw new Error('Open a saved Codex conversation before compacting it.')
-    if (input.historicalContext && this.threadId && this.threadId !== input.providerSessionId)
+    if ((input.historicalContext || input.readHandoffHistory) && this.threadId && this.threadId !== input.providerSessionId)
       throw new Error('The saved history belongs to a different Codex conversation.')
 
     await this.ensureProcess()
     if (queue.closed || this.queue !== queue) return
 
+    const registeringHistory = input.readHandoffHistory !== undefined && !this.historyMcp
+    if (registeringHistory) {
+      const mcp = await serveCodexHandoffHistory((args, signal) => this.readHandoffHistory(args, signal))
+      if (queue.closed || this.queue !== queue) {
+        mcp.close()
+        return
+      }
+      this.historyMcp = mcp
+    }
+
     // Resume the provider's own thread when we have one, so a restarted server
     // continues the conversation instead of starting a stranger.
-    if (input.providerSessionId && !this.threadId) {
-      const threadId = input.providerSessionId
-      const resume = () => this.request('thread/resume', { threadId, excludeTurns: true, ...previewThreadConfig(this.config) }, 15_000)
+    const savedThreadId = this.threadId ?? input.providerSessionId
+    if (savedThreadId && (!this.threadId || registeringHistory)) {
+      const threadId = savedThreadId
+      const resume = () => this.request('thread/resume', {
+        threadId, excludeTurns: true, ...scopedThreadConfig(this.config, this.historyMcp?.config),
+      }, 15_000)
       let resumed = await resume()
       if (queue.closed || this.queue !== queue) return
       if (/\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(resumed.error?.message ?? '')) {
@@ -741,6 +815,7 @@ class CodexInstance implements ProviderInstance {
       }
       if (queue.closed || this.queue !== queue) return
       if (resumed.error || resumed.result?.thread?.id !== threadId) {
+        if (registeringHistory) this.closeHandoffHistory()
         if (input.requireResume) {
           queue.finish({ type: 'resume-unavailable' })
           return
@@ -753,13 +828,16 @@ class CodexInstance implements ProviderInstance {
     }
 
     if (!this.threadId) {
-      const started = await this.request('thread/start', threadStartParams(this.config))
+      const started = await this.request('thread/start', threadStartParams(this.config, this.historyMcp?.config))
+      if (queue.closed || this.queue !== queue) return
       if (started.error) {
+        if (registeringHistory) this.closeHandoffHistory()
         queue.finish({ type: 'error', message: this.providerError(started.error.message ?? 'thread/start failed') })
         return
       }
       this.threadId = started.result?.thread?.id ?? null
       if (!this.threadId) {
+        if (registeringHistory) this.closeHandoffHistory()
         queue.finish({ type: 'error', message: 'codex started a thread with no id' })
         return
       }
@@ -799,6 +877,8 @@ class CodexInstance implements ProviderInstance {
 
     const selection = input.codexSelection
     const { effort, serviceTier } = this.config.codexTurnOptions ?? {}
+    if (input.readHandoffHistory)
+      this.historyTurn = { read: input.readHandoffHistory, queue, abort: new AbortController() }
     const turn = await this.request('turn/start', {
       threadId: this.threadId,
       input: [
@@ -810,6 +890,7 @@ class CodexInstance implements ProviderInstance {
         : { ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) }),
     })
     if (turn.error) {
+      if (this.historyTurn?.queue === queue) this.endHistoryTurn()
       queue.finish({ type: 'error', message: this.providerError(turn.error.message ?? 'turn/start failed') })
       return
     }
@@ -874,7 +955,9 @@ class CodexInstance implements ProviderInstance {
       if (head !== input.newestTurnId || index < 0 || before[index + 1]?.id !== retained)
         return { outcome: 'unchanged', message: 'Codex history changed. Reopen this thread and choose its current edit point.' }
       if (!this.threadId || thread.status?.type === 'notLoaded') {
-        const resumed = await this.request('thread/resume', { threadId, excludeTurns: true, ...previewThreadConfig(this.config) }, 15_000)
+        const resumed = await this.request('thread/resume', {
+          threadId, excludeTurns: true, ...scopedThreadConfig(this.config, this.historyMcp?.config),
+        }, 15_000)
         if (resumed.error || resumed.result?.thread?.id !== threadId)
           return { outcome: 'unchanged', message: 'Codex could not open the selected conversation.' }
       }
@@ -944,6 +1027,7 @@ class CodexInstance implements ProviderInstance {
   }
 
   async interrupt(): Promise<void> {
+    this.endHistoryTurn()
     if (!this.turnId) {
       // Launch and history import can be in flight before Codex assigns the
       // turn ID. Close the stream before the new request can be sent.
@@ -958,6 +1042,11 @@ class CodexInstance implements ProviderInstance {
   }
 
   async respondApproval(requestId: string, allow: boolean, _reason?: string, choice?: ApprovalSelection): Promise<void> {
+    const handoff = this.handoffApprovals.get(requestId)
+    if (handoff) {
+      handoff(allow && (!choice || choice.scope === 'once'))
+      return
+    }
     const mcp = this.mcpConsents.get(requestId)
     if (mcp) {
       this.mcpConsents.delete(requestId)
@@ -996,6 +1085,7 @@ class CodexInstance implements ProviderInstance {
 
   async stop(): Promise<void> {
     this.generation++
+    this.closeHandoffHistory()
     // Unblock Codex on anything it is still waiting for, so it can exit rather
     // than sit on a pipe we are about to close.
     for (const { id, approval } of this.approvals.values()) this.respond(id, approval.cancel)
@@ -1017,6 +1107,7 @@ class CodexInstance implements ProviderInstance {
 
 export const CodexDriver: Driver = {
   kind: 'codex',
+  supportsHandoffHistory: true,
   generateCommitMessage: generateCodexCommitMessage,
   generatePullRequestText: generateCodexPullRequestText,
 

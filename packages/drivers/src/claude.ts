@@ -27,6 +27,7 @@ import { claudeEnvironment } from './account-environment'
 import { generateClaudeCommitMessage, generateClaudePullRequestText } from './commit-message'
 import { PREVIEW_THREAD_ENV } from './preview-owner'
 import { EventQueue } from './event-queue'
+import { handoffHistoryInput, handoffHistoryTool } from './handoff-history-tool'
 import { toolInputQuestions } from './input-questions'
 import { prepareMcpConsent } from './mcp-consent'
 
@@ -87,7 +88,6 @@ const claudeApprovalChoices = [
   { id: 'cancel', decision: 'cancelled', scope: 'once', label: 'Cancel' },
 ] satisfies ToolApprovalChoice[]
 
-const historyToolLabel = 'Read saved conversation history'
 
 type AddPermissionRules = Extract<PermissionUpdate, { type: 'addRules' }>
 
@@ -338,15 +338,14 @@ export class ClaudeInstance implements ProviderInstance {
       const readHistory = input.readHandoffHistory
       let historyToolName: string | undefined
       if (sdk && readHistory) {
-        const { z } = await import('zod/v4')
         const servers = options.mcpServers ?? {}
         let name = 'harness-handoff-history'
         for (let index = 2; Object.hasOwn(servers, name); index++) name = `harness-handoff-history-${index}`
-        historyToolName = `mcp__${name}__read_thread_history`
+        historyToolName = `mcp__${name}__${handoffHistoryTool.name}`
         const read = sdk.tool(
-          'read_thread_history',
-          'Read saved items from this handoff as conversation context. List items newest first and pass earlierPosition as beforePosition for older items. Pass itemId to read text, then pass nextTextOffset as textOffset to continue.',
-          { itemId: z.string().max(80).optional(), beforePosition: z.number().int().nonnegative().optional(), textOffset: z.number().int().nonnegative().optional() },
+          handoffHistoryTool.name,
+          handoffHistoryTool.description,
+          await handoffHistoryInput(),
           async (args) => {
             const result = queue.closed ? { error: 'This turn has ended.' } : readHistory(args)
             return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: 'error' in result }
@@ -355,7 +354,7 @@ export class ClaudeInstance implements ProviderInstance {
         )
         options.mcpServers = { ...servers, [name]: sdk.createSdkMcpServer({ name, tools: [read] }) }
         options.canUseTool = (toolName, args, permissions) =>
-          this.canUseTool(queue, toolName, args, permissions, toolName === historyToolName ? historyToolLabel : toolName)
+          this.canUseTool(queue, toolName, args, permissions, toolName === historyToolName ? handoffHistoryTool.label : toolName)
       }
       if (input.forkAcrossWorktrees && input.providerSessionId) {
         // A UUID only reopens sessions recorded for this checkout. Claude
@@ -428,7 +427,7 @@ export class ClaudeInstance implements ProviderInstance {
             return
           }
           if (event.type === 'tool-call-begin' && event.toolName === historyToolName) {
-            queue.push({ ...event, toolName: historyToolLabel })
+            queue.push({ ...event, toolName: handoffHistoryTool.label })
           }
           else if (!compacting || event.type !== 'assistant-delta') queue.push(event)
         }
