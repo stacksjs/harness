@@ -94,6 +94,24 @@ export interface HistoricalContext {
   inlinePrompt: string
 }
 
+export interface HandoffHistoryQuery {
+  itemId?: string
+  textOffset?: number
+  beforePosition?: number
+}
+
+export interface HandoffHistoryMetadata {
+  id: string
+  turn: number
+  role: 'user' | 'assistant' | 'activity'
+  textLength: number
+}
+
+export type ReadHandoffHistory = (query: HandoffHistoryQuery) =>
+  | { error: string }
+  | { items: HandoffHistoryMetadata[], earlierPosition: number | null }
+  | { item: HandoffHistoryMetadata & { text: string }, nextTextOffset: number | null }
+
 export interface StartTurnInput {
   text: string
   /** Host-resolved raster images for the Codex app-server. */
@@ -106,6 +124,8 @@ export interface StartTurnInput {
   modelSelection?: ModelTurnSelection
   /** Attributed history for a native conversation. */
   historicalContext?: HistoricalContext
+  /** Host-only reader scoped to the saved portion of this conversation. */
+  readHandoffHistory?: ReadHandoffHistory
   /** Keep a native slash command at the start if structured history is unavailable. */
   deferInlineHistory?: true
   /** Provider's own session id, when resuming rather than starting fresh. */
@@ -218,6 +238,7 @@ export interface DriverConfig {
 
 export interface Driver {
   kind: DriverKind
+  supportsHandoffHistory?: true
   /** Is the CLI installed, authenticated, and what version? */
   probe: (config: DriverConfig, options?: DriverProbeOptions) => Promise<ProbeResult>
   create: (config: DriverConfig) => Promise<ProviderInstance>

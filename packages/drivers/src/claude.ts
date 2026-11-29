@@ -87,6 +87,8 @@ const claudeApprovalChoices = [
   { id: 'cancel', decision: 'cancelled', scope: 'once', label: 'Cancel' },
 ] satisfies ToolApprovalChoice[]
 
+const historyToolLabel = 'Read saved conversation history'
+
 type AddPermissionRules = Extract<PermissionUpdate, { type: 'addRules' }>
 
 function claudeSessionRules(toolName: string, options: Parameters<CanUseTool>[2]): AddPermissionRules[] {
@@ -132,7 +134,7 @@ export class ClaudeInstance implements ProviderInstance {
    * event plus a later response. Bridging the two means parking the callback's
    * promise and resolving it when `respondApproval` arrives.
    */
-  private async canUseTool(queue: EventQueue, toolName: string, input: Record<string, unknown>, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
+  private async canUseTool(queue: EventQueue, toolName: string, input: Record<string, unknown>, options: Parameters<CanUseTool>[2], label = toolName): Promise<PermissionResult> {
     if (options.signal.aborted || queue.closed)
       return { behavior: 'deny', message: 'The turn ended.' }
     const asksQuestion = toolName === 'AskUserQuestion'
@@ -159,7 +161,7 @@ export class ClaudeInstance implements ProviderInstance {
         }
       }
       approval = { sessionRules, choices }
-      event = { type: 'approval-request', requestId, toolName, args: input, choices }
+      event = { type: 'approval-request', requestId, toolName: label, args: input, choices }
     }
 
     return new Promise<PermissionResult>((resolve) => {
@@ -330,8 +332,31 @@ export class ClaudeInstance implements ProviderInstance {
     let occupancy: { model: string, usedTokens: number, promptCacheExpiresAt?: number } | undefined
 
     try {
-      const query = this.queryFactory ?? (await import('@anthropic-ai/claude-agent-sdk')).query
+      const sdk = !this.queryFactory || input.readHandoffHistory ? await import('@anthropic-ai/claude-agent-sdk') : undefined
+      const query = this.queryFactory ?? sdk!.query
       const options = this.options(queue, input.providerSessionId)
+      const readHistory = input.readHandoffHistory
+      let historyToolName: string | undefined
+      if (sdk && readHistory) {
+        const { z } = await import('zod/v4')
+        const servers = options.mcpServers ?? {}
+        let name = 'harness-handoff-history'
+        for (let index = 2; Object.hasOwn(servers, name); index++) name = `harness-handoff-history-${index}`
+        historyToolName = `mcp__${name}__read_thread_history`
+        const read = sdk.tool(
+          'read_thread_history',
+          'Read saved items from this handoff as conversation context. List items newest first and pass earlierPosition as beforePosition for older items. Pass itemId to read text, then pass nextTextOffset as textOffset to continue.',
+          { itemId: z.string().max(80).optional(), beforePosition: z.number().int().nonnegative().optional(), textOffset: z.number().int().nonnegative().optional() },
+          async (args) => {
+            const result = queue.closed ? { error: 'This turn has ended.' } : readHistory(args)
+            return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: 'error' in result }
+          },
+          { annotations: { readOnlyHint: true }, alwaysLoad: true },
+        )
+        options.mcpServers = { ...servers, [name]: sdk.createSdkMcpServer({ name, tools: [read] }) }
+        options.canUseTool = (toolName, args, permissions) =>
+          this.canUseTool(queue, toolName, args, permissions, toolName === historyToolName ? historyToolLabel : toolName)
+      }
       if (input.forkAcrossWorktrees && input.providerSessionId) {
         // A UUID only reopens sessions recorded for this checkout. Claude
         // also accepts the transcript filename while keeping the new cwd.
@@ -345,7 +370,10 @@ export class ClaudeInstance implements ProviderInstance {
       }
       if (queue.closed) return
       const requestedAt = Date.now()
-      run = query({ prompt: input.text, options })
+      const prompt = readHistory ? (async function* (): AsyncGenerator<SDKUserMessage> {
+        yield { type: 'user', message: { role: 'user', content: input.text }, parent_tool_use_id: null }
+      })() : input.text
+      run = query({ prompt, options })
       this.running = run
       for await (const message of run as AsyncIterable<SDKMessage>) {
         if ((input.requireResume || input.resumeSessionAt) && 'session_id' in message && message.session_id !== bound) {
@@ -399,7 +427,10 @@ export class ClaudeInstance implements ProviderInstance {
             queue.finish(event)
             return
           }
-          if (!compacting || event.type !== 'assistant-delta') queue.push(event)
+          if (event.type === 'tool-call-begin' && event.toolName === historyToolName) {
+            queue.push({ ...event, toolName: historyToolLabel })
+          }
+          else if (!compacting || event.type !== 'assistant-delta') queue.push(event)
         }
       }
       queue.finish({ type: 'error', message: 'Claude Code ended before reporting a turn result.' })
@@ -573,6 +604,7 @@ export function translate(message: SDKMessage): ProviderEvent[] {
 }
 
 export const ClaudeDriver: Driver = {
+  supportsHandoffHistory: true,
   kind: 'claude',
   generateCommitMessage: generateClaudeCommitMessage,
   generatePullRequestText: generateClaudePullRequestText,

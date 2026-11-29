@@ -988,6 +988,91 @@ describe('fresh provider session', () => {
 })
 
 describe('provider handoff', () => {
+  it('recovers an omitted item in the destination turn and after restart, only while its workspace is trusted', async () => {
+    const databasePath = join(dir, 'test.sqlite')
+    const omitted = 'A' + '🧪'.repeat(6_000)
+    const { driver } = fakeDriver([])
+    let destination = Promise.withResolvers<StartTurnInput>()
+    let finish = Promise.withResolvers<void>()
+    const resolveDriver = (kind: Driver['kind']): Driver => ({
+      ...driver,
+      kind,
+      ...(kind === 'claude' ? { supportsHandoffHistory: true } : {}),
+      async create(config) {
+        return {
+          ...await driver.create(config),
+          async *startTurn(input) {
+            if (kind === 'codex') yield { type: 'assistant-delta', text: omitted }
+            else {
+              destination.resolve(input)
+              await finish.promise
+              yield { type: 'assistant-delta', text: 'Read the saved item.' }
+            }
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+        }
+      },
+    })
+    const start = () => serve({ port, databasePath, resolveDriver })
+    harness = await start()
+    let client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    const { sessionId } = await bootstrap(client, dir, false, undefined, 'codex')
+    const send = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: 10, command } })
+    const completed = (turnId: number) => client.waitFor('turn.completed', 3000, event => event.turnId === turnId)
+    try {
+      send('history-original', { type: 'session.turn.start', sessionId, text: 'Save a long response.' })
+      expect(await completed(1)).toBeTruthy()
+      send('history-handoff', { type: 'session.handoff', sessionId, afterTurnId: 1, driverKind: 'claude', text: 'Recover the saved reply.' })
+      const handoff = await destination.promise
+      expect(handoff.text).toContain('Recent omitted IDs: 1:reply.')
+      expect(handoff.text).toEndWith('\n\nNew user request:\nRecover the saved reply.')
+      expect(handoff.text).not.toContain('🧪')
+      const read = handoff.readHandoffHistory!
+      const first = read({ itemId: '1:reply' })
+      expect(first).toMatchObject({
+        item: { id: '1:reply', role: 'assistant', textLength: omitted.length, text: omitted.slice(0, 1023) },
+        nextTextOffset: 1023,
+      })
+      expect(read({ itemId: '1:reply', textOffset: 1023 })).toMatchObject({ item: { text: omitted.slice(1023, 2047) } })
+      expect(read({ itemId: '1:reply', textOffset: 1024 })).toHaveProperty('error')
+      let recovered = ''
+      let textOffset: number | null = 0
+      while (textOffset !== null) {
+        const next = read({ itemId: '1:reply', textOffset })
+        if (!('item' in next)) throw new Error('The saved reply became unavailable.')
+        recovered += next.item.text
+        if (next.nextTextOffset !== null) expect(next.nextTextOffset).toBeGreaterThan(textOffset)
+        textOffset = next.nextTextOffset
+      }
+      expect(recovered).toBe(omitted)
+      expect(read({})).toMatchObject({ items: [{ id: '1:reply' }, { id: '1:prompt' }], earlierPosition: null })
+      expect(read({ itemId: '2:prompt' })).toHaveProperty('error')
+      finish.resolve()
+      expect(await completed(2)).toBeTruthy()
+      expect(read({ itemId: '1:reply' })).toHaveProperty('error')
+
+      client.close()
+      harness.stop()
+      destination = Promise.withResolvers()
+      finish = Promise.withResolvers()
+      harness = await start()
+      client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+      client.send({ t: 'subscribe', sessionId })
+      send('history-reopen', { type: 'session.turn.start', sessionId, text: 'Read the saved reply again.' })
+      const reopened = await destination.promise
+      expect(reopened.text).toBe('Read the saved reply again.')
+      const readReopened = reopened.readHandoffHistory!
+      expect(readReopened({ itemId: '1:reply' })).toEqual(first)
+      send('history-revoke', { type: 'workspace.trust', workspaceId: derivedId('c_w'), trusted: false })
+      expect(await client.waitForDispatch('history-revoke')).toMatchObject({ t: 'dispatched' })
+      expect(readReopened({ itemId: '1:reply' })).toHaveProperty('error')
+    }
+    finally {
+      finish.resolve()
+      client.close()
+    }
+  })
+
   it.each(['shared', 'separate', 'fresh'] as const)('chooses the correct Codex continuation for %s mode', async (mode) => {
     const databasePath = join(dir, 'test.sqlite')
     const profileId = derivedId('switch-profile')

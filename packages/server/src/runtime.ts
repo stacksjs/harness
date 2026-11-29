@@ -24,7 +24,7 @@ import { nestedWorktrees, openCombinedRepository, openCombinedWorktree, planComb
 import type { RepositoryRestoreTarget } from './checkpoint'
 import { capture, restore, restoreRepositories, rewindReference } from './checkpoint'
 import { imageContentType } from './composer-attachments'
-import { estimateNativeContext, HandoffCapacityError, historicalContext } from './handoff'
+import { estimateNativeContext, HandoffCapacityError, handoffHistoryReader, historicalContext } from './handoff'
 import type { KiroCredentialStore } from './kiro-accounts'
 import { missingReferences, resolveForDriver } from './mcp'
 import type { SavedProviderInstances, SavedProviderLaunch } from './provider-instances'
@@ -323,7 +323,12 @@ export class ProviderRuntime {
     }
 
     if (turn.freshContext) await this.stopSession(sessionId)
-    const handoff = session.handoff?.pending ? session.handoff : undefined
+    const savedHandoff = session.handoff
+    const handoff = savedHandoff?.pending ? savedHandoff : undefined
+    const recoverable = Boolean(savedHandoff && !savedHandoff.resumeNative && !compaction
+      && (this.options.resolve ?? resolveDriver)(session.driverKind)?.supportsHandoffHistory)
+    const boundary = handoff || recoverable ? session.turns.findLastIndex(turn => turn.freshContext) : -1
+    const historyTurns = boundary < 0 ? session.turns : session.turns.slice(boundary)
     if (compaction && (!session.providerSessionId || handoff)) {
       await this.emit({ type: 'thread.error', sessionId, turnId, message: 'Send a message to start this provider conversation before compacting it.' })
       return
@@ -351,18 +356,16 @@ export class ProviderRuntime {
         // Codex can attempt structured delivery without changing the command.
         // Inline-only drivers defer before computing a budget for this turn.
         if (!slashCommand || session.driverKind === 'codex') {
-          const boundary = session.turns.findLastIndex(turn => turn.freshContext)
-          const turns = boundary < 0 ? session.turns : session.turns.slice(boundary)
           const saved = returning?.context
           const sameModel = saved?.model === session.model && saved?.serviceTier === session.codexTurnOptions?.serviceTier
           const maxTokens = sameModel ? saved?.usage.maxTokens : undefined
           const occupancy = returning ? {
-            usedTokens: saved?.usage.usedTokens ?? estimateNativeContext(turns, returning.throughTurnId),
+            usedTokens: saved?.usage.usedTokens ?? estimateNativeContext(historyTurns, returning.throughTurnId),
             ...(maxTokens === undefined ? {} : { maxTokens }),
           } : undefined
           const request = { text: promptText, attachments }
           try {
-            history = historicalContext(turns, handoff.afterTurnId, request, returning?.throughTurnId, occupancy)
+            history = historicalContext(historyTurns, handoff.afterTurnId, request, returning?.throughTurnId, occupancy, recoverable)
           }
           catch (error) {
             if (!(error instanceof HandoffCapacityError)) throw error
@@ -370,7 +373,7 @@ export class ProviderRuntime {
               if (!returning) throw error
               // The existing conversation cannot hold the delta. Rebuild it
               // with the same model on a fresh provider conversation.
-              history = historicalContext(turns, handoff.afterTurnId, request, 0, { usedTokens: 0, maxTokens })
+              history = historicalContext(historyTurns, handoff.afterTurnId, request, 0, { usedTokens: 0, maxTokens }, recoverable)
               returning = undefined
             }
           }
@@ -443,6 +446,20 @@ export class ProviderRuntime {
       const deferInlineHistory = slashCommand && !nativeHistory
       const prompt = nativeHistory || deferInlineHistory ? promptText : history?.inlinePrompt ?? promptText
       const attachmentNote = fileReferences.length ? `Attached files (host paths):\n${fileReferences.map(path => '- ' + path).join('\n')}` : ''
+      const { driverKind, providerInstanceId, workspaceId } = session
+      const profileId = this.options.engine.current.workspaces.get(workspaceId)?.profileId
+      const readHandoffHistory = recoverable && savedHandoff && !deferInlineHistory
+        ? handoffHistoryReader(historyTurns, savedHandoff.afterTurnId, () => {
+          const state = this.options.engine.current
+          const current = state.sessions.get(sessionId)
+          const workspace = state.workspaces.get(workspaceId)
+          const latest = current?.turns.at(-1)
+          return this.sessions.get(sessionId) === running && running.turnId === turnId && !running.abandoned && !running.interrupted
+            && workspace?.trusted === true && workspace.profileId === profileId
+            && current?.workspaceId === workspaceId && current.driverKind === driverKind && current.providerInstanceId === providerInstanceId
+            && current.handoff === savedHandoff && latest?.id === turnId && latest.status === 'running'
+        })
+        : undefined
       const events = compaction ? running.instance.compact?.(session.providerSessionId, session.driverKind === 'pi'
         ? compactCommand(text, 'pi') : claudeResume) : running.instance.startTurn({
         text: [prompt, attachmentNote].filter(Boolean).join('\n\n'),
@@ -450,6 +467,7 @@ export class ProviderRuntime {
         ...(acpImages.length ? { acpImages } : {}),
         ...(turn.replacesTurnId === undefined ? {} : { requireInlineImages: true }),
         ...(nativeHistory ? { historicalContext: nativeHistory, ...(slashCommand ? { deferInlineHistory: true as const } : {}) } : {}),
+        ...(readHandoffHistory ? { readHandoffHistory } : {}),
         codexSelection: turn.codexSelection,
         ...(turn.modelSelection ? { modelSelection: turn.modelSelection } : {}),
         // The projection stores '' for "not bound yet"; the driver wants
