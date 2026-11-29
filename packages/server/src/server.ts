@@ -1722,8 +1722,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     const { sessionId } = event
     cancelIdleCompaction(sessionId)
     const previous = turnExecutions.get(sessionId)
+    const interruption = payload.replacesTurnId === undefined ? undefined
+      : runtime.interruptReplacedTurn(sessionId, payload.replacesTurnId)
 
-    const execution = Promise.resolve(previous).then(async () => {
+    const execution = Promise.all([previous, interruption]).then(async () => {
       if (closing) return
       const turn = engine.current.sessions.get(sessionId)?.turns.at(-1)
       if (turn?.id !== payload.turnId || turn.status !== 'running') return

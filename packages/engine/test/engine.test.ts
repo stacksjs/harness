@@ -230,6 +230,38 @@ describe('Engine — the M1 exit criterion', () => {
     expect(restarted.current.sessions.get(derivedId(nested.id))?.fork?.providerSessionId).toBeUndefined()
   })
 
+  it('commits a Kiro image follow-up once and rejects stale or incompatible replacements', async () => {
+    const { engine, store } = await bootedEngine()
+    const { workspaceId } = await withWorkspace(engine)
+    const create = envelope({ type: 'session.create', workspaceId, driverKind: 'kiro', model: 'first' })
+    const sessionId = derivedId(create.id)
+    await engine.dispatch(create)
+    await engine.dispatchInternal(envelope({ type: 'thread.session.set', sessionId, providerSessionId: 'kiro-source' }))
+    await engine.dispatch(envelope({ type: 'session.turn.start', sessionId, text: 'First' }))
+    await engine.dispatchInternal(envelope({ type: 'thread.steer.ready', sessionId, turnId: 1, canReplaceWithImage: true }))
+    const file = { scope: `session:${sessionId}`, draft: 'fixture', id: 'image', name: 'reference.png', size: 123, image: true }
+    const intent = { type: 'session.turn.start' as const, sessionId, replacesTurnId: 1, text: 'Use this image.' }
+    const submit = (change: Partial<typeof intent & { modelSelection: { model: string } }> = {}) =>
+      envelope({ type: 'thread.composer.submit', intent: { ...intent, ...change }, attachments: [file] })
+    await expect(engine.dispatch(envelope(intent))).rejects.toThrow('attach an image')
+    await expect(engine.dispatchInternal(submit({ modelSelection: { model: 'second' } }))).rejects.toThrow('same model')
+    expect(engine.current.sessions.get(sessionId)?.turns.map(turn => turn.status)).toEqual(['running'])
+
+    const request = submit()
+    const [result, retry] = await Promise.all([engine.dispatchInternal(request), engine.dispatchInternal(request)])
+    expect(result.events.map(event => event.payload.type)).toEqual(['turn.interrupted', 'turn.started'])
+    expect(retry).toEqual({ events: result.events, replayed: true })
+    await expect(engine.dispatchInternal(submit())).rejects.toThrow('no longer available')
+    await engine.dispatchInternal(envelope({ type: 'thread.turn.complete', sessionId, turnId: 1, tokensIn: 0, tokensOut: 0, cost: 0 }))
+
+    const reopened = new Engine({ store, reducer: reduce })
+    await reopened.hydrate()
+    const session = reopened.current.sessions.get(sessionId)!
+    expect(session.providerSessionId).toBe('kiro-source')
+    expect(session.turns.map(turn => turn.status)).toEqual(['interrupted', 'running'])
+    expect(session.turns.at(-1)).toMatchObject({ replacesTurnId: 1, attachments: [file] })
+  })
+
   it('replays Kiro reasoning, applies a queued selection and clears it on the provider default', async () => {
     const { engine, store } = await bootedEngine()
     const { workspaceId } = await withWorkspace(engine)

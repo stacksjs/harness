@@ -206,7 +206,7 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
         toolUpdate({ sessionUpdate: 'tool_call', status: 'in_progress', title: 'Read fixture' })
         toolUpdate({ sessionUpdate: 'tool_call_update', status: 'completed' })
       }
-      if (text === 'Hold for steering.') {
+      if (text === 'Hold for steering.' || text === 'Hold before image follow-up.') {
         promptId = id
         startHeldPrompt()
       }

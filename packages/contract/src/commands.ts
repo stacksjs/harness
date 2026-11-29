@@ -106,7 +106,7 @@ export type ClientCommand =
   | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, label: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
   | { type: 'session.fork', sessionId: number, turnId: number }
   | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, text: string, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
-  | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
+  | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[], replacesTurnId?: number }
   | { type: 'session.turn.interrupt', sessionId: number }
   | { type: 'session.queue.add', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'session.queue.edit', sessionId: number, id: string, text: string, previousText: string, terminalExcerpts?: TerminalExcerpt[], previousTerminalExcerptIds?: string[] }
@@ -193,7 +193,7 @@ export type InternalCommand =
   | { type: 'thread.turn.interrupt', sessionId: number, turnId: number }
   | { type: 'thread.snooze.elapsed', sessionId: number, until: number }
   | { type: 'thread.settle.inactive', sessionId: number }
-  | { type: 'thread.steer.ready', sessionId: number, turnId: number }
+  | { type: 'thread.steer.ready', sessionId: number, turnId: number, canReplaceWithImage?: true }
   | { type: 'thread.steer.settle', sessionId: number, id: string, requestId: string, outcome: SteeringOutcome }
   | { type: 'thread.queue.advance', sessionId: number }
   | { type: 'thread.compact.idle', sessionId: number, afterTurnId: number }

@@ -23,7 +23,7 @@ export type ProviderEvent =
   /** The provider refused to resume before receiving history or the user request. */
   | { type: 'resume-unavailable' }
   | { type: 'session-bound', providerSessionId: string }
-  | { type: 'steering-ready' }
+  | { type: 'steering-ready', canReplaceWithImage?: true }
   | { type: 'assistant-delta', text: string }
   | { type: 'tool-call-begin', callId: string, toolName: string, args: unknown }
   | { type: 'tool-call-end', callId: string, ok: boolean }
@@ -90,6 +90,8 @@ export interface StartTurnInput {
   localImages?: string[]
   /** Host-resolved raster images for agents that negotiate ACP image input. */
   acpImages?: Array<{ path: string, mimeType: string }>
+  /** A replacement must send the image and may not fall back to a path. */
+  requireInlineImages?: true
   codexSelection?: CodexTurnSelection
   modelSelection?: ModelTurnSelection
   /** Attributed history for a native conversation. */

@@ -112,13 +112,13 @@ export type EventPayload =
   | { type: 'turn.rewind-requested', turnId: number, operation: string, point: ConversationRewindPoint, checkpointId?: number }
   | { type: 'turn.rewind-provider-confirmed', operation: string }
   | { type: 'turn.rewind-settled', operation: string, outcome: 'rewound' | 'unchanged' | 'uncertain', message?: string }
-  | { type: 'turn.started', turnId: number, role: 'user' | 'assistant', text?: string, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[], queuedId?: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, modelChanged?: boolean, switchedProvider?: DriverKind, compaction?: true, automaticCompaction?: true, freshContext?: true }
+  | { type: 'turn.started', turnId: number, role: 'user' | 'assistant', text?: string, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[], queuedId?: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, modelChanged?: boolean, switchedProvider?: DriverKind, compaction?: true, automaticCompaction?: true, freshContext?: true, replacesTurnId?: number }
   | { type: 'queue.added', entry: QueuedFollowUp }
   | { type: 'queue.edited', id: string, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'queue.removed', id: string }
   | { type: 'queue.moved', id: string, toIndex: number }
   | { type: 'queue.held' }
-  | { type: 'turn.steering-ready', turnId: number }
+  | { type: 'turn.steering-ready', turnId: number, canReplaceWithImage?: true }
   | { type: 'turn.steer.requested', turnId: number, id: string, requestId: string, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'turn.steer.resolved', turnId: number, id: string, outcome: SteeringOutcome, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'turn.completed', finalResponse?: string, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, responseForkable?: true, reviewRepositories?: string[], contextCompacted?: true, contextUsage?: ProviderContextUsage }

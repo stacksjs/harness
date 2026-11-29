@@ -310,8 +310,58 @@ try {
     sessionId: 'kiro-native-fixture',
     prompt: [{ type: 'text', text: 'Describe this image.' }, { type: 'image', mimeType: 'image/png', data: image.buffer.toString('base64') }],
   })
+  const previousFrameCount = readNewFrames().length
+  await draft.fill('Hold before image follow-up.')
+  await send.click()
+  await page.getByRole('button', { name: 'Stop', exact: true }).waitFor()
+  await page.locator('[data-attach-composer]:enabled').waitFor()
+  await draft.fill('Use this image instead.')
+  await page.locator('[data-composer-file-input]').setInputFiles({ ...image, name: 'follow-up.png' })
+  await page.locator('[data-composer-file][data-status="ready"]').getByText('follow-up.png').waitFor()
+  const replace = page.getByRole('button', { name: 'Stop and send', exact: true })
+  await replace.waitFor()
+  await page.reload()
+  await replace.waitFor()
+  await page.getByRole('button', { name: 'Queue', exact: true }).waitFor()
+  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const) {
+    await page.setViewportSize({ width, height })
+    assert.equal(await page.locator('[data-composer-toolbar]').evaluate((toolbar) => {
+      const left = toolbar.getBoundingClientRect().left
+      const right = toolbar.getBoundingClientRect().right
+      return [...toolbar.querySelectorAll('button')].every((button) => {
+        if (button.offsetWidth === 0 || button.offsetHeight === 0) return true
+        const bounds = button.getBoundingClientRect()
+        return bounds.left >= left - 1 && bounds.right <= right + 1
+      }) && document.documentElement.scrollWidth <= innerWidth
+    }), true, `Image follow-up controls fit at ${width}×${height}`)
+    await shot(`kiro-image-follow-up-${width}x${height}`)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await replace.click()
+  const followUp = page.getByRole('button', { name: 'Preview follow-up.png' })
+  await followUp.waitFor()
+  for (let attempt = 0; attempt < 120 && host.engine.current.sessions.get(sessionId)?.turns.at(-1)?.status !== 'complete'; attempt++)
+    await Bun.sleep(25)
+  const replaced = host.engine.current.sessions.get(sessionId)!
+  assert.equal(replaced.providerSessionId, 'kiro-native-fixture')
+  assert.equal(replaced.turns.at(-2)?.status, 'interrupted')
+  assert.equal(replaced.turns.at(-1)?.replacesTurnId, replaced.turns.at(-2)?.id)
+  assert.equal(replaced.turns.at(-1)?.response, 'Image received.')
+  assert.equal(replaced.followUps.entries.length, 0)
+  const replacementFrames = readNewFrames().slice(previousFrameCount)
+  const replacementWire = replacementFrames.map(entry => typeof entry === 'string' ? entry : entry.method)
+    .filter(method => ['session/prompt', 'prompt-started', 'session/cancel', 'prompt-cancelled', '_session/steer', 'session/new', 'session/load'].includes(method))
+  assert.deepEqual(replacementWire, ['session/prompt', 'prompt-started', 'session/cancel', 'prompt-cancelled', 'session/prompt'])
+  assert.deepEqual(replacementFrames.findLast(entry => entry.method === 'session/prompt')?.params, {
+    sessionId: 'kiro-native-fixture',
+    prompt: [{ type: 'text', text: 'Use this image instead.' }, { type: 'image', mimeType: 'image/png', data: image.buffer.toString('base64') }],
+  })
+  await page.reload()
+  await followUp.waitFor()
+  await followUp.scrollIntoViewIfNeeded()
+  await shot('kiro-image-follow-up-transcript-phone')
   assert.deepEqual(errors, [])
-  console.log('KIRO PARITY PASS', browserName, 'reasoning, native fork, projectless account, active steering, early Stop and native images')
+  console.log('KIRO PARITY PASS', browserName, 'reasoning, native fork, projectless account, active steering, early Stop, native images and image follow-ups')
 }
 finally {
   await browser.close()

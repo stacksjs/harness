@@ -165,6 +165,7 @@ export const initialTurnDiffs = Object.fromEntries(turns.filter(turn => turn.rev
 export const initialCompactedTurn = liveTurn?.contextCompacted ? liveTurn.id : 0
 export const initialInterrupted = liveTurn?.status === 'interrupted'
 export const initialSteerable = liveTurn?.steerable === true
+export const initialCanReplaceWithImage = liveTurn?.canReplaceWithImage === true
 export const initialInputActivity = liveTurn?.inputRequests || []
 export const initialApprovalActivity = liveTurn?.approvals || []
 export const initialRewind = activeSession?.pendingRewind ?? 0
@@ -233,6 +234,7 @@ defineClientPayload({
   initialCompactedTurn,
   initialInterrupted,
   initialSteerable,
+  initialCanReplaceWithImage,
   initialInputs,
   initialInputActivity,
   initialApprovalActivity,
@@ -765,7 +767,7 @@ defineClientPayload({
         class="px-1 py-1 min-h-[46px] max-h-[30dvh] min-w-0 text-sm bg-transparent outline-none resize-none"
       ></textarea>
       <p data-handoff-hint role="status" hidden :hidden="!pendingProviderSwitch()" :text="handoffHint()" class="text-neutral-600 text-xs dark:text-neutral-300"></p>
-      <div data-composer-toolbar>
+      <div data-composer-toolbar :data-image-follow-up="canSteerDraft() && composerFiles().length > 0">
         <div class="flex gap-1 items-center shrink-0 me-auto">
           <button type="button" data-attach-composer @click="chooseComposerFilesDialog" :hidden="Boolean(editingFollowUp())" :disabled="!composerFileActions() || startPending()" aria-label="Attach files" title="Attach files" class="shrink-0 harness-icon-button">
             <span class="size-4 i-hugeicons-attachment-01" aria-hidden="true"></span>
@@ -782,12 +784,12 @@ defineClientPayload({
             <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
           </button>
           <button type="button" data-idle-compaction hidden :hidden="!idleCompactionOffer()" @click="toggleIdleCompaction" :aria-pressed="compactNextPrompt()" :aria-label="idleCompactionLabel()" :title="idleCompactionLabel()" class="px-2 min-h-8 text-[12px] border border-black/10 rounded-full dark:border-white/20" :text="idleCompactionChip()"></button>
-          <button type="submit" data-send data-primary-send="true" :data-primary-send="sendLabel() === 'Send'" :aria-label="compactNextPrompt() ? 'Compact and send' : sendLabel()" :title="composerShortcutTitle()" :hidden="!showSend()" :disabled="!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting() || handoffBlocked() || (sendLabel() === 'Steer' && steeringPending())" @pointerdown="keepComposerKeyboard" class="h-8 text-[13px] rounded-full">
+          <button type="submit" data-send data-primary-send="true" :data-primary-send="sendLabel() === 'Send'" :aria-label="compactNextPrompt() ? 'Compact and send' : sendLabel()" :title="composerShortcutTitle()" :hidden="!showSend()" :disabled="!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting() || handoffBlocked() || (canSteerDraft() && followUpPreference() === 'steer' && steeringPending())" @pointerdown="keepComposerKeyboard" class="h-8 text-[13px] rounded-full">
             <span class="size-4 i-hugeicons-arrow-up-02" data-send-icon aria-hidden="true"></span>
             <span data-send-text :text="sendLabel()">Send</span>
           </button>
           <span class="md:hidden" :hidden="!canSteerDraft() || !hasComposerMessage() || Boolean(editingFollowUp())">
-            <button type="button" :disabled="startPending() || (oppositeFollowUp() === 'steer' && steeringPending())" :text="oppositeFollowUp() === 'steer' ? 'Steer' : 'Queue'" @pointerdown="keepComposerKeyboard" @click="submitComposerPrompt(oppositeFollowUp())" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Steer</button>
+            <button type="button" :disabled="startPending() || composerFilesPending() || (oppositeFollowUp() === 'steer' && steeringPending())" :text="oppositeFollowUp() === 'steer' ? steerDraftLabel() : 'Queue'" @pointerdown="keepComposerKeyboard" @click="submitComposerPrompt(oppositeFollowUp())" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Steer</button>
           </span>
           <button type="button" :hidden="!editingFollowUp()" @click="followUpActions()?.endEdit()" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Cancel</button>
           <button type="button" data-resume-queue :hidden="!showResume()" :disabled="!sessionOnline() || queueActionPending()" @click="followUpActions()?.run('send')" class="px-4 h-8 text-[13px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-full">Resume</button>
@@ -1814,6 +1816,7 @@ defineClientPayload({
   const sessionError = state(initialSessionError)
   const runningTurnId = state(initialResponseTurn)
   const steerableTurn = state(initialSteerable ? initialResponseTurn : 0)
+  const imageReplacementAvailable = state(initialCanReplaceWithImage)
   const canSteer = derived(() => sessionOnline() && uiState() === 'running' && steerableTurn() !== 0 && steerableTurn() === runningTurnId())
   const currentThreadTitle = state(sessionTitle)
   const threadNavigation = state(initialNavigation)
@@ -2199,7 +2202,7 @@ defineClientPayload({
   const sendLabel = derived(() => {
     if (editingFollowUp()) return 'Save edit'
     if (pendingProviderSwitch()) return 'Send'
-    if (canSteerDraft() && followUpPreference() === 'steer') return 'Steer'
+    if (canSteerDraft() && followUpPreference() === 'steer') return steerDraftLabel()
     return sessionId && (uiBusy() || !sessionOnline() || (freshSessionArmed() && followUps().entries.length)) ? 'Queue' : 'Send'
   })
   function showQueueSend(entry) {
@@ -2984,6 +2987,7 @@ defineClientPayload({
 
   function composerShortcutTitle() {
     if (sessionConnecting()) return 'Connecting to the thread'
+    if (sendLabel() === 'Stop and send') return 'Stop the current response and send the image to this conversation'
     const shifted = shiftedBackgroundShortcut()
     const chord = shifted ? keyboard.formatChordText('Mod+Shift+Enter', appleKeyboard)
       : chordLabel(sessionId ? 'composer.sendAndNewThread' : 'composer.startBackground')
@@ -4270,7 +4274,12 @@ defineClientPayload({
     draftSpeed.set(typeof selection.serviceTier === 'string' ? selection.serviceTier : '')
   }
   function canSteerDraft() {
-    return !composerFiles().length && !freshSessionArmed() && composerText().trim() !== '/compact' && !pendingProviderSwitch() && canSteer() && matchesActiveModelSelection(draftModelSelection() || draftCodexSelection())
+    return canSteer() && (!composerFiles().length || (imageReplacementAvailable() && composerFiles().some(file => file.image)))
+      && !freshSessionArmed() && composerText().trim() !== '/compact' && !pendingProviderSwitch()
+      && matchesActiveModelSelection(draftModelSelection() || draftCodexSelection())
+  }
+  function steerDraftLabel() {
+    return composerFiles().length ? 'Stop and send' : 'Steer'
   }
   const selectedDraftAccount = derived(() => composerProviders().find(account => account.value === draftProvider()))
   const selectedDraftModel = derived(() => selectedDraftAccount()?.models?.find(model => model.id === draftModel()))
@@ -7326,7 +7335,14 @@ defineClientPayload({
       if (steeringPending()) return
       startPending.set(true)
       try {
-        await sendCommand({ type: 'session.turn.steer', sessionId, turnId: runningTurnId(), text, ...(terminalExcerpts.length ? { terminalExcerpts } : {}) }, commandId)
+        const turnId = runningTurnId()
+        if (files.length) {
+          await sendCommand({ type: 'session.turn.start', sessionId, replacesTurnId: turnId, text, ...attachmentInput,
+            ...(modelSelection ? { modelSelection } : {}) }, commandId)
+        }
+        else {
+          await sendCommand({ type: 'session.turn.steer', sessionId, turnId, text, ...(terminalExcerpts.length ? { terminalExcerpts } : {}) }, commandId)
+        }
         finishSend()
       }
       catch (error) {
@@ -8835,6 +8851,7 @@ defineClientPayload({
           if (threadNavigation().settledAt || threadNavigation().snoozedUntil)
             threadNavigation.update(previous => ({ ...previous, settledAt: null, snoozedUntil: null, settledAutomatically: false }))
           steerableTurn.set(0)
+          imageReplacementAvailable.set(false)
           expireApprovalRows(runningTurnId(), approvalOutcomeLabel('expired'))
           runningTurnId.set(payload.turnId)
           liveTurns.update(turns => [...turns, {
@@ -8857,6 +8874,7 @@ defineClientPayload({
       }
       else if (payload.type === 'turn.steering-ready') {
         steerableTurn.set(payload.turnId)
+        imageReplacementAvailable.set(payload.canReplaceWithImage === true)
       }
       else if (payload.type === 'turn.steer.resolved') {
         if (payload.outcome === 'delivered') {

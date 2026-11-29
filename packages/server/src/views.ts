@@ -321,6 +321,7 @@ export function viewProps(state: HarnessState, options: {
               switchedProvider: turn.switchedProvider,
               modelChange: turn.modelChanged && selection ? modelSelectionLabel(selection) : undefined,
               steerable: turn.steerable === true,
+              canReplaceWithImage: turn.canReplaceWithImage === true,
               steered: (turn.steered ?? []).map(message => ({ ...message, terminalExcerpts: (message.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })) })),
               ...(turn.approvals ? { approvals: turn.approvals.map(({ outcome, ...request }) => ({
                 ...request, ...(outcome ? { outcome: approvalOutcomeLabel(outcome) } : {}),

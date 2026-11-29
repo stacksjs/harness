@@ -1097,7 +1097,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         throw new InvalidCommand('This fork must finish before it can accept messages.')
       if (session.navigation?.archivedAt)
         throw new InvalidCommand('Restore this thread before sending a message.')
-      if (isTurnActive(session.state))
+      if (isTurnActive(session.state) && command.replacesTurnId === undefined)
         throw new InvalidCommand('a turn is already running')
       if (session.state === 'stopped')
         throw new InvalidCommand('session is stopped')
@@ -1110,6 +1110,20 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         throw new InvalidCommand('Queue this message after the existing follow-ups.')
       const turn = turnStarted(session, command.text, requestedTurnSelections(session, command), undefined, freshContext, attachments, terminalExcerpts)
       const base = { sessionId: session.id, commandId, at }
+      if (command.replacesTurnId !== undefined) {
+        const active = session.turns.at(-1)
+        if (session.driverKind !== 'kiro' || session.state !== 'running' || !session.providerSessionId
+          || active?.id !== command.replacesTurnId || !active.canReplaceWithImage)
+          throw new InvalidCommand('This turn is no longer available for an image follow-up.')
+        if (!attachments?.some(file => file.image) || freshContext || turn.compaction || turn.modelChanged)
+          throw new InvalidCommand('Use the same model and attach an image to replace this turn.')
+        if (session.followUps.entries.some(entry => entry.steering))
+          throw new InvalidCommand('Wait for the agent to confirm the previous steer.')
+        return [
+          { ...base, payload: { type: 'turn.interrupted', turnId: active.id } },
+          { ...base, payload: { ...turn, replacesTurnId: active.id } },
+        ]
+      }
       if (!freshContext && command.compactAfterTurnId !== undefined && effectiveClaudeCompaction(state, session).idleCompaction !== 'off'
         && !isCompactCommand(command.text)) {
         const eligible = claudeIdleCompaction(session, at)
@@ -1190,7 +1204,8 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const session = state.sessions.get(command.sessionId)
       const turn = session?.turns.at(-1)
       if (!session || turn?.id !== command.turnId || turn.status !== 'running' || turn.steerable) return []
-      return [{ sessionId: session.id, commandId, at, payload: { type: 'turn.steering-ready', turnId: turn.id } }]
+      const canReplaceWithImage = session.driverKind === 'kiro' && command.canReplaceWithImage === true
+      return [{ sessionId: session.id, commandId, at, payload: { type: 'turn.steering-ready', turnId: turn.id, ...(canReplaceWithImage ? { canReplaceWithImage: true } : {}) } }]
     }
 
     case 'session.turn.steer': {

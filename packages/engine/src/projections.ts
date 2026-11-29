@@ -172,6 +172,8 @@ export interface TurnState {
   attachments?: ComposerAttachment[]
   terminalExcerpts?: TerminalExcerpt[]
   steerable?: boolean
+  canReplaceWithImage?: true
+  replacesTurnId?: number
   steered?: Array<{ id: string, text: string, terminalExcerpts?: TerminalExcerpt[] }>
   /**
    * What the agent replied, accumulated from deltas.
@@ -847,6 +849,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.compaction ? { compaction: true } : {}),
         ...(p.automaticCompaction ? { automaticCompaction: true } : {}),
         ...(p.freshContext ? { freshContext: true } : {}),
+        ...(p.replacesTurnId === undefined ? {} : { replacesTurnId: p.replacesTurnId }),
         ...(p.codexSelection ? { codexSelection: p.codexSelection } : {}),
         ...(p.modelSelection ? { modelSelection: p.modelSelection } : {}),
         ...(p.modelChanged ? { modelChanged: true } : {}),
@@ -863,7 +866,10 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
     case 'turn.steering-ready': {
       const session = state.sessions.get(event.sessionId)
       const active = session && turn(session, p.turnId)
-      if (active) active.steerable = true
+      if (active) {
+        active.steerable = true
+        if (p.canReplaceWithImage) active.canReplaceWithImage = true
+      }
       break
     }
 

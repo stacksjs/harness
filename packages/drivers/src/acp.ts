@@ -528,7 +528,7 @@ class AcpInstance implements ProviderInstance {
     if (!prompt.started && behavior.started(update)) {
       prompt.started = true
       prompt.cancellation?.started.resolve(true)
-      if (steering) prompt.queue.push({ type: 'steering-ready' })
+      if (steering) prompt.queue.push({ type: 'steering-ready', ...(this.imagesSupported ? { canReplaceWithImage: true } : {}) })
     }
     const attempt = steering?.attempt
     if (!attempt) return
@@ -740,6 +740,10 @@ class AcpInstance implements ProviderInstance {
   private async run(input: StartTurnInput, queue: EventQueue): Promise<void> {
     await this.ensureProcess()
     if (queue.closed || this.queue !== queue) return
+    if (input.requireInlineImages && (!this.imagesSupported || !input.acpImages?.length)) {
+      queue.finish({ type: 'error', message: 'This Kiro connection does not accept inline images.' })
+      return
+    }
 
     // Resume the provider's own session when we have one, so a restarted server
     // continues the conversation instead of starting a stranger.

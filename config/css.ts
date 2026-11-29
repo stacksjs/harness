@@ -468,6 +468,13 @@ const RESPONSIVE_SHELL = `
 [data-composer-provider-controls] { display: flex; min-width: 0; align-items: center; }
 [data-composer-provider-controls] select { max-width: min(230px, 100%); }
 [data-composer-actions] { flex-shrink: 0; align-items: center; }
+@media (max-width: 47.999rem) {
+  [data-composer-toolbar][data-image-follow-up="true"] {
+    display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  }
+  [data-image-follow-up="true"] [data-composer-provider-controls] { justify-content: flex-end; }
+  [data-image-follow-up="true"] [data-composer-actions] { grid-column: 1 / -1; justify-self: end; }
+}
 [data-idle-compaction][aria-pressed="true"], [data-idle-compaction]:hover { background: var(--workspace-hover); }
 [data-send] {
   padding-inline: 12px; font-weight: 600; color: var(--workspace-surface);

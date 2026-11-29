@@ -409,6 +409,7 @@ export class ProviderRuntime {
         text: [prompt, attachmentNote].filter(Boolean).join('\n\n'),
         ...(nativeImages.length ? { localImages: nativeImages } : {}),
         ...(acpImages.length ? { acpImages } : {}),
+        ...(turn.replacesTurnId === undefined ? {} : { requireInlineImages: true }),
         ...(nativeHistory ? { historicalContext: nativeHistory } : {}),
         codexSelection: turn.codexSelection,
         ...(turn.modelSelection ? { modelSelection: turn.modelSelection } : {}),
@@ -416,7 +417,7 @@ export class ProviderRuntime {
         // undefined, so an empty string must not be passed through as a resume
         // target.
         providerSessionId,
-        ...(returning || nativeFork || resumeSessionAt ? { requireResume: true } : {}),
+        ...(returning || nativeFork || resumeSessionAt || turn.replacesTurnId !== undefined ? { requireResume: true } : {}),
         ...claudeResume,
       })
       if (!events) throw new Error('This provider does not support manual compaction in Harness.')
@@ -453,7 +454,7 @@ export class ProviderRuntime {
 
           case 'steering-ready':
             if (running.instance.steer && !running.interrupted)
-              await this.emit({ type: 'thread.steer.ready', sessionId, turnId })
+              await this.emit({ type: 'thread.steer.ready', sessionId, turnId, ...(event.canReplaceWithImage ? { canReplaceWithImage: true } : {}) })
             break
 
           case 'assistant-delta':
@@ -1103,6 +1104,10 @@ export class ProviderRuntime {
     running.interrupted = true
     running.inputs.clear()
     await running.instance.interrupt()
+  }
+
+  async interruptReplacedTurn(sessionId: number, turnId: number): Promise<void> {
+    if (this.sessions.get(sessionId)?.turnId === turnId) await this.interrupt(sessionId)
   }
 
   /** Route a client's decision back to the provider callback that is blocked. */
