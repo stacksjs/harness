@@ -127,6 +127,23 @@ function appendCodeGrowth(previous: ChildNode, next: ChildNode): boolean {
   return true
 }
 
+/** Add the final answer beside the full reply so switching modes preserves the full DOM. */
+export function addTranscriptFinalResponse(fullResponse: Element, source: string): Element {
+  const sibling = fullResponse.nextElementSibling
+  if (sibling?.matches('[data-response-variant="answer"]')) {
+    updateTranscriptMarkdown(sibling, source)
+    return sibling
+  }
+  const answer = fullResponse.ownerDocument.createElement('div')
+  answer.className = 'transcript-markdown'
+  answer.setAttribute('data-response', '')
+  answer.setAttribute('data-response-variant', 'answer')
+  updateTranscriptMarkdown(answer, source)
+  fullResponse.setAttribute('data-response-variant', 'full')
+  fullResponse.after(answer)
+  return answer
+}
+
 /** Keep the unchanged leading blocks and replace only the changed tail. */
 export function updateTranscriptMarkdown(response: Element, source: string): void {
   const template = response.ownerDocument.createElement('template')

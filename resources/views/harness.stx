@@ -1184,7 +1184,7 @@ defineClientPayload({
                   <span class="inline-block size-4 i-hugeicons-undo-02" aria-hidden="true"></span>
                 </button>
               </div>
-              <p id="settings-tool-visibility-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Choose how much agent activity to show. Zen waits for the reply to finish. Approvals, questions, and turn errors stay visible.</p>
+              <p id="settings-tool-visibility-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Choose how much agent activity to show. Zen shows the final answer when the provider supplies one. Approvals, questions, and turn errors stay visible.</p>
             </div>
             <div data-chat-select>
               <select id="settings-tool-visibility" ref="toolVisibilityBox" aria-describedby="settings-tool-visibility-description" :value="toolVisibility()" @change="changeToolVisibility" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
@@ -1504,6 +1504,8 @@ defineClientPayload({
   const transcriptAnnouncement = state('')
   const responseByTurn = new Map()
   const changedResponses = new Set()
+  const readyFinalResponses = new Map()
+  let addFinalResponse
   let transcriptControl
   let transcriptMenuKeyboard
   let transcriptFrame = 0
@@ -6254,13 +6256,21 @@ defineClientPayload({
       const transcript = transcriptRef.current
       if (!transcript) return
       for (const turnId of changedResponses) {
-        const response = transcript.querySelector(`[data-turn="${turnId}"] [data-response]`)
+        const response = transcript.querySelector(`[data-turn="${turnId}"] [data-response]:not([data-response-variant="answer"])`)
         if (response) {
           updateMarkdown(response, responseByTurn.get(turnId))
           transcriptHighlighter?.update(response)
         }
       }
       changedResponses.clear()
+      for (const [turnId, source] of readyFinalResponses) {
+        const response = transcript.querySelector(`[data-turn="${turnId}"] [data-response]`)
+        if (response && addFinalResponse) {
+          const answer = addFinalResponse(response, source)
+          transcriptHighlighter?.update(answer)
+        }
+      }
+      readyFinalResponses.clear()
       if (followingTranscript()) transcript.scrollTop = transcript.scrollHeight
     })
   }
@@ -8495,6 +8505,7 @@ defineClientPayload({
     reviewOptionsLoader.set(loadWorkspaceReviewOptions)
     diffGitStatusLoader.set(loadRepositoryStatus)
     openLinkedDiffLine()
+    addFinalResponse = codec.addTranscriptFinalResponse
     transcriptControl = useTranscriptControl
     transcriptMenuKeyboard = closeTranscriptMenu
     questionForm.set(createQuestionForm({
@@ -8775,6 +8786,19 @@ defineClientPayload({
         }
       }
       else if (payload.type === 'turn.completed' || payload.type === 'turn.interrupted') {
+        if (payload.type === 'turn.completed' && payload.finalResponse) {
+          const previous = responseByTurn.get(payload.turnId)
+          if (previous !== undefined) {
+            if (!previous.trim()) {
+              responseByTurn.set(payload.turnId, payload.finalResponse)
+              changedResponses.add(payload.turnId)
+              if (payload.turnId === initialResponseTurn) ssrHasResponse.set(true)
+              else updateClientTurn(payload.turnId, turn => ({ ...turn, hasResponse: true }))
+            }
+            else if (previous !== payload.finalResponse) readyFinalResponses.set(payload.turnId, payload.finalResponse)
+            paintTranscript(updateTranscriptMarkdown)
+          }
+        }
         const usage = payload.type === 'turn.completed' ? payload.contextUsage : undefined
         contextUsage.set(usage ?? null)
         const availableAt = activeDriverValue().split(':')[0] === 'claude'

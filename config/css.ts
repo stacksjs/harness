@@ -1644,6 +1644,8 @@ const TOOL_DOT = `
 [data-tool-state="failed"] .font-mono { opacity: 1; }
 [data-tool-state]:not([data-tool-state="failed"]) [data-tool-failure] { display: none; }
 [data-tool-visibility="hideSuccessful"] [data-tool-state="ok"] { display: none !important; }
+[data-tool-visibility="zen"] [data-response-variant="full"],
+[data-transcript]:not([data-tool-visibility="zen"]) [data-response-variant="answer"],
 [data-tool-visibility="hideAll"] [data-tools],
 [data-tool-visibility="zen"] [data-tools],
 [data-tool-visibility="zen"] [data-response-pending] > :is([data-agent-label], [data-response], [data-thinking]),

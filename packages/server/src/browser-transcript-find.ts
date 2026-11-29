@@ -9,7 +9,9 @@ const NON_MESSAGE_TEXT = 'button, summary, [hidden], [aria-hidden="true"], .sr-o
 function collectMatches(transcript: HTMLElement, pattern: RegExp): Match[] {
   const matches: Match[] = []
   const document = transcript.ownerDocument
+  const zen = transcript.dataset.toolVisibility === 'zen'
   for (const message of transcript.querySelectorAll<HTMLElement>(MESSAGE_BODY)) {
+    if (message.dataset.responseVariant === (zen ? 'full' : 'answer')) continue
     const nodes: Array<{ node: Text, offset: number }> = []
     const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT)
     let text = ''
@@ -90,7 +92,7 @@ export function createTranscriptFinder(transcript: HTMLElement, publish: (index:
       refresh(false)
     }, 120)
   })
-  observer.observe(transcript, { childList: true, characterData: true, subtree: true })
+  observer.observe(transcript, { childList: true, characterData: true, subtree: true, attributeFilter: ['data-tool-visibility'] })
 
   return {
     search(query: string) {

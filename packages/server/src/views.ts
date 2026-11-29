@@ -46,7 +46,7 @@ export interface ViewProps {
   freshDraft: boolean
   promptLinkProfile: number | null
   activeSession: {
-    turns: ReadonlyArray<{ id: number, response: string, status: string }>
+    turns: ReadonlyArray<{ id: number, response: string, finalResponse?: string, status: string }>
     [key: string]: unknown
   } | null
   /**
@@ -307,6 +307,7 @@ export function viewProps(state: HarnessState, options: {
             terminalExcerpts: (turn.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })),
             attachments: (turn.attachments ?? []).map(({ id, name, image }) => ({ id, image, nameHtml: escapeTranscriptText(name) })),
             response: turn.response,
+            ...(turn.finalResponse ? { finalResponse: turn.finalResponse } : {}),
             status: turn.status,
             ...(turn.contextCompacted ? { contextCompacted: true } : {}),
             ...(turn.automaticCompaction ? { automaticCompaction: true } : {}),
@@ -390,6 +391,10 @@ export async function renderHarnessView(props: ViewProps): Promise<string | null
         element.setAttribute('data-response-source', JSON.stringify(turn.response).replaceAll('&', '&amp;').replaceAll('<', '&lt;'))
       }
       element.setInnerContent(renderTranscriptMarkdown(turn.response), { html: true })
+      if (turn.finalResponse) {
+        element.setAttribute('data-response-variant', 'full')
+        element.after(`<div class="transcript-markdown" data-response data-response-variant="answer">${renderTranscriptMarkdown(turn.finalResponse)}</div>`, { html: true })
+      }
     },
   }).transform(html)
 }

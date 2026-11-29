@@ -26,7 +26,7 @@ import { join } from 'node:path'
  */
 const ENTRY = `export { applyFollowUpEvent, approvalOutcomeLabel, claudeCompactionReturnAt, codexSelectionLabel, encode, decode, terminalExcerptLabel, threadDisplayTitle, validTerminalExcerpts } from '@harness/contract'
 export { createTerminalDock } from './packages/server/src/browser-terminal-dock'
-export { updateTranscriptMarkdown } from './packages/server/src/transcript-markdown'
+export { addTranscriptFinalResponse, updateTranscriptMarkdown } from './packages/server/src/transcript-markdown'
 export { sendBrowserCommand } from './packages/server/src/browser-command'
 export { createPromptRecall } from './packages/server/src/browser-prompt-recall'
 export { cloneRemote } from './packages/server/src/project-clone-url'

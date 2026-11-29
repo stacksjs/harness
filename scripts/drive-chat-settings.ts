@@ -47,6 +47,13 @@ const host = await serve({
               id: 'review', question: 'Which fixture should I review?', kind: 'text', options: [],
             }] }
             await question.promise
+            yield { type: 'assistant-delta', text: 'Fixture review complete.' }
+            yield { type: 'turn-complete', finalResponse: 'Fixture review complete.', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+            return
+          }
+          if (text === 'Answer without deltas') {
+            yield { type: 'turn-complete', finalResponse: 'Completed without a stream.', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+            return
           }
           if (text === 'Hold for follow-ups') {
             yield { type: 'steering-ready' }
@@ -128,7 +135,8 @@ try {
   await page.waitForURL(settings)
   await visibility.waitFor()
   assert.deepEqual(await visibility.locator('option').allTextContents(), ['Show all', 'Hide successful', 'Hide all', 'Zen'])
-  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const) {
+  const viewports = [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const
+  for (const [width, height] of viewports) {
     await page.setViewportSize({ width, height })
     for (const select of [sendKey, followUp, visibility]) {
       await select.scrollIntoViewIfNeeded()
@@ -167,9 +175,36 @@ try {
   await input.fill('Use the test fixture')
   await capture('chat-activity-zen-question')
   await page.getByRole('button', { name: 'Submit answer', exact: true }).click()
-  await conversation.getByText('Fixture review complete.', { exact: true }).waitFor()
-  await capture('chat-activity-zen-reply')
+  const finalAnswer = conversation.locator('[data-response-variant="answer"]').getByText('Fixture review complete.', { exact: true })
+  const commentary = conversation.getByText('Reviewing the fixture.', { exact: true })
+  await finalAnswer.waitFor()
+  assert.equal(await commentary.isVisible(), false)
+  if (destination) {
+    for (const [width, height] of viewports) {
+      await page.setViewportSize({ width, height })
+      await finalAnswer.scrollIntoViewIfNeeded()
+      await capture(`chat-activity-zen-reply-${width}x${height}`)
+    }
+    await page.setViewportSize({ width: 1280, height: 800 })
+  }
+  await page.reload()
+  await finalAnswer.waitFor()
+  assert.equal(await commentary.isVisible(), false)
+  await prompt.focus()
+  await prompt.press('Control+f')
+  const find = page.getByRole('search', { name: 'Find in thread' })
+  await find.getByRole('searchbox').fill('Fixture review complete.')
+  await find.getByText('1/1', { exact: true }).waitFor()
+  await find.getByRole('searchbox').fill('Reviewing the fixture.')
+  await find.getByText('0/0', { exact: true }).waitFor()
+  await find.getByRole('button', { name: 'Close find' }).click()
+  await send('Answer without deltas')
+  await conversation.getByText('Completed without a stream.', { exact: true }).waitFor()
+  await page.reload()
+  await conversation.getByText('Completed without a stream.', { exact: true }).waitFor()
   await chooseVisibility('hideSuccessful')
+  await commentary.waitFor()
+  assert.equal(await finalAnswer.isVisible(), false)
   await failure.waitFor()
   await running.waitFor({ state: 'hidden' })
   await page.reload()
