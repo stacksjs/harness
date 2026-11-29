@@ -95,6 +95,7 @@ export interface ViewProps {
     aria: string
   }>
   serverUrl: string
+  terminalHostIsMac: boolean
   /** URL of the browser CBOR bundle, or '' when it could not be built. */
   codecUrl: string
   /** Browser-only Craft startup probe, served as a classic script. */
@@ -372,6 +373,7 @@ export function viewProps(state: HarnessState, options: {
         }
       : null,
     serverUrl: options.serverUrl,
+    terminalHostIsMac: process.platform === 'darwin',
     codecUrl: options.codecUrl ?? '',
     nativeProbeUrl: options.nativeProbeUrl ?? '',
     sinceSeq: active?.lastSeq ?? 0,

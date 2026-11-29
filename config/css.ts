@@ -1811,17 +1811,22 @@ const TERMINAL_PANEL = `
 [data-terminal-keyboard-visible="true"] [data-terminal-resize] { display: none; }
 [data-terminal-keyboard-visible="true"] .terminal-panel { flex: 1 1 0; }
 [data-terminal-keys] {
-  display: flex; flex: 0 0 auto; justify-content: space-between; gap: 2px;
-  padding-inline: 4px; overflow-x: auto; border-block-start: 1px solid rgb(255 255 255 / 16%);
+  display: flex; flex: 0 0 auto; gap: 2px;
+  padding-inline: 4px; border-block-start: 1px solid rgb(255 255 255 / 16%);
+}
+[data-terminal-key-scroll] {
+  display: flex; flex: 1 1 auto; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none;
 }
 [data-terminal-keys] button {
-  min-width: 34px; min-height: 44px; padding-inline: 5px; flex: 1 0 auto;
+  min-width: 44px; min-height: 44px; padding-inline: 5px; flex: 0 0 auto;
   color: #d7dae0; font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 [data-terminal-keys] button:enabled:active,
+[data-terminal-keys] button[aria-pressed="true"],
 [data-terminal-toolbar] [data-terminal-keyboard-toggle][aria-expanded="true"] {
   color: #eef1f7; background: #353e4f;
 }
+[data-terminal-keys] > button:first-of-type { border-inline-start: 1px solid rgb(255 255 255 / 16%); }
 [data-terminal-keys] button:focus-visible { outline: 1px solid #8db1ee; outline-offset: -2px; }
 [data-terminal-output] {
   display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden;

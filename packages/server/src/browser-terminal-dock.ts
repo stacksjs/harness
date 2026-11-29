@@ -64,6 +64,18 @@ const keys: Record<string, string> = {
 }
 const navigationCodes: Record<string, string> = { Home: '1H', End: '1F', PageUp: '5~', PageDown: '6~' }
 
+type TerminalInputModifier = 'ctrl' | 'meta'
+
+// A null result asks the client to paste from its own clipboard.
+export function encodeTerminalModifier(data: string, modifier: TerminalInputModifier, hostIsMac: boolean): string | null {
+  if (data.toLowerCase() === 'v' && modifier === (hostIsMac ? 'meta' : 'ctrl')) return null
+  if (/^\x1B\[[A-D]$/.test(data)) return '\x1B[1;' + (modifier === 'ctrl' ? '5' : '3') + data[2]
+  if (modifier === 'meta' && [...data].length === 1 && data >= ' ' && data !== '\x7f') return '\x1B' + data
+  if (modifier === 'ctrl' && /^[a-z@[-_]$/i.test(data)) return String.fromCharCode(data.toUpperCase().charCodeAt(0) & 31)
+  if (modifier === 'ctrl' && data === '?') return '\x7f'
+  return data
+}
+
 export function createTerminalDock(options: TerminalDockOptions) {
   const panes = new Map<string, Pane>()
   const detachedClosingPanes = new Map<number, Pane>()
@@ -451,6 +463,12 @@ export function createTerminalDock(options: TerminalDockOptions) {
     canEnd: (key: string) => panes.get(key)?.id != null && !panes.get(key)?.status.exited,
     focus: (key: string) => host(key)?.focus({ preventScroll: true }),
     input: (tab: TerminalTab, data: string) => sendInput(paneFor(tab), data),
+    modifiedInput(tab: TerminalTab, data: string, modifier: TerminalInputModifier, hostIsMac: boolean): boolean {
+      const encoded = encodeTerminalModifier(data, modifier, hostIsMac)
+      if (encoded === null) return true
+      sendInput(paneFor(tab), encoded)
+      return false
+    },
     pasteText(key: string, text: string) {
       const pane = panes.get(key)
       if (text && pane?.model) sendInput(pane, pane.model.formatPaste(text))
