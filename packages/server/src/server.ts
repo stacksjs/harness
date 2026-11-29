@@ -61,6 +61,7 @@ import { chatGptCredentialDirectory, providerLaunchConfig, SavedProviderInstance
 import { defaultWorkspacePath, ProviderRuntime, releaseWorktrees, worktreesOfProfile } from './runtime'
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
 import { settingsSection, workspaceReturn } from './settings-location'
+import { usageWorkspace } from './usage'
 import { searchThreads } from './thread-search'
 import { respondWorkspaceEditor } from './workspace-editors'
 import { createWorkspaceFileSearch } from './workspace-file-search'
@@ -2789,6 +2790,19 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (request.method !== 'GET') return new Response(null, { status: 405, headers })
         srv.timeout(request, 150)
         return render(url.searchParams)
+      }
+
+      if (url.pathname === '/usage') {
+        const headers = { 'cache-control': 'private, no-store', 'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' }
+        if (!canUseHostPrivileges(request, url) || !isLoopbackHost(srv.requestIP(request)?.address ?? ''))
+          return new Response('Usage is available on the Harness host.', { status: 403, headers })
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+        srv.timeout(request, 65)
+        return Promise.resolve().then(() => usageWorkspace(store, engine.current, url.searchParams))
+          .then(view => renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-usage.stx'), view))
+          .then(html => new Response(html, { headers }))
+          .catch(() => new Response('Could not load usage.', { status: 503, headers }))
       }
 
       const settings = settingsSection(url.pathname)

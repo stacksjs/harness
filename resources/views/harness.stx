@@ -115,6 +115,9 @@ export const initialCodexSelection = activeCodex && activeSession.model
   ? { model: activeSession.model, ...activeSession.codexTurnOptions } : null
 export const activeWorkspaceId = activeSession ? (activeSession.workspaceId || 0) : 0
 export const activeScratchSession = activeSession?.scratch === true
+export const usageDefaultHref = '/usage?' + new URLSearchParams({
+  from: activeSessionId ? '/s/' + activeSessionId : '/?profile=' + activeProfile,
+})
 export const hasWorkspaceFiles = Boolean((activeWorkspaceId && !activeScratchSession) || draftProject?.trusted)
 const activeWorkspace = activeSession && !activeScratchSession
   ? profiles.flatMap(profile => profile.workspaces || []).find(workspace => workspace.id === activeWorkspaceId)
@@ -335,6 +338,12 @@ defineClientPayload({
     @endif
     </div>
     <div data-navigation-footer>
+      @if(projectCloneAllowed && !workflowThreadPane)
+        <a data-navigation-usage ref="usageLink" href="{{ usageDefaultHref }}" @click="prepareUsageLink" :aria-keyshortcuts="shortcutKeys('usage.open')" class="harness-nav-search">
+          <span class="inline-block size-4 i-hugeicons-chart-line-data-01" aria-hidden="true"></span>
+          <span>Usage</span>
+        </a>
+      @endif
       <button type="button" data-account-button data-nav-settings @click="openSettings" :title="settingsShortcutTitle()" aria-label="Settings" class="harness-nav-search">
         <span class="inline-block size-4 i-hugeicons-settings-02" aria-hidden="true"></span>
         <span>Settings</span>
@@ -4716,6 +4725,17 @@ defineClientPayload({
 
   let settingsTrigger = null
 
+  const usageLink = useRef('usageLink')
+
+  function prepareUsageLink(event) {
+    const link = event.currentTarget
+    const page = new URL(link.ownerDocument.URL)
+    const from = page.pathname.startsWith('/settings/') ? page.searchParams.get('from') || '/'
+      : page.pathname + page.search + page.hash
+    const query = new URLSearchParams({ from, tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
+    link.href = '/usage?' + query
+  }
+
   function settingsLocation() {
     return codecUrl ? import(codecUrl).catch(() => undefined) : Promise.resolve(undefined)
   }
@@ -8310,6 +8330,11 @@ defineClientPayload({
     if (command === 'settings.open') {
       event.preventDefault()
       openSettings()
+      return
+    }
+    if (command === 'usage.open' && usageLink.current) {
+      event.preventDefault()
+      if (!event.repeat) usageLink.current.click()
       return
     }
     if (command === 'thread.copyReference' && sessionId && !editable && !event.target?.ownerDocument?.getSelection()?.toString()) {

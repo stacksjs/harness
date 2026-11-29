@@ -71,6 +71,13 @@ export const keybindingCommands: readonly KeybindingCommand[] = [
     scope: 'global',
   },
   {
+    id: 'usage.open',
+    label: 'Open usage',
+    description: 'View recorded costs, tokens, and account limits.',
+    chord: 'Mod+U',
+    defaultWhenAvailable: true,
+  },
+  {
     id: 'thread.search',
     label: 'Search threads',
     description: 'Search thread titles, projects, branches, and message text.',
