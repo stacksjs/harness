@@ -196,7 +196,7 @@ try {
   await allow.waitFor()
   await capture('chat-activity-zen-approval')
   await allow.click()
-  await page.getByText('Which fixture should I review?', { exact: true }).waitFor()
+  await page.locator('[data-question-card]').getByText('Which fixture should I review?', { exact: true }).waitFor()
   const input = page.getByRole('textbox', { name: 'Answer', exact: true })
   await input.fill('Use the test fixture')
   await capture('chat-activity-zen-question')
