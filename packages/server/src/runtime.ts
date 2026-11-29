@@ -17,7 +17,7 @@ import type { Engine, HarnessState, SessionState } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { sep } from 'node:path'
-import { inputResponseValues, textWithTerminalExcerpts } from '@harness/contract'
+import { compactCommand, inputResponseValues, textWithTerminalExcerpts } from '@harness/contract'
 import { resolveDriver } from '@harness/drivers'
 import { effectiveClaudeCompaction, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { nestedWorktrees, openCombinedRepository, openCombinedWorktree, planCombinedWorktree, releaseCombinedWorktree } from './combined-worktree'
@@ -425,7 +425,8 @@ export class ProviderRuntime {
       if (running.abandoned || running.interrupted || running.turnId !== turnId) return
       const prompt = nativeHistory ? promptText : history?.inlinePrompt ?? promptText
       const attachmentNote = fileReferences.length ? `Attached files (host paths):\n${fileReferences.map(path => '- ' + path).join('\n')}` : ''
-      const events = compaction ? running.instance.compact?.(session.providerSessionId, claudeResume) : running.instance.startTurn({
+      const events = compaction ? running.instance.compact?.(session.providerSessionId, session.driverKind === 'pi'
+        ? compactCommand(text, 'pi') : claudeResume) : running.instance.startTurn({
         text: [prompt, attachmentNote].filter(Boolean).join('\n\n'),
         ...(nativeImages.length ? { localImages: nativeImages } : {}),
         ...(acpImages.length ? { acpImages } : {}),
@@ -542,6 +543,10 @@ export class ProviderRuntime {
             await this.emit({ type: 'thread.input.cancel', sessionId, requestId })
             break
           }
+
+          case 'context-usage':
+            if (!running.interrupted) await this.emit({ type: 'thread.turn.context-usage', sessionId, turnId, usage: event.usage })
+            break
 
           case 'turn-complete':
             // An isolated session records each turn as a commit on its branch,

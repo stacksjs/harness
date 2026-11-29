@@ -166,6 +166,7 @@ export interface TurnState {
   automaticCompaction?: true
   freshContext?: true
   contextCompacted?: true
+  liveContextUsage?: ProviderContextUsage
   modelChanged?: boolean
   switchedProvider?: DriverKind
   /** What the user asked. Set once, at `turn.started`. */
@@ -882,6 +883,13 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       const session = state.sessions.get(event.sessionId)
       const active = session && turn(session, p.turnId)
       if (active && p.outcome === 'delivered') (active.steered ??= []).push({ id: p.id, text: p.text, ...(p.terminalExcerpts?.length ? { terminalExcerpts: p.terminalExcerpts } : {}) })
+      break
+    }
+
+    case 'turn.context-usage': {
+      const session = state.sessions.get(event.sessionId)
+      const current = session?.turns.at(-1)
+      if (current?.id === p.turnId && current.status === 'running') current.liveContextUsage = p.usage
       break
     }
 

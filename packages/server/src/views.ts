@@ -359,6 +359,8 @@ export function viewProps(state: HarnessState, options: {
 }
 
 function activeContextUsage(session: SessionState) {
+  const turn = session.turns.at(-1)
+  if (turn?.status === 'running' && turn.liveContextUsage) return turn.liveContextUsage
   const conversation = providerConversation(session)
   const context = conversation?.context
   if (conversation?.providerSessionId !== session.providerSessionId || context?.model !== session.model

@@ -122,7 +122,7 @@ function requestedTurnSelections(session: SessionState, input: TurnSelections): 
 }
 
 function turnStarted(session: SessionState, text: string, selections?: TurnSelections, queuedId?: string, freshContext = false, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[]): Extract<EventPayload, { type: 'turn.started' }> {
-  const compaction = isCompactCommand(text)
+  const compaction = isCompactCommand(text, session.driverKind)
   if (freshContext && (typeof text !== 'string' || (!text.trim() && !attachments?.length && !terminalExcerpts?.length) || isClearCommand(text) || compaction))
     throw new InvalidCommand('Write a message to start the fresh provider session.')
   const codexSelection = compaction ? undefined : selections?.codexSelection ?? (session.driverKind === 'codex' && session.model
@@ -367,15 +367,16 @@ function approvalDetail(args: unknown): string | undefined {
 
 export function reduce(state: HarnessState, command: Command, envelope: CommandEnvelope, attachments?: ComposerAttachment[], resumeCodexSession?: true): AppendableEvent[] {
   if (command.type === 'thread.composer.submit') {
-    if (command.attachments !== undefined && (isClearCommand(command.intent.text) || isCompactCommand(command.intent.text)))
-      throw new InvalidCommand('Remove the attachments before running this command.')
     return reduce(state, command.intent, envelope, command.attachments, command.resumeCodexSession)
+  }
+  if ('text' in command && (attachments !== undefined || ('terminalExcerpts' in command && command.terminalExcerpts?.length))) {
+    const driverKind = 'driverKind' in command ? command.driverKind : 'sessionId' in command ? state.sessions.get(command.sessionId)?.driverKind : undefined
+    if (isClearCommand(command.text) || isCompactCommand(command.text, driverKind))
+      throw new InvalidCommand(attachments !== undefined ? 'Remove the attachments before running this command.' : 'Remove terminal excerpts before running this command.')
   }
   const terminalExcerpts = 'terminalExcerpts' in command ? command.terminalExcerpts : undefined
   if (terminalExcerpts !== undefined && !validTerminalExcerpts(terminalExcerpts))
     throw new InvalidCommand('Choose valid terminal excerpts within the message limit.')
-  if (terminalExcerpts?.length && 'text' in command && (isClearCommand(command.text) || isCompactCommand(command.text)))
-    throw new InvalidCommand('Remove terminal excerpts before running this command.')
   const excerptPayload = terminalExcerpts?.length ? { terminalExcerpts } : {}
   const at = envelope.at
   const commandId = envelope.id
@@ -1086,7 +1087,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         throw new InvalidCommand('Choose another provider, account, or model.')
       if (typeof command.text !== 'string' || (!command.text.trim() && !attachments?.length && !terminalExcerpts?.length) || isClearCommand(command.text))
         throw new InvalidCommand('Enter a message to switch providers.')
-      if (isCompactCommand(command.text))
+      if (isCompactCommand(command.text, command.driverKind))
         throw new InvalidCommand('Send a message to switch providers before compacting the new conversation.')
       if (command.model !== undefined && (typeof command.model !== 'string' || !command.model.trim() || command.model.length > 200))
         throw new InvalidCommand('Choose a valid model for this conversation.')
@@ -1148,7 +1149,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         ]
       }
       if (!freshContext && command.compactAfterTurnId !== undefined && effectiveClaudeCompaction(state, session).idleCompaction !== 'off'
-        && !isCompactCommand(command.text)) {
+        && !isCompactCommand(command.text, session.driverKind)) {
         const eligible = claudeIdleCompaction(session, at)
         if (eligible && eligible.afterTurnId === command.compactAfterTurnId && eligible.availableAt <= at) {
           return [
@@ -1191,7 +1192,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         const selections = requestedTurnSelections(session, command)
         const text = followUpText(command.text, Boolean(attachments?.length || terminalExcerpts?.length))
         const freshContext = command.freshContext === true
-        if (isClearCommand(text) || (freshContext && isCompactCommand(text)))
+        if (isClearCommand(text) || (freshContext && isCompactCommand(text, session.driverKind)))
           throw new InvalidCommand('Write a message to start the fresh provider session.')
         return emit({ type: 'queue.added', entry: {
           id: commandId, text, ...(attachments?.length ? { attachments } : {}), ...excerptPayload, ...selections, ...(freshContext ? { freshContext: true } : {}),
@@ -1212,7 +1213,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           throw new InvalidCommand('The queued terminal excerpts changed. Reopen the message to make changes.')
         const excerpts = terminalExcerpts ?? entry.terminalExcerpts
         const text = followUpText(command.text, Boolean(entry.attachments?.length || excerpts?.length))
-        if (((entry.attachments?.length || excerpts?.length) && isCompactCommand(text)) || isClearCommand(text) || (entry.freshContext && isCompactCommand(text)))
+        if (((entry.attachments?.length || excerpts?.length || entry.freshContext) && isCompactCommand(text, session.driverKind)) || isClearCommand(text))
           throw new InvalidCommand('Write a message to start the fresh provider session.')
         return emit({ type: 'queue.edited', id: entry.id, text, ...(terminalExcerpts !== undefined ? { terminalExcerpts } : {}) })
       }
@@ -1251,7 +1252,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         throw new InvalidCommand('A fresh session must wait for the current turn to finish.')
       if (isClearCommand(entry.text))
         throw new InvalidCommand('Use a fresh session with the next message.')
-      if (isCompactCommand(entry.text))
+      if (isCompactCommand(entry.text, session.driverKind))
         throw new InvalidCommand('Compaction must wait for the current turn to finish.')
       const selection = 'codexSelection' in entry ? entry.codexSelection : undefined
       if (selection && (selection.model !== session.model || selection.effort !== session.codexTurnOptions?.effort
@@ -1441,6 +1442,15 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           ...(command.choices ? { choices: command.choices } : {}),
           ...(command.connector ? { connector: command.connector } : {}),
         },
+      }]
+    }
+
+    case 'thread.turn.context-usage': {
+      const turn = state.sessions.get(command.sessionId)?.turns.at(-1)
+      if (turn?.id !== command.turnId || turn.status !== 'running') return []
+      return [{
+        sessionId: command.sessionId, commandId, at,
+        payload: { type: 'turn.context-usage', turnId: turn.id, usage: command.usage },
       }]
     }
 

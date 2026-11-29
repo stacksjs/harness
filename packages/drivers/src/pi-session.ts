@@ -1,4 +1,4 @@
-import type { ApprovalSelection, InputAnswer, InputQuestion } from '@harness/contract'
+import type { ApprovalSelection, InputAnswer, InputQuestion, ProviderContextUsage } from '@harness/contract'
 import type { PiRecord } from './pi-rpc'
 import type { DriverConfig, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
 import { validInputAnswers } from '@harness/contract'
@@ -22,6 +22,7 @@ interface PiProcess {
   baselineThinking?: string
   appliedModel?: string
   appliedThinking?: string
+  contextWindow?: number
 }
 
 type PendingDialog = (
@@ -39,6 +40,12 @@ interface PiTurn {
   bound: boolean
   finalizing: boolean
   modelFailed: boolean
+  compacting: boolean
+  manualCompaction?: true
+  compacted?: true
+  compactError?: string
+  estimatedContext?: number
+  liveUsage?: { usedTokens: number, at: number }
   tokensIn: number
   tokensOut: number
   costMicros: number
@@ -47,6 +54,10 @@ interface PiTurn {
 
 function nonnegative(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
 function sessionFile(value: unknown): string | undefined {
@@ -62,12 +73,29 @@ function modelId(state: PiRecord | undefined): string | undefined {
 /** A persistent Pi subprocess using its native session file and blocking tool hook. */
 export class PiSession implements ProviderInstance {
   private child?: PiProcess
+  private closing?: Promise<void>
   private turn?: PiTurn
   private disposed = false
 
   constructor(private readonly config: DriverConfig) {}
 
-  async *startTurn(input: StartTurnInput): AsyncGenerator<ProviderEvent> {
+  startTurn(input: StartTurnInput): AsyncIterable<ProviderEvent> {
+    return this.runTurn(input.providerSessionId, (child, turn) => this.prompt(child, turn, input))
+  }
+
+  compact(providerSessionId: string, options?: { customInstructions?: string }): AsyncIterable<ProviderEvent> {
+    return this.runTurn(providerSessionId, async (child, turn) => {
+      turn.manualCompaction = true
+      turn.compacting = true
+      const result = await child.connection.request('compact', options?.customInstructions
+        ? { customInstructions: options.customInstructions } : {}, 120_000, true)
+      if (!turn.compacted) this.recordCompaction(turn, result)
+      if (!turn.compacted) throw new Error('Pi did not confirm context compaction.')
+      await this.settle(turn)
+    })
+  }
+
+  private async *runTurn(providerSessionId: string | undefined, run: (child: PiProcess, turn: PiTurn) => Promise<void>): AsyncGenerator<ProviderEvent> {
     if (this.disposed || this.turn) {
       yield { type: 'error', message: 'The Pi session is closed or already running a turn.' }
       return
@@ -79,9 +107,10 @@ export class PiSession implements ProviderInstance {
       prompting: false,
       agentStarted: false,
       hadDialog: false,
-      bound: false,
+      bound: Boolean(providerSessionId),
       finalizing: false,
       modelFailed: false,
+      compacting: false,
       tokensIn: 0,
       tokensOut: 0,
       costMicros: 0,
@@ -91,7 +120,7 @@ export class PiSession implements ProviderInstance {
     try {
       // Open in parallel with the event consumer. Pi may need an approval before
       // a turn settles, including when its prompt response is delayed.
-      const operation = this.prompt(input, turn)
+      const operation = this.runInProcess(providerSessionId, turn, run)
       yield* turn.events
       await operation
     }
@@ -106,6 +135,17 @@ export class PiSession implements ProviderInstance {
     if (!turn || turn.events.closed || turn.interrupted) return
     turn.interrupted = true
     const child = this.child
+    if (turn.compacting || turn.manualCompaction) {
+      // Pi's generic abort leaves a manual compact running. Terminate the
+      // process and reopen the saved conversation on the next turn.
+      try {
+        await this.closeProcess(true)
+      }
+      finally {
+        this.finish(turn)
+      }
+      return
+    }
     if (!child || (!turn.prompting && !turn.dialogs.size)) {
       this.finish(turn)
       return
@@ -168,47 +208,51 @@ export class PiSession implements ProviderInstance {
 
   async stop(): Promise<void> {
     this.disposed = true
-    if (this.turn) {
-      this.turn.interrupted = true
-      this.finish(this.turn)
+    const turn = this.turn
+    if (turn) {
+      turn.interrupted = true
+      this.finish(turn)
     }
-    await this.closeProcess()
+    await this.closeProcess(turn?.manualCompaction || turn?.compacting)
   }
 
-  private async prompt(input: StartTurnInput, turn: PiTurn): Promise<void> {
+  private async runInProcess(providerSessionId: string | undefined, turn: PiTurn, run: (child: PiProcess, turn: PiTurn) => Promise<void>): Promise<void> {
     let child: PiProcess
     try {
-      child = await this.openProcess(input.providerSessionId, turn)
+      child = await this.openProcess(providerSessionId, turn)
     }
     catch {
       if (turn.interrupted) this.finish(turn)
-      else if (input.providerSessionId) this.finish(turn, { type: 'resume-unavailable' })
+      else if (providerSessionId) this.finish(turn, { type: 'resume-unavailable' })
       else this.finish(turn, { type: 'error', message: 'Could not start Pi with the Harness tool policy. Check the Pi installation and workspace trust.' })
       return
     }
     if (turn.interrupted || this.disposed) return
     try {
       this.bindPersistedSession(turn)
-      await this.applySelection(child, input)
-      if (turn.interrupted || this.disposed) return
-      turn.prompting = true
-      const response = piRecord(await child.connection.request('prompt', { message: input.text }, undefined, true))
-      if (response?.disposition === 'handled') this.settle(turn)
-      else if (!turn.finalizing && !turn.agentStarted && (turn.hadDialog || input.text.startsWith('/'))) {
-        // Older Pi versions return an empty acknowledgement for extension
-        // commands. They do not emit agent_settled when no model request ran.
-        const state = piRecord(await child.connection.request('get_state'))
-        if (!turn.agentStarted && !turn.dialogs.size && state?.isStreaming === false
-          && state.isCompacting === false && state.pendingMessageCount === 0) this.settle(turn)
-      }
+      await run(child, turn)
     }
     catch (error) {
       this.finish(turn, turn.interrupted ? undefined : {
         type: 'error',
-        message: error instanceof Error ? error.message : 'Pi could not send the prompt.',
+        message: turn.compactError ?? (error instanceof Error ? error.message : 'Pi could not run the turn.'),
       })
       // A request timeout can be an accepted prompt whose acknowledgment was lost.
-      if (turn.prompting && child === this.child) await this.closeProcess()
+      if ((turn.prompting || turn.compacting) && child === this.child) await this.closeProcess(turn.compacting)
+    }
+  }
+
+  private async prompt(child: PiProcess, turn: PiTurn, input: StartTurnInput): Promise<void> {
+    await this.applySelection(child, input)
+    if (turn.interrupted || this.disposed) return
+    turn.prompting = true
+    const response = piRecord(await child.connection.request('prompt', { message: input.text }, undefined, true))
+    if (response?.disposition === 'handled') await this.settle(turn)
+    else if (!turn.finalizing && !turn.agentStarted && (turn.hadDialog || input.text.trimStart().startsWith('/'))) {
+      // Pi 0.84.3 acknowledges a handled extension command without a disposition.
+      const state = piRecord(await child.connection.request('get_state'))
+      if (!turn.agentStarted && !turn.dialogs.size && state?.isStreaming === false
+        && state.isCompacting === false && state.pendingMessageCount === 0) await this.settle(turn)
     }
   }
 
@@ -221,15 +265,17 @@ export class PiSession implements ProviderInstance {
     const target = inheritsModel ? child.appliedModel && child.baselineModel : model
     const level = effort ?? (inheritsModel && child.appliedThinking ? child.baselineThinking : undefined)
     const state = piRecord(await child.connection.request('get_state'))
+    let selected = piRecord(state?.model)
     if (target && (modelId(state) !== target || (!level && child.appliedThinking))) {
       const separator = target.indexOf('/')
       if (separator <= 0 || separator === target.length - 1) throw new Error('Choose a Pi model with its provider.')
-      await child.connection.request('set_model', { provider: target.slice(0, separator), modelId: target.slice(separator + 1) }, undefined, true)
+      selected = piRecord(await child.connection.request('set_model', { provider: target.slice(0, separator), modelId: target.slice(separator + 1) }, undefined, true))
     }
     // set_model chooses its own thinking default before an explicit override.
     if (level) await child.connection.request('set_thinking_level', { level })
     child.appliedModel = inheritsModel ? undefined : model
     child.appliedThinking = effort
+    child.contextWindow = tokenCount(selected?.contextWindow) || undefined
   }
 
   private async openProcess(requestedId: string | undefined, turn: PiTurn): Promise<PiProcess> {
@@ -256,7 +302,8 @@ export class PiSession implements ProviderInstance {
           if (connection !== this.child?.connection) return
           this.child = undefined
           void policy.dispose().catch(() => {})
-          if (this.turn?.prompting) this.finish(this.turn, { type: 'error', message: 'Pi disconnected while processing the prompt.' })
+          if (this.turn?.prompting && !this.turn.finalizing)
+            this.finish(this.turn, { type: 'error', message: 'Pi disconnected while processing the prompt.' })
         },
       })
       const state = piRecord(await connection.request('get_state', {}, 5000))
@@ -266,6 +313,7 @@ export class PiSession implements ProviderInstance {
       this.child = {
         connection, policy, sessionFile: path, baselineModel: modelId(state), confirmed: new Set(),
         baselineThinking: typeof state?.thinkingLevel === 'string' ? state.thinkingLevel : undefined,
+        contextWindow: tokenCount(piRecord(state?.model)?.contextWindow) || undefined,
       }
       return this.child
     }
@@ -283,12 +331,13 @@ export class PiSession implements ProviderInstance {
       else if (isPiDialog(event)) this.cancelDialog(child, event.id)
       return
     }
-    if (!turn?.prompting || turn.events.closed) return
+    if (!turn || (!turn.prompting && !turn.compacting) || turn.events.closed) return
     switch (event.type) {
       case 'agent_start':
         turn.agentStarted = true
         break
       case 'message_update': {
+        this.reportLiveUsage(turn, child, tokenCount(piRecord(event.usage)?.totalTokens))
         const update = piRecord(event.assistantMessageEvent)
         if (!turn.interrupted && update?.type === 'text_delta' && typeof update.delta === 'string')
           turn.events.push({ type: 'assistant-delta', text: update.delta })
@@ -298,10 +347,7 @@ export class PiSession implements ProviderInstance {
         this.bindPersistedSession(turn)
         const message = piRecord(event.message)
         if (message?.role !== 'assistant') break
-        const usage = piRecord(message.usage)
-        turn.tokensIn += nonnegative(usage?.input) + nonnegative(usage?.cacheRead) + nonnegative(usage?.cacheWrite)
-        turn.tokensOut += nonnegative(usage?.output)
-        turn.costMicros += Math.round(nonnegative(piRecord(usage?.cost)?.total) * 1_000_000)
+        this.addUsage(turn, message.usage)
         turn.modelFailed = message.stopReason === 'error' || message.stopReason === 'aborted'
         break
       }
@@ -313,8 +359,22 @@ export class PiSession implements ProviderInstance {
         if (!turn.interrupted && typeof event.toolCallId === 'string')
           turn.events.push({ type: 'tool-call-end', callId: event.toolCallId, ok: event.isError !== true })
         break
+      case 'compaction_start':
+        turn.compacting = true
+        break
+      case 'compaction_end': {
+        turn.compacting = false
+        if (event.aborted !== true) this.recordCompaction(turn, event.result)
+        if (event.willRetry === true && event.result) turn.modelFailed = false
+        if (event.reason === 'manual' && typeof event.errorMessage === 'string') {
+          if (event.errorMessage.includes('Nothing to compact')) turn.compactError = 'Pi needs more conversation history before it can compact.'
+          else if (event.errorMessage.includes('Already compacted')) turn.compactError = 'Pi already compacted this conversation. Send another message before compacting again.'
+        }
+        this.reportLiveUsage(turn, child, turn.estimatedContext, true)
+        break
+      }
       case 'agent_settled':
-        this.settle(turn, event.aborted === true)
+        void this.settle(turn, event.aborted === true)
         break
     }
   }
@@ -389,13 +449,51 @@ export class PiSession implements ProviderInstance {
     void child.connection.send({ type: 'extension_ui_response', id, cancelled: true }).catch(() => {})
   }
 
-  private settle(turn: PiTurn, aborted = false): void {
+  private addUsage(turn: PiTurn, raw: unknown): void {
+    const usage = piRecord(raw)
+    turn.tokensIn += nonnegative(usage?.input) + nonnegative(usage?.cacheRead) + nonnegative(usage?.cacheWrite)
+    turn.tokensOut += nonnegative(usage?.output)
+    turn.costMicros += Math.round(nonnegative(piRecord(usage?.cost)?.total) * 1_000_000)
+  }
+
+  private recordCompaction(turn: PiTurn, raw: unknown): void {
+    const result = piRecord(raw)
+    if (typeof result?.summary !== 'string' || typeof result.firstKeptEntryId !== 'string') return
+    turn.compacted = true
+    turn.estimatedContext = tokenCount(result.estimatedTokensAfter)
+    this.addUsage(turn, result.usage)
+  }
+
+  private reportLiveUsage(turn: PiTurn, child: PiProcess, usedTokens?: number, force = false): void {
+    if (turn.interrupted || turn.finalizing || usedTokens === undefined || (!force && !usedTokens) || !child.contextWindow) return
+    const now = Date.now()
+    if (turn.liveUsage?.usedTokens === usedTokens || (!force && turn.liveUsage && now - turn.liveUsage.at < 250)) return
+    turn.liveUsage = { usedTokens, at: now }
+    turn.events.push({ type: 'context-usage', usage: { usedTokens, maxTokens: child.contextWindow } })
+  }
+
+  private async contextUsage(turn: PiTurn): Promise<ProviderContextUsage | undefined> {
+    const stats = await this.child?.connection.request('get_session_stats', {}, 2000).catch(() => undefined)
+    const context = piRecord(piRecord(stats)?.contextUsage)
+    const usedTokens = tokenCount(context?.tokens) ?? turn.estimatedContext
+    const maxTokens = tokenCount(context?.contextWindow) || this.child?.contextWindow
+    if (usedTokens !== undefined && maxTokens) return { usedTokens, maxTokens }
+  }
+
+  private async settle(turn: PiTurn, aborted = false): Promise<void> {
     if (turn.finalizing) return
     turn.finalizing = true
     this.bindPersistedSession(turn)
     if (turn.interrupted) this.finish(turn)
     else if (turn.modelFailed || aborted) this.finish(turn, { type: 'error', message: 'Pi could not complete the response. Check its selected model and login.' })
-    else this.finish(turn, { type: 'turn-complete', tokensIn: turn.tokensIn, tokensOut: turn.tokensOut, costMicros: turn.costMicros })
+    else {
+      const contextUsage = await this.contextUsage(turn)
+      this.finish(turn, turn.interrupted ? undefined : {
+        type: 'turn-complete', tokensIn: turn.tokensIn, tokensOut: turn.tokensOut, costMicros: turn.costMicros,
+        ...(turn.compacted ? { contextCompacted: true } : {}),
+        ...(contextUsage ? { contextUsage } : {}),
+      })
+    }
   }
 
   private bindPersistedSession(turn: PiTurn): void {
@@ -416,11 +514,17 @@ export class PiSession implements ProviderInstance {
     turn.completion.resolve()
   }
 
-  private async closeProcess(): Promise<void> {
+  private async closeProcess(terminate = false): Promise<void> {
     const child = this.child
     this.child = undefined
-    if (!child) return
-    await child.connection.close()
-    await child.policy.dispose()
+    if (!child) return this.closing
+    const closing = child.connection.close(terminate).then(() => child.policy.dispose())
+    this.closing = closing
+    try {
+      await closing
+    }
+    finally {
+      if (this.closing === closing) this.closing = undefined
+    }
   }
 }

@@ -109,13 +109,14 @@ export class PiConnection {
     })
   }
 
-  close(): Promise<void> {
-    this.shutdown ??= this.stop()
+  close(terminate = false): Promise<void> {
+    this.shutdown ??= this.stop(terminate)
     return this.shutdown
   }
 
-  private async stop(): Promise<void> {
+  private async stop(terminate: boolean): Promise<void> {
     this.fail(new Error('Pi connection closed.'))
+    if (terminate && this.child.exitCode === null && this.child.signalCode === null) this.child.kill('SIGTERM')
     this.child.stdin.end()
     const timer = setTimeout(() => {
       if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill('SIGKILL')

@@ -2261,7 +2261,7 @@ defineClientPayload({
   })
   function showQueueSend(entry) {
     return !entry.local && !entry.steering && entry.steeringIssue !== 'uncertain'
-      && editingFollowUp()?.id !== entry.id && (!uiBusy() || (!entry.freshContext && !entry.attachments?.length && entry.text.trim() !== '/compact' && canSteer() && matchesActiveModelSelection(entry.modelSelection || entry.codexSelection)))
+      && editingFollowUp()?.id !== entry.id && (!uiBusy() || (!entry.freshContext && !entry.attachments?.length && !composerCompaction(entry.text, currentDriver()) && canSteer() && matchesActiveModelSelection(entry.modelSelection || entry.codexSelection)))
   }
   function sendQueuedFollowUp(id) {
     if (canSteer()) return followUpActions()?.steerQueued(id, runningTurnId())
@@ -4332,8 +4332,13 @@ defineClientPayload({
   }
   function canSteerDraft() {
     return canSteer() && (!composerFiles().length || (imageReplacementAvailable() && composerFiles().some(file => file.image)))
-      && !freshSessionArmed() && composerText().trim() !== '/compact' && !pendingProviderSwitch()
+      && !freshSessionArmed() && !composerCompaction(composerText(), currentDriver()) && !pendingProviderSwitch()
       && matchesActiveModelSelection(draftModelSelection() || draftCodexSelection())
+  }
+
+  function composerCompaction(text, driver) {
+    const command = text.trim()
+    return command === '/compact' || (driver === 'pi' && /^\/compact\s/u.test(command))
   }
   function steerDraftLabel() {
     return composerFiles().length ? 'Stop and send' : 'Steer'
@@ -7383,7 +7388,8 @@ defineClientPayload({
     if (!hasComposerMessage() || startPending() || composerFilesPending() || conversationRewind()) return
     const files = editingFollowUp() ? [] : composerFiles()
     const terminalExcerpts = composerTerminalExcerpts()
-    if ((files.length || terminalExcerpts.length) && ['/clear', '/compact'].includes(text.toLowerCase())) {
+    const compacting = composerCompaction(text, draftProvider().split(':')[0])
+    if ((files.length || terminalExcerpts.length) && (['/clear', '/compact'].includes(text.toLowerCase()) || compacting)) {
       composerFilesError.set(terminalExcerpts.length ? 'Remove terminal excerpts before running this command.' : 'Remove the attachments before running this command.')
       return
     }
@@ -7410,7 +7416,7 @@ defineClientPayload({
 
     const freshArm = freshSessionArmed() ? storedFreshSession() : ''
     const freshContext = freshArm ? { freshContext: true } : {}
-    if (text === '/compact' && (!sessionId || pendingProviderSwitch() || freshContext.freshContext)) {
+    if (compacting && (!sessionId || pendingProviderSwitch() || freshContext.freshContext)) {
       stxAlert('Send a message to start this provider conversation before compacting it.')
       return
     }
@@ -9048,6 +9054,9 @@ defineClientPayload({
           ...results,
           [payload.turnId]: { ...results[payload.turnId], [payload.callId]: payload.ok ? 'ok' : 'failed' },
         }))
+      }
+      else if (payload.type === 'turn.context-usage') {
+        if (runningTurnId() === payload.turnId) contextUsage.set(payload.usage)
       }
       else if (payload.type === 'assistant.delta') {
         const previous = responseByTurn.get(payload.turnId)

@@ -31,6 +31,7 @@ export type ProviderEvent =
   | { type: 'approval-cancelled', requestId: string }
   | { type: 'input-request', requestId: string, questions: InputQuestion[] }
   | { type: 'input-cancelled', requestId: string }
+  | { type: 'context-usage', usage: ProviderContextUsage }
   | { type: 'turn-complete', finalResponse?: string, tokensIn: number, tokensOut: number, costMicros: number, providerTurnId?: string, contextCompacted?: true, contextUsage?: ProviderContextUsage }
   | { type: 'error', message: string }
 
@@ -149,7 +150,7 @@ export interface ProviderInstance {
   /** Stream one turn. Ends when the provider says the turn is over. */
   startTurn: (input: StartTurnInput) => AsyncIterable<ProviderEvent>
   /** Compact an existing provider conversation without a new user prompt. */
-  compact?: (providerSessionId: string, resume?: Pick<StartTurnInput, 'forkAcrossWorktrees' | 'resumeSessionAt'>) => AsyncIterable<ProviderEvent>
+  compact?: (providerSessionId: string, options?: Pick<StartTurnInput, 'forkAcrossWorktrees' | 'resumeSessionAt'> & { customInstructions?: string }) => AsyncIterable<ProviderEvent>
   /** Create a separate conversation through the selected response. Null means the saved boundary is unavailable. */
   fork?: (input: ForkInput) => Promise<ForkResult | null>
   /** Rewind the native conversation or verify the boundary for its next resume. */
