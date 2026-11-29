@@ -797,7 +797,7 @@ defineClientPayload({
             <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
           </button>
           <button type="button" data-idle-compaction hidden :hidden="!idleCompactionOffer()" @click="toggleIdleCompaction" :aria-pressed="compactNextPrompt()" :aria-label="idleCompactionLabel()" :title="idleCompactionLabel()" class="px-2 min-h-8 text-[12px] border border-black/10 rounded-full dark:border-white/20" :text="idleCompactionChip()"></button>
-          <button type="submit" data-send data-primary-send="true" :data-primary-send="sendLabel() === 'Send'" :aria-label="compactNextPrompt() ? 'Compact and send' : sendLabel()" :title="composerShortcutTitle()" :hidden="!showSend()" :disabled="!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting() || handoffBlocked() || (canSteerDraft() && followUpPreference() === 'steer' && steeringPending())" @pointerdown="keepComposerKeyboard" class="h-8 text-[13px] rounded-full">
+          <button type="submit" disabled data-send data-primary-send="true" :data-primary-send="sendLabel() === 'Send'" :aria-label="compactNextPrompt() ? 'Compact and send' : sendLabel()" :title="composerShortcutTitle()" :hidden="!showSend()" :disabled="!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting() || handoffBlocked() || (canSteerDraft() && followUpPreference() === 'steer' && steeringPending())" @pointerdown="keepComposerKeyboard" class="h-8 text-[13px] rounded-full">
             <span class="size-4 i-hugeicons-arrow-up-02" data-send-icon aria-hidden="true"></span>
             <span data-send-text :text="sendLabel()">Send</span>
           </button>
@@ -7216,7 +7216,12 @@ defineClientPayload({
 
   function restorePrompt() {
     const box = promptRef.current
-    if (!box || box.value) return
+    if (!box) return
+    // The server-rendered field can receive input before the client mounts.
+    if (box.value) {
+      rememberPrompt()
+      return
+    }
     const saved = composerDraft()
     const pending = pendingFirstPrompt()
     const first = sessionId && pending?.sessionId === sessionId && typeof pending.text === 'string' ? pending : null
