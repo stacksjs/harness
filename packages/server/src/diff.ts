@@ -65,12 +65,14 @@ export interface WorkspaceDiff {
   error?: string
 }
 
-/** Run a git command in the workspace, capturing stdout. */
+/** Read changes without letting status or diff rewrite the live index. */
 function git(cwd: string, args: string[], limit = Infinity, stdin?: string): Promise<{ ok: boolean, out: string }> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn('git', args, { cwd, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], env: workspaceGitEnvironment() })
+      child = spawn('git', ['--no-optional-locks', '-c', 'diff.autoRefreshIndex=false', ...args], {
+        cwd, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], env: workspaceGitEnvironment(),
+      })
     }
     catch {
       return resolve({ ok: false, out: '' })
@@ -387,7 +389,7 @@ export async function workspaceDiffContext(path: string, diff: WorkspaceDiff, fi
 }
 
 async function reviewWorkingState(path: string): Promise<string | null> {
-  const status = await git(path, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all'])
+  const status = await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
   if (!status.ok) return null
   const details = await Promise.all(parseStatus(status.out).map(async (file) => {
     try {

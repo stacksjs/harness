@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -302,6 +302,23 @@ describe('reading a real workspace', () => {
       expect(diff.isRepository).toBe(true)
       expect(diff.files).toEqual([])
       expect(diff.patch).toBe('')
+    }
+    finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('reads the working tree without refreshing the live Git index', async () => {
+    const dir = repo()
+    try {
+      const file = join(dir, 'tracked.txt')
+      const index = join(dir, '.git', 'index')
+      const before = readFileSync(index)
+      // A stat change without a content change prompts Git to refresh the
+      // cached file metadata when optional locks are enabled.
+      utimesSync(file, 1, 1)
+      writeFileSync(join(dir, 'untracked.txt'), 'An untracked file\n')
+      const diff = await workspaceDiff(dir)
+      expect(diff.files).toEqual([{ path: 'untracked.txt', status: 'untracked', insertions: 0, deletions: 0 }])
+      expect(readFileSync(index).equals(before)).toBe(true)
     }
     finally { rmSync(dir, { recursive: true, force: true }) }
   })

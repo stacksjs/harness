@@ -17,7 +17,7 @@ import type { ConversationRewindInput, Driver, ForkInput, ProviderEvent, Provide
 import { fixtureGitRepository, fixturePullRequest, serveFixtureGit } from '../packages/server/test/fixtures/git-http'
 import { fixtureGitHubCli } from '../packages/server/test/fixtures/github-cli'
 import { execFileSync, execSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { release, tmpdir } from 'node:os'
 import { delimiter, join, sep } from 'node:path'
 import process from 'node:process'
@@ -7351,7 +7351,50 @@ try {
     await capture(`workspace-working-commit-branch-${width}x${height}`, clonePage)
   }
   const featureBranch = 'feature/review-working-files-on-a-feature-branch'
-  await commitToFeature.click()
+  const featureHooks = join(driveRoot, 'feature-commit-hooks')
+  const featureHook = join(featureHooks, 'pre-commit')
+  const commitPaused = join(driveRoot, 'feature-commit-paused')
+  const commitProceed = join(driveRoot, 'feature-commit-proceed')
+  mkdirSync(featureHooks)
+  fixtureGit('config', '--local', 'core.hooksPath', featureHooks)
+  process.env.HARNESS_FEATURE_COMMIT_PAUSED = commitPaused
+  process.env.HARNESS_FEATURE_COMMIT_PROCEED = commitProceed
+  writeFileSync(featureHook, [
+    '#!/bin/sh',
+    ': > "$HARNESS_FEATURE_COMMIT_PAUSED"',
+    'while [ ! -e "$HARNESS_FEATURE_COMMIT_PROCEED" ]; do sleep 0.05; done',
+    '',
+  ].join('\n'), { mode: 0o755 })
+  try {
+    const [response] = await Promise.all([
+      clonePage.waitForResponse(result => new URL(result.url()).pathname === `/s/${pullRequestSession}/git/commit`
+        && result.request().method() === 'POST'),
+      (async () => {
+        try {
+          await commitToFeature.click()
+          const deadline = performance.now() + 8_000
+          while (!existsSync(commitPaused) && performance.now() < deadline) await Bun.sleep(50)
+          if (!existsSync(commitPaused)) throw new Error('The feature commit did not reach its fixture hook.')
+          const index = fixtureGit('rev-parse', '--path-format=absolute', '--git-path', 'index')
+          const before = readFileSync(index)
+          utimesSync(join(commitCheckout, 'README.md'), 1, 1)
+          const review = await fetch(`${baseUrl}/s/${pullRequestSession}/diff`)
+          const changes = await review.json() as { files?: Array<{ path: string }> }
+          check('reading Changes during a feature commit preserves the live Git index',
+            review.ok && changes.files?.some(file => file.path === 'review.txt') === true && readFileSync(index).equals(before))
+        }
+        finally { writeFileSync(commitProceed, '') }
+      })(),
+    ])
+    const outcome = await response.json() as { branch?: string, warning?: string, error?: string }
+    if (response.status() !== 201 || outcome.branch !== featureBranch || outcome.warning)
+      throw new Error(`Feature commit returned HTTP ${response.status()} with ${JSON.stringify(outcome)}`)
+  }
+  finally {
+    fixtureGit('config', '--local', '--unset', 'core.hooksPath')
+    delete process.env.HARNESS_FEATURE_COMMIT_PAUSED
+    delete process.env.HARNESS_FEATURE_COMMIT_PROCEED
+  }
   await workingDialog.waitFor({ state: 'hidden' })
   await clonePage.getByText(new RegExp('^Committed [0-9a-f]{7} on ' + featureBranch + '\\.$', 'u')).waitFor()
   check('committing on a new branch switches the managed checkout and leaves its previous branch unchanged',
