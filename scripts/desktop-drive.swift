@@ -69,15 +69,20 @@ case "foreground":
     guard isForeground() else { exit(1) }
 case "quit":
     guard isForeground(), application.terminate() else { exit(1) }
-case "check-text":
+case "check-text", "press-action":
     guard isForeground(), arguments.count > 2 else { exit(1) }
+    let press = arguments[0] == "press-action"
     var remaining = Array(arguments.dropFirst(2))
     var nodes = [AXUIElementCreateApplication(pid)]
     while let node = nodes.popLast() {
         for attribute in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] {
             var raw: CFTypeRef?
             if AXUIElementCopyAttributeValue(node, attribute as CFString, &raw) == .success, let value = raw as? String {
-                remaining.removeAll { value.localizedCaseInsensitiveContains($0) }
+                if press {
+                    if value == arguments[2], AXUIElementPerformAction(node, kAXPressAction as CFString) == .success { exit(0) }
+                } else {
+                    remaining.removeAll { value.localizedCaseInsensitiveContains($0) }
+                }
             }
         }
         if remaining.isEmpty { exit(0) }

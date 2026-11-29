@@ -78,14 +78,16 @@ function capture(windowId: string, name: string) {
   console.log(`Captured ${path}`)
 }
 
+function windowHasText(owner: string, ...expected: string[]) {
+  try {
+    execFileSync(helper, ['check-text', owner, ...expected], { timeout: 2500, stdio: 'ignore' })
+    return true
+  }
+  catch { return false }
+}
+
 function waitForWindowText(owner: string, ...expected: string[]) {
-  return waitFor(() => {
-    try {
-      execFileSync(helper, ['check-text', owner, ...expected], { timeout: 2500, stdio: 'ignore' })
-      return true
-    }
-    catch { return false }
-  }, 'the terminal to show ' + expected.join(' and '))
+  return waitFor(() => windowHasText(owner, ...expected), 'the terminal to show ' + expected.join(' and '))
 }
 
 function typeCommand(owner: string, command: string) {
@@ -203,6 +205,12 @@ try {
   await waitForWindowText(reattached.owner, historyText)
   capture(reattached.windowId, 'craft-terminal-reattached.png')
   run(helper, ['focus-terminal', reattached.owner])
+  run(helper, ['press-action', reattached.owner, 'Terminal actions'])
+  await waitForWindowText(reattached.owner, 'Clear terminal output')
+  capture(reattached.windowId, 'craft-terminal-clear-action.png')
+  run(helper, ['press-action', reattached.owner, 'Clear terminal output'])
+  await waitFor(() => !windowHasText(reattached.owner, historyText), 'cleared terminal output')
+  capture(reattached.windowId, 'craft-terminal-cleared.png')
   typeCommand(reattached.owner, 'pwd > ../directory-after.txt')
   const directoryProof = join(projectDir, 'directory-after.txt')
   await waitFor(() => existsSync(directoryProof) && readFileSync(directoryProof, 'utf8').trim() === retainedDirectory,
