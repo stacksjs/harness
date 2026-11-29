@@ -6289,6 +6289,34 @@ describe('terminals over the socket', () => {
     }
   })
 
+  it('uses the Den executable from the current host PATH', async () => {
+    const bin = join(dir, 'den bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'den'), '#!/bin/sh\nprintf "%s\\n" "Current PATH Den fixture"\nexec /bin/sh\n', { mode: 0o700 })
+    const oldPath = process.env.PATH
+    const client = await TestClient.connect(url())
+    try {
+      await client.until('ready')
+      const workspaceId = await openWorkspace(client)
+      process.env.PATH = bin + delimiter + (oldPath ?? '')
+      client.send({ t: 'dispatch', envelope: {
+        id: 'den-current-path', at: 3, command: { type: 'settings.update', changes: { terminalShell: 'den' } },
+      } })
+      await client.until('dispatched')
+      client.send({ t: 'term-open', workspaceId })
+      const opened = await client.until('term-opened')
+      expect(opened).toMatchObject({ shell: 'den' })
+      expect((await client.until('term-data')).data).toContain('Current PATH Den fixture')
+      client.send({ t: 'term-close', termId: opened.termId })
+      await client.until('term-closed')
+    }
+    finally {
+      if (oldPath === undefined) delete process.env.PATH
+      else process.env.PATH = oldPath
+      client.close()
+    }
+  })
+
   it('uses the host terminal shell executable for new panes and falls back to the system shell', async () => {
     const shell = join(dir, 'interactive shell')
     const broken = join(dir, 'broken interactive shell')

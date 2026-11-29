@@ -54,7 +54,7 @@ export function findDenShell(): string | null {
     join(homedir(), '.local', 'bin'),
     ...(process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : []),
   ]
-  return Bun.which('den') ?? Bun.which('den', { PATH: installPaths.join(delimiter) })
+  return Bun.which('den', { PATH: process.env.PATH }) ?? Bun.which('den', { PATH: installPaths.join(delimiter) })
 }
 
 function shellEnvironment(shell: string, options: PtyOptions) {
