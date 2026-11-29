@@ -10,6 +10,7 @@ interface PackageManifest {
   name?: string
   version?: string
   license?: string
+  repository?: string | { url?: string }
   dependencies?: Record<string, string>
   optionalDependencies?: Record<string, string>
 }
@@ -19,6 +20,8 @@ interface LicenseEntry {
   name: string
   version: string
   license: string
+  source: string
+  attribution: { name: string, licenseUrl: string } | null
   surfaces: Set<string>
   files: Map<string, string>
 }
@@ -26,6 +29,47 @@ interface LicenseEntry {
 async function readManifest(directory: string): Promise<PackageManifest | null> {
   try {
     return JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')) as PackageManifest
+  }
+  catch {
+    return null
+  }
+}
+
+function httpsUrl(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : ''
+  }
+  catch {
+    return ''
+  }
+}
+
+function repositoryUrl(repository: PackageManifest['repository']): string {
+  const value = typeof repository === 'string' ? repository : repository?.url
+  if (typeof value !== 'string') return ''
+  const name = /^(?:github:)?([\w.-]+\/[\w.-]+)$/.exec(value)?.[1]
+  if (name && !name.split('/').some(part => part === '.' || part === '..'))
+    return 'https://github.com/' + name.replace(/\.git$/, '')
+  const source = httpsUrl(value.replace(/^git\+/, '').replace(/^git:\/\/github\.com\//, 'https://github.com/'))
+  if (!source) return ''
+  const url = new URL(source)
+  url.pathname = url.pathname.replace(/\.git$/, '')
+  url.search = ''
+  url.hash = ''
+  return url.href
+}
+
+async function iconAttribution(directory: string) {
+  try {
+    const info = JSON.parse(await readFile(join(directory, 'info.json'), 'utf8')) as {
+      author?: { name?: string }
+      license?: { url?: string }
+    }
+    const name = typeof info.author?.name === 'string' ? info.author.name : ''
+    const licenseUrl = httpsUrl(info.license?.url)
+    return name || licenseUrl ? { name, licenseUrl } : null
   }
   catch {
     return null
@@ -73,9 +117,11 @@ export async function readLicenseCatalog(root: string): Promise<LicenseEntry[]> 
       if (!entry) {
         entry = {
           id, name, version, license: typeof manifest.license === 'string' ? manifest.license : '',
+          source: repositoryUrl(manifest.repository), attribution: null,
           surfaces: new Set(), files: new Map(),
         }
         entries.set(id, entry)
+        if (name.startsWith('@iconify-json/')) entry.attribution = await iconAttribution(directory)
       }
       if (entry.files.size === 0) {
         const files = await readdir(directory, { withFileTypes: true }).catch(() => [])
@@ -132,7 +178,7 @@ export async function licenseCatalogView(catalog: readonly LicenseEntry[], param
     from, query, missing: selectedId !== null && !selected, listHref: href(),
     aboutHref: '/settings/about?' + new URLSearchParams({ from }),
     entries: selected || selectedId !== null ? [] : catalog.map(row),
-    selected: selected ? row(selected) : null,
+    selected: selected ? { ...row(selected), source: selected.source, attribution: selected.attribution } : null,
     notices,
   }
 }
