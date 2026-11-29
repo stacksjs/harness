@@ -1465,6 +1465,10 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 }
 [data-settings-field] + [data-settings-field] { border-block-start: 1px solid var(--workspace-line); }
 [data-settings-field] select { min-inline-size: min(13rem, 100%); max-inline-size: 100%; }
+@media (pointer: coarse) {
+  [data-settings-panel] :is(#settings-send-shortcut, [data-reset-send-shortcut]) { min-height: 44px; }
+  [data-reset-send-shortcut] { min-width: 44px; }
+}
 [data-snooze-row] { min-inline-size: 0; padding: 9px 12px; border-block-end: 1px solid var(--workspace-line); }
 [data-snooze-row-controls] {
   display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, .65fr) minmax(0, .9fr) minmax(7.5rem, 1fr) auto;

@@ -932,6 +932,18 @@ try {
   check('touch composer keeps the workspace header and send control in view', await touchTitle.evaluate(el =>
     el.getBoundingClientRect().top >= 210) && await touch.locator('[data-send]').evaluate(el =>
     el.getBoundingClientRect().bottom <= 720) && await touchPrompt.inputValue() === 'Draft with the phone keyboard open')
+  await touchPrompt.press('End')
+  await touchPrompt.press('Enter')
+  check('software keyboard Return adds a line in the default mode',
+    await touchPrompt.inputValue() === 'Draft with the phone keyboard open\n')
+  await touch.locator('[data-composer]').evaluate(form => form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    form.setAttribute('data-fixture-sent', 'yes')
+  }, { capture: true, once: true }))
+  await touch.locator('[data-send]').tap()
+  await touch.locator('[data-composer][data-fixture-sent="yes"]').waitFor()
+  check('tapping Send submits while the software keyboard is open', true)
   await touch.evaluate(() => {
     const view = window.visualViewport!
     Reflect.deleteProperty(view, 'height')
@@ -1834,6 +1846,18 @@ try {
   await reset.tap()
   await touch.getByText('Search threads is back to', { exact: false }).waitFor()
   check('tapping Reset restores the default and disables itself', await reset.isDisabled())
+
+  await touch.getByRole('button', { name: 'Chat', exact: true }).tap()
+  await touch.waitForURL(url => url.pathname === '/settings/chat')
+  const sendShortcut = touch.getByRole('combobox', { name: 'Send shortcut', exact: true })
+  await sendShortcut.selectOption('mod-enter')
+  await touch.reload()
+  await touch.getByRole('heading', { name: 'Composer', exact: true }).waitFor()
+  check('Chat keeps the chosen send shortcut after reloading', await sendShortcut.inputValue() === 'mod-enter')
+  await capture('settings-chat-send-shortcut', touch)
+  await touch.getByRole('button', { name: 'Reset send shortcut', exact: true }).tap()
+  check('resetting the send shortcut selects Enter and restores control focus', await sendShortcut.inputValue() === 'enter'
+    && await sendShortcut.evaluate(select => select === document.activeElement))
 }
 finally {
   await keyboardTouchContext.close()

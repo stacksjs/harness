@@ -706,10 +706,6 @@ defineClientPayload({
           <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
         </button>
       </div>
-      {{--
-        Enter sends, Shift+Enter makes a newline — the convention every chat
-        surface uses; the textarea would otherwise only ever insert newlines.
-      --}}
       <div data-fresh-session-banner hidden :hidden="!freshSessionArmed()" class="flex flex-wrap gap-2 items-center justify-between px-2 py-1.5 text-[13px] bg-neutral-100 dark:bg-white/10 rounded-md">
         <p role="status">Your next message starts a fresh session</p>
         <button type="button" @click="keepCurrentProviderSession" class="px-2 min-h-8 font-medium hover:bg-black/5 dark:hover:bg-white/10 rounded-md">Keep current session</button>
@@ -767,12 +763,12 @@ defineClientPayload({
             <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
           </button>
           <button type="button" data-idle-compaction hidden :hidden="!idleCompactionOffer()" @click="toggleIdleCompaction" :aria-pressed="compactNextPrompt()" :aria-label="idleCompactionLabel()" :title="idleCompactionLabel()" class="px-2 min-h-8 text-[12px] border border-black/10 rounded-full dark:border-white/20" :text="idleCompactionChip()"></button>
-          <button type="submit" data-send data-primary-send="true" :data-primary-send="sendLabel() === 'Send'" :aria-label="compactNextPrompt() ? 'Compact and send' : sendLabel()" :title="composerShortcutTitle()" :hidden="!showSend()" :disabled="!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting() || handoffBlocked() || (sendLabel() === 'Steer' && steeringPending())" class="h-8 text-[13px] rounded-full">
+          <button type="submit" data-send data-primary-send="true" :data-primary-send="sendLabel() === 'Send'" :aria-label="compactNextPrompt() ? 'Compact and send' : sendLabel()" :title="composerShortcutTitle()" :hidden="!showSend()" :disabled="!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting() || handoffBlocked() || (sendLabel() === 'Steer' && steeringPending())" @pointerdown="keepComposerKeyboard" class="h-8 text-[13px] rounded-full">
             <span class="size-4 i-hugeicons-arrow-up-02" data-send-icon aria-hidden="true"></span>
             <span data-send-text :text="sendLabel()">Send</span>
           </button>
           <span class="md:hidden" :hidden="!canSteerDraft() || !hasComposerMessage() || Boolean(editingFollowUp())">
-            <button type="button" :disabled="startPending() || (oppositeFollowUp() === 'steer' && steeringPending())" :text="oppositeFollowUp() === 'steer' ? 'Steer' : 'Queue'" @click="sendPrompt(oppositeFollowUp())" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Steer</button>
+            <button type="button" :disabled="startPending() || (oppositeFollowUp() === 'steer' && steeringPending())" :text="oppositeFollowUp() === 'steer' ? 'Steer' : 'Queue'" @pointerdown="keepComposerKeyboard" @click="sendPrompt(oppositeFollowUp())" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Steer</button>
           </span>
           <button type="button" :hidden="!editingFollowUp()" @click="followUpActions()?.endEdit()" class="px-3 h-[36px] text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Cancel</button>
           <button type="button" data-resume-queue :hidden="!showResume()" :disabled="!sessionOnline() || queueActionPending()" @click="followUpActions()?.run('send')" class="px-4 h-8 text-[13px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-full">Resume</button>
@@ -1131,6 +1127,27 @@ defineClientPayload({
       </header>
       <p data-keybinding-status role="status" aria-live="polite" class="m-0 text-[12px] text-neutral-600 dark:text-neutral-300" :hidden="settingsSelection() !== 'keybindings'" :text="keybindingStatus()"></p>
       <div data-settings-panel ref="settingsPanelBox">
+      <section :hidden="settingsSelection() !== 'chat'" data-settings-pane>
+        <h3 data-settings-section="chat" tabindex="-1">Composer</h3>
+        <div data-settings-fields>
+          <div data-settings-field>
+            <div>
+              <div class="flex gap-2 items-center">
+                <label for="settings-send-shortcut">Send shortcut</label>
+                <button type="button" data-reset-send-shortcut :hidden="sendShortcut() === 'enter'" @click="resetSendShortcut" aria-label="Reset send shortcut" title="Reset send shortcut" class="harness-icon-button">
+                  <span class="inline-block size-4 i-hugeicons-undo-02" aria-hidden="true"></span>
+                </button>
+              </div>
+              <p id="settings-send-shortcut-description" class="mt-1 text-xs font-normal text-neutral-600 dark:text-neutral-300">Choose when Enter sends a prompt or adds a new line.</p>
+            </div>
+            <select id="settings-send-shortcut" ref="sendShortcutBox" aria-describedby="settings-send-shortcut-description" :value="sendShortcut()" @change="changeSendShortcut" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+              <option value="enter">Enter</option>
+              <option value="mod-enter-multiline" :text="sendShortcutModifier + ' + Enter for multiline prompts'">Ctrl + Enter for multiline prompts</option>
+              <option value="mod-enter" :text="sendShortcutModifier + ' + Enter always'">Ctrl + Enter always</option>
+            </select>
+          </div>
+        </div>
+      </section>
       <section :hidden="settingsSelection() !== 'notifications'" data-settings-pane>
         <h3 data-settings-section="notifications" tabindex="-1">Notifications</h3>
         <p class="mt-2 text-[13px] text-neutral-600 dark:text-neutral-300">Choose how this client alerts you when a thread finishes, fails, or needs a response.</p>
@@ -2696,7 +2713,8 @@ defineClientPayload({
   const settingsResults = derived(() => {
     const query = settingsQuery().trim().toLowerCase()
     return settingsSections.filter(section => section.label.toLowerCase().includes(query) || section.id.includes(query)
-      || (section.id === 'threads' && ['snooze options', 'auto-settle inactive threads'].some(label => label.includes(query))))
+      || (section.id === 'threads' && ['snooze options', 'auto-settle inactive threads'].some(label => label.includes(query)))
+      || (section.id === 'chat' && ['composer', 'send shortcut'].some(label => label.includes(query))))
   })
   const settingsSelectionLabel = derived(() => settingsSections.find(section => section.id === settingsSelection())?.label || 'General')
 
@@ -2771,6 +2789,23 @@ defineClientPayload({
   // is the only one of the three that is not deprecated — then the two older
   // fields, because Safari and WebKit still answer only those.
   const appleKeyboard = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent)
+  const storedSendShortcut = useLocalStorage('harness.send-shortcut', 'enter')
+  const sendShortcutModifier = appleKeyboard ? '⌘' : 'Ctrl'
+  const sendShortcutInput = useRef('sendShortcutBox')
+  const sendShortcut = derived(() => {
+    const preference = storedSendShortcut()
+    return preference === 'mod-enter' || preference === 'mod-enter-multiline' ? preference : 'enter'
+  })
+
+  function changeSendShortcut(event) {
+    const value = event.currentTarget.value
+    if (['enter', 'mod-enter', 'mod-enter-multiline'].includes(value)) storedSendShortcut.set(value)
+  }
+
+  function resetSendShortcut() {
+    storedSendShortcut.set('enter')
+    sendShortcutInput.current?.focus()
+  }
   let keyboard = null
   let keybindingStore = null
   let sidebarJumpHints
@@ -7160,9 +7195,12 @@ defineClientPayload({
   }
 
   function promptKeydown(event) {
-    if (event.isComposing || event.keyCode === 229) return
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
     if (fileMentionPicker?.keydown(event)) return
-    const command = matchedCommand(event, false, true)
+    const primary = event.metaKey || event.ctrlKey
+    if (event.key === 'Enter' && !primary && composerKeyboardViewport()) return
+    const matched = matchedCommand(event, false, true)
+    const command = sessionId && matched === 'composer.startBackground' ? null : matched
     if (command === 'composer.sendAndNewThread' || (!sessionId && command === 'composer.startBackground')) {
       event.preventDefault()
       if (!event.repeat) void sendPrompt(followUpPreference(), true)
@@ -7173,8 +7211,9 @@ defineClientPayload({
       clearCommandBox.current?.focus()
       return
     }
-    if (event.key === 'Enter' && !event.altKey && (event.metaKey || event.ctrlKey) && (event.shiftKey ? canSteer() : canSteerDraft()) && !editingFollowUp()) {
+    if (event.key === 'Enter' && !event.altKey && primary && (event.shiftKey ? canSteer() : canSteerDraft()) && !editingFollowUp()) {
       event.preventDefault()
+      if (event.repeat) return
       if (event.shiftKey) {
         const entry = followUps().entries[0]
         if (entry && showQueueSend(entry) && !steeringPending()) void sendQueuedFollowUp(entry.id)
@@ -7203,10 +7242,11 @@ defineClientPayload({
       followUpActions()?.endEdit()
       return
     }
-    if (event.key === 'Enter' && !event.altKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
-      event.preventDefault()
-      event.target.form?.requestSubmit()
-    }
+    if (command || event.key !== 'Enter' || event.altKey || event.shiftKey) return
+    const mode = sendShortcut()
+    if (!primary && (mode === 'mod-enter' || (mode === 'mod-enter-multiline' && /[\r\n]/.test(event.currentTarget.value)))) return
+    event.preventDefault()
+    if (!event.repeat) event.currentTarget.form?.requestSubmit()
   }
 
   function dismissBackgroundNotice() {
@@ -7585,6 +7625,12 @@ defineClientPayload({
     composerKeyboardViewport.set(0)
     composerKeyboardTop.set(0)
     closeComposerFiles()
+  }
+
+  function keepComposerKeyboard(event) {
+    // Blurring the composer shrinks the keyboard inset and can move Send
+    // away from the pointer before the tap generates its click.
+    if (composerKeyboardViewport()) event.preventDefault()
   }
 
   onMount(() => {
