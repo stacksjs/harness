@@ -1,0 +1,176 @@
+/**
+ * Kiro browser parity using a scripted CLI over the real ACP wire.
+ *
+ * HARNESS_SCREENSHOT_DIR=/tmp/harness-kiro bun --config=/dev/null scripts/drive-kiro-reasoning.ts
+ * Set HARNESS_BROWSER=webkit to use the installed Playwright WebKit build.
+ */
+import { Database } from 'bun:sqlite'
+import { strict as assert } from 'node:assert'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium, webkit } from 'playwright-core'
+import type { Driver } from '../packages/drivers/src/types'
+import type { ServeOptions } from '../packages/server/src/server'
+import { KiroDriver } from '../packages/drivers/src/kiro'
+import { kiroCliFixture } from '../packages/drivers/test/fixtures/kiro-cli'
+import { derivedId } from '../packages/engine/src/index'
+import { serve } from '../packages/server/src/index'
+
+const root = mkdtempSync(join(tmpdir(), 'kiro-browser-'))
+const workspacePath = join(root, 'fixture-project')
+const defaultHome = join(root, 'default-home')
+const readyHome = join(root, 'work-home')
+const dbPath = join(root, 'test.sqlite')
+process.once('exit', () => rmSync(root, { force: true, recursive: true }))
+{
+  using db = new Database(dbPath)
+  db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+  db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+  db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT)')
+}
+for (const folder of [workspacePath, defaultHome, readyHome]) mkdirSync(folder)
+writeFileSync(join(defaultHome, 'account.json'), JSON.stringify('signed-out'))
+writeFileSync(join(readyHome, 'account.json'), JSON.stringify({
+  default_model: 'auto',
+  reasoning: 'accept',
+  models: [{ model_id: 'auto', model_name: 'Auto' }, { model_id: 'claude-opus-5.5', model_name: 'Fixture Opus' }, { model_id: 'claude-sonnet-5.5', model_name: 'Fixture Sonnet' }],
+}))
+const binary = join(root, 'kiro-cli')
+writeFileSync(binary, '#!' + process.execPath + '\n' + kiroCliFixture, { mode: 0o755 })
+const driver: Driver = {
+  ...KiroDriver,
+  probe: (config, options) => KiroDriver.probe({ ...config, binaryPath: config.binaryPath ?? binary, home: config.home ?? defaultHome }, options),
+}
+const hostOptions: ServeOptions = {
+  databasePath: dbPath,
+  scratchDirectory: join(root, 'scratch'),
+  resolveDriver: kind => kind === 'kiro' ? driver : null,
+}
+let host = await serve({ port: 0, ...hostOptions })
+const browserName = process.env.HARNESS_BROWSER === 'webkit' ? 'webkit' : 'chromium'
+const browser = await (browserName === 'webkit' ? webkit : chromium).launch({
+  executablePath: browserName === 'chromium' ? process.env.PLAYWRIGHT_CHROMIUM : undefined,
+})
+const captureDirectory = process.env.HARNESS_SCREENSHOT_DIR
+if (captureDirectory) mkdirSync(captureDirectory, { recursive: true })
+try {
+  const at = 1770000000000
+  const profile = derivedId('kiro-fixture-profile')
+  const workspace = derivedId('kiro-fixture-workspace')
+  await host.engine.dispatch({ id: 'kiro-fixture-profile', at, command: { type: 'profile.create', name: 'Kiro parity' } })
+  await host.engine.dispatch({ id: 'kiro-fixture-workspace', at, command: { type: 'workspace.add', profileId: profile, path: workspacePath } })
+  await host.engine.dispatch({ id: 'kiro-fixture-trust', at, command: { type: 'workspace.trust', workspaceId: workspace, trusted: true } })
+  const accountId = 1
+  {
+    using db = new Database(dbPath)
+    db.query('INSERT INTO provider_instances (id, profile_id, driver_kind, binary_path, resolved_home, config) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(accountId, profile, 'kiro', binary, readyHome, JSON.stringify({ name: 'Work' }))
+  }
+  const origin = 'http://127.0.0.1:' + host.server.port
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light' })
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  const shot = (name: string) => captureDirectory && page.screenshot({ path: join(captureDirectory, name + '.png'), animations: 'disabled' })
+  const route = '/?workspace=' + workspace
+  await page.goto(origin + route)
+  const picker = page.getByRole('dialog', { name: 'Agent and model' })
+  const trigger = page.locator('[data-model-picker-trigger]')
+  const draft = page.getByRole('textbox', { name: 'Message', exact: true })
+  const send = page.locator('[data-composer][data-session-online="true"] [data-send]:enabled')
+  const options = picker.locator('[data-draft-model-options]')
+  const model = (name: string) => picker.locator('[data-draft-model-option]').filter({ hasText: name })
+  async function choose(name: string, effort: string) {
+    await trigger.click()
+    await picker.getByRole('button', { name: 'Kiro · Work', exact: true }).click()
+    await model(name).click()
+    await options.getByRole('button', { name: effort, exact: true }).click()
+  }
+  await draft.fill('approve once')
+  await choose('Fixture Opus', 'High')
+  await shot('reasoning-picker-desktop')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const maxButton = options.getByRole('button', { name: 'Max', exact: true })
+  const optionBounds = (await options.boundingBox())!
+  const maxBounds = (await maxButton.boundingBox())!
+  assert.ok(maxBounds.y + maxBounds.height <= optionBounds.y + optionBounds.height)
+  await shot('reasoning-picker-phone')
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  await page.reload()
+  await page.waitForFunction(() => document.querySelector('[data-model-picker-label]')?.textContent?.includes('High'))
+  assert.equal(await draft.inputValue(), 'approve once')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await page.waitForURL(url => /^\/s\/\d+$/u.test(url.pathname))
+  const sessionId = Number(new URL(page.url()).pathname.slice(3))
+  const approval = page.locator('[data-approval]').filter({ hasText: 'Review fixture edits' })
+  await approval.waitFor()
+  const initial = host.engine.current.sessions.get(sessionId)!
+  assert.equal(initial.reasoningEffort, 'high')
+  assert.equal(initial.providerInstanceId, accountId)
+  assert.equal(initial.providerSessionId, 'kiro-native-fixture')
+  await choose('Fixture Sonnet', 'Extra high')
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  await draft.fill('Run the queued model next.')
+  await page.getByRole('button', { name: 'Queue', exact: true }).click()
+  await page.locator('[data-follow-up]').getByText('Run the queued model next.').waitFor()
+  for (let attempt = 0; attempt < 100 && !host.engine.current.sessions.get(sessionId)?.followUps.entries.length; attempt++)
+    await Bun.sleep(25)
+  assert.deepEqual(host.engine.current.sessions.get(sessionId)!.followUps.entries[0]?.modelSelection, { model: 'claude-sonnet-5.5', effort: 'xhigh' })
+  await page.reload()
+  await approval.getByRole('button', { name: 'Allow once', exact: true }).click()
+  await page.locator('[data-model-change]:visible').filter({ hasText: 'Switched to claude-sonnet-5.5 · Extra high' }).waitFor()
+  await page.locator('[data-response]').getByText('ok', { exact: true }).last().waitFor()
+  await shot('reasoning-switched-phone')
+  const after = host.engine.current.sessions.get(sessionId)!
+  assert.equal(after.providerSessionId, 'kiro-native-fixture')
+  assert.equal(after.handoff, undefined)
+  assert.equal(after.reasoningEffort, 'xhigh')
+  host.stop()
+  host = await serve({ port: 0, ...hostOptions })
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + sessionId)
+  await page.waitForFunction(() => document.querySelector('[data-model-picker-label]')?.textContent?.includes('Extra high'))
+  await draft.fill('Continue after restarting the host.')
+  await send.click()
+  await page.locator('[data-response]').getByText('ok', { exact: true }).nth(1).waitFor()
+  await trigger.click()
+  await picker.getByRole('button', { name: 'Kiro · Work', exact: true }).click()
+  await model('Auto').click()
+  await picker.waitFor({ state: 'hidden' })
+  await draft.fill('Return to the account default.')
+  await send.click()
+  await page.locator('[data-response]').getByText('ok', { exact: true }).nth(2).waitFor()
+  const final = host.engine.current.sessions.get(sessionId)!
+  assert.equal(final.providerSessionId, 'kiro-native-fixture')
+  assert.equal(final.model, 'default')
+  assert.equal(final.reasoningEffort, undefined)
+  assert.equal(final.turns.length, 4)
+  const wire = readFileSync(join(readyHome, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(wire.filter(entry => entry.method === 'session/new').length, 1)
+  assert.equal(wire.filter(entry => entry.method === 'session/load').length, 1)
+  assert.equal(wire.filter(entry => entry.method === 'session/prompt').length, 4)
+  assert.deepEqual(wire.filter(entry => entry.method === 'session/set_config_option').map(entry => [entry.params.configId, entry.params.value]), [
+    ['autopilot', 'off'], ['model', 'claude-opus-5.5'], ['effortLevel', 'high'], ['model', 'claude-sonnet-5.5'], ['effortLevel', 'xhigh'],
+    ['autopilot', 'off'], ['model', 'claude-sonnet-5.5'], ['effortLevel', 'xhigh'], ['model', 'auto'],
+  ])
+  const touch = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true, colorScheme: process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light' })
+  await touch.goto('http://127.0.0.1:' + host.server.port + route)
+  await touch.locator('[data-model-picker-trigger]').tap()
+  const touchPicker = touch.getByRole('dialog', { name: 'Agent and model' })
+  await touchPicker.getByRole('button', { name: 'Kiro · Work', exact: true }).tap()
+  await touchPicker.locator('[data-draft-model-option]').filter({ hasText: 'Fixture Opus' }).tap()
+  const touchOptions = touchPicker.locator('[data-draft-model-options]')
+  const touchMax = touchOptions.getByRole('button', { name: 'Max', exact: true })
+  await touchMax.tap()
+  assert.equal(await touchMax.getAttribute('aria-pressed'), 'true')
+  if (captureDirectory) await touch.screenshot({ path: join(captureDirectory, 'reasoning-picker-touch-360.png'), animations: 'disabled' })
+  await touch.close()
+  assert.deepEqual(errors, [])
+  console.log('KIRO REASONING PASS', browserName, 'draft and queued model change, late ACP options, same native session, restored account default')
+}
+finally {
+  await browser.close()
+  host.stop()
+  rmSync(root, { force: true, recursive: true })
+}

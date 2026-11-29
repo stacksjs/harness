@@ -239,6 +239,17 @@ Run `bun --config=/dev/null scripts/drive-desktop.ts` from the Harness root in a
 
 Buddy generated the enum expansion from the Session and ProviderInstance models. The migration uses the query builder's sequence-preserving SQLite renderer. A fresh database applied all 72 migrations. An upgraded v0.0.1 fixture applied six migrations and kept all eight events byte for byte. The fixture had previously deleted account ID 830 and session ID 840. After migration, the new Kiro rows received IDs 831 and 841, the earlier Codex rows remained, and both SQLite integrity checks passed. [Query builder source](https://github.com/stacksjs/bun-query-builder/commit/df9ad63235a264bdf74eb396977f9fd50465f944)
 
+### Reproduce the Kiro reasoning browser checks
+
+From the Harness checkout, run the drive with the installed Playwright browsers. The fixture creates and removes its own profile, project, database, and CLI. It records the exact ACP writes and fails if a model change creates a new native conversation.
+
+```sh
+HARNESS_BROWSER=webkit HARNESS_COLOR_SCHEME=light HARNESS_SCREENSHOT_DIR=/tmp/harness-kiro-webkit bun --config=/dev/null scripts/drive-kiro-reasoning.ts
+HARNESS_BROWSER=chromium HARNESS_COLOR_SCHEME=dark HARNESS_SCREENSHOT_DIR=/tmp/harness-kiro-chromium bun --config=/dev/null scripts/drive-kiro-reasoning.ts
+```
+
+The Browser parity workflow runs both engines in both appearances and includes the fixture captures in its browser artifacts. [P14](https://github.com/stacksjs/harness/issues/25) · [P18](https://github.com/stacksjs/harness/issues/29)
+
 ### Workspace bundle and memory checks
 
 stx now keeps shared script reachability results in a separate bounded cache from template expressions and keys both by the actual candidate names. It also skips lexical analysis when an expression contains no candidate. In two alternating macOS arm64 runs of the Harness HTTP budget with Bun 1.3.14, an isolated overlay of the source change reduced lexical scans from 9,540 to 3, and inputs to those scans from 4,019,256 to 309,983 characters. Uncached SSR was 199.9 and 192.4 ms before, and 176.8 and 166.5 ms after. The matching 20-session RSS readings moved from 597.0 and 593.3 MB to 580.4 and 556.6 MB. Both strict budgets still failed. The same source overlay passed the Chat Settings drive in WebKit light and Chromium dark, including review of the 390×844 captures. Harness still resolves published stx 0.2.962. [stx source](https://github.com/stacksjs/stx/commit/5624747b90b4d61acc90fbd8804aa7884dce253d) · [P34](https://github.com/stacksjs/harness/issues/44)
