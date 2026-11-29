@@ -1953,6 +1953,19 @@ const TERMINAL_PANEL = `
   [data-terminal-restart-label] { display: none; }
   [data-terminal-tabs] [role="tab"] { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; }
 }
+@media (max-width: 36rem) {
+  [data-terminal-toolbar] {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 4px;
+  }
+  [data-terminal-tabs] [role="tab"] { min-block-size: 44px; }
+  [data-terminal-activity] { grid-column: 2; max-inline-size: 45vw; overflow: hidden; text-overflow: ellipsis; }
+  [data-terminal-toolbar-controls] {
+    grid-column: 1 / -1; flex-wrap: wrap; justify-content: space-between;
+  }
+  [data-terminal-toolbar-controls] :is(.harness-icon-button, [data-terminal-restart]) {
+    inline-size: 44px; min-block-size: 44px; flex-basis: 44px;
+  }
+}
 .terminal-toggle {
   display: grid; place-items: center; flex: 0 0 32px; height: 32px;
   border-radius: 6px; cursor: pointer;

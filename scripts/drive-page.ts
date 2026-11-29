@@ -966,6 +966,23 @@ await page.keyboard.type('echo "phone-$(stty size | tr \' \' x)"')
 await page.keyboard.press('Enter')
 await page.waitForFunction(() => /phone-\d+x\d+/.test(document.querySelector('[data-terminal-screen]')?.textContent ?? ''))
 const phoneColumns = await phoneTerminal.evaluate(el => Number(el.textContent?.match(/phone-\d+x(\d+)/)?.[1]))
+async function phoneTerminalToolbarFits(): Promise<boolean> {
+  return phoneTerminal.evaluate((element) => {
+    const tab = element.querySelector<HTMLElement>('[data-terminal-tabs] [aria-selected="true"]')
+    if (!tab || tab.scrollWidth > tab.clientWidth) return false
+    const tabBottom = tab.getBoundingClientRect().bottom
+    const controls = [...element.querySelectorAll<HTMLElement>('[data-terminal-toolbar-controls] button')]
+      .map(button => button.getBoundingClientRect()).filter(bounds => bounds.width && bounds.height)
+    return controls.length > 0 && controls.every(bounds => bounds.width >= 44 && bounds.height >= 44
+      && bounds.top >= tabBottom && bounds.left >= 0 && bounds.right <= innerWidth)
+      && document.documentElement.scrollWidth <= innerWidth
+  })
+}
+for (const { width, height } of [{ width: 390, height: 844 }, { width: 360, height: 800 }]) {
+  await page.setViewportSize({ width, height })
+  check(`terminal tabs and touch-size actions fit at ${width}×${height}`, await phoneTerminalToolbarFits())
+}
+await page.setViewportSize({ width: 390, height: 844 })
 await capture('workspace-terminal-phone')
 await phoneTerminal.getByRole('button', { name: 'Hide terminal dock' }).click()
 await page.waitForFunction(() => document.activeElement?.matches('[data-header-terminal]'))
@@ -1521,6 +1538,10 @@ await paneHost(1).press('Control+D')
 const restartTerminal = page.getByRole('button', { name: 'Restart terminal' })
 await restartTerminal.waitFor({ state: 'visible' })
 check('Control+D reaches the shell and exits a focused pane', await paneHost(1).count() === 1)
+await page.setViewportSize({ width: 360, height: 800 })
+check('Restart and the other terminal actions retain their touch targets at 360 pixels', await phoneTerminalToolbarFits())
+await capture('terminal-restart-phone-360')
+await page.setViewportSize({ width: 1280, height: 800 })
 await restartTerminal.click()
 await page.keyboard.type('echo "restarted-$((45+1))"')
 await page.keyboard.press('Enter')
