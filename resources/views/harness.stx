@@ -107,8 +107,6 @@ export const sessionDriver = activeSession ? (activeSession.driverKind || '') : 
 export const sessionProviderInstanceId = activeSession?.providerInstanceId ?? null
 export const promptPlaceholder = 'Message the agent…'
 export const activeSessionId = activeSession ? activeSession.id : 0
-const providerNames = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor', grok: 'Grok', kiro: 'Kiro', pi: 'Pi' }
-export const providerDisplayName = kind => providerNames[kind] || kind
 export const initialSessionModel = activeSession?.model || ''
 export const activeCodex = Boolean(activeSessionId && sessionDriver === 'codex')
 export const initialFork = activeSession?.fork || null
@@ -557,7 +555,16 @@ defineClientPayload({
       --}}
       <template :for="turn in liveTurns" :key="turn.id">
         <article class="mb-5" :data-turn="turn.id" :id="'turn-' + turn.id" :data-response-pending="uiBusy() && runningTurnId() === turn.id ? 'true' : null">
-          <p data-provider-switch hidden :hidden="!turn.providerSwitch" :text="turn.providerSwitch" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300"></p>
+          <p data-provider-switch hidden :hidden="!turn.providerSwitch" class="mb-3 px-2 text-center text-neutral-600 text-xs dark:text-neutral-300">
+            <span class="font-medium" :text="turn.providerSwitch?.title"></span>
+            <span :hidden="!turn.providerSwitch?.from" class="mt-1 flex flex-wrap justify-center gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
+              <span data-handoff-source class="min-w-0 max-w-full" :text="turn.providerSwitch?.from"></span>
+              <span class="inline-flex min-w-0 max-w-full items-baseline gap-1.5">
+                <span aria-hidden="true" class="shrink-0">→</span><span class="sr-only"> to </span>
+                <span data-handoff-target class="min-w-0" :text="turn.providerSwitch?.to"></span>
+              </span>
+            </span>
+          </p>
           <p data-model-change :hidden="!turn.modelChange" :text="turn.modelChange ? 'Switched to ' + turn.modelChange : ''" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300"></p>
           <p data-fresh-context hidden :hidden="!turn.freshContext" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>
           <div class="sr-only" :hidden="turn.automaticCompaction">You</div>
@@ -8713,7 +8720,7 @@ defineClientPayload({
   // plain function wrapper, where `await` only exists behind `async`.
   async function connectLiveSession() {
     const codec = await import(codecUrl)
-    const { applyFollowUpEvent, approvalOutcomeLabel, claudeCompactionReturnAt, modelSelectionLabel, threadDisplayTitle, createFollowUpActions, createSessionSocket, createThreadSidebar, createTerminalDock, updateTranscriptMarkdown, createQuestionForm, paintQuestionFiles, useTranscriptControl, closeTranscriptMenu, createTranscriptHighlighter, watchWorkspaceChanges, loadWorkspaceReviewOptions, loadRepositoryStatus } = codec
+    const { applyFollowUpEvent, approvalOutcomeLabel, claudeCompactionReturnAt, handoffDivider, modelSelectionLabel, threadDisplayTitle, createFollowUpActions, createSessionSocket, createThreadSidebar, createTerminalDock, updateTranscriptMarkdown, createQuestionForm, paintQuestionFiles, useTranscriptControl, closeTranscriptMenu, createTranscriptHighlighter, watchWorkspaceChanges, loadWorkspaceReviewOptions, loadRepositoryStatus } = codec
     const attention = workflowThreadPane ? null : codec.createThreadAttention({
       sessionId,
       mode: threadNotificationMode,
@@ -9026,7 +9033,7 @@ defineClientPayload({
             terminalExcerpts: payload.terminalExcerpts ?? [],
             automaticCompaction: payload.automaticCompaction === true,
             freshContext: payload.freshContext === true,
-            providerSwitch: payload.switchedProvider ? 'Continued with ' + DRIVER_LABELS[payload.switchedProvider] : '',
+            providerSwitch: payload.switchedProvider ? handoffDivider(payload.switchedProvider, payload.providerHandoff, payload.freshContext) : null,
             modelChange: payload.modelChanged && selection ? modelSelectionLabel(selection) : '',
             tools: [],
             inputRequests: [],

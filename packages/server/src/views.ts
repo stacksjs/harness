@@ -8,7 +8,7 @@
  */
 
 import type { ClaudeAccountCompaction, HostSettings, ProjectSettings, ThreadNavigation } from '@harness/contract'
-import { approvalOutcomeLabel, modelSelectionLabel, terminalExcerptLabel } from '@harness/contract'
+import { approvalOutcomeLabel, handoffDivider, modelSelectionLabel, terminalExcerptLabel } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, isForkableResponse, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { existsSync } from 'node:fs'
@@ -305,6 +305,7 @@ export function viewProps(state: HarnessState, options: {
           branch: active.branch,
           turns: active.turns.map((turn, index) => {
             const selection = turn.modelSelection ?? turn.codexSelection
+            const handoff = turn.switchedProvider ? handoffDivider(turn.switchedProvider, turn.providerHandoff, turn.freshContext) : undefined
             const unresolvedToolState = turn.status === 'interrupted' ? 'interrupted' : 'running'
             return {
               id: turn.id,
@@ -325,7 +326,9 @@ export function viewProps(state: HarnessState, options: {
               ...(turn.freshContext ? { freshContext: true } : {}),
               forkable: isForkableResponse(turn),
               canRewindConversation: Boolean(activeWorkspaceTrusted && conversationRewindPoint(active, index)),
-              switchedProvider: turn.switchedProvider,
+              ...(handoff ? { providerSwitch: {
+                title: handoff.title, fromHtml: escapeTranscriptText(handoff.from), toHtml: escapeTranscriptText(handoff.to),
+              } } : {}),
               modelChange: turn.modelChanged && selection ? modelSelectionLabel(selection) : undefined,
               steerable: turn.steerable === true,
               canReplaceWithImage: turn.canReplaceWithImage === true,

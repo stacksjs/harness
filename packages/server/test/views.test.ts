@@ -92,6 +92,32 @@ it('renders a settled transcript without serializing its response into client se
   finally { process.chdir(previousCwd) }
 })
 
+it('renders both handoff endpoints as text and retains the divider for old turns', async () => {
+  const state = stateWith()
+  const providerHandoff: NonNullable<TurnState['providerHandoff']> = {
+    from: { driverKind: 'pi', account: 'Work <i data-handoff-markup>', model: 'local-fixture/scratch' },
+    to: { driverKind: 'pi', account: 'Alternate & team {{ account }}' },
+  }
+  state.sessions.set(100, session({ turns: [
+    turn({ status: 'complete', switchedProvider: 'claude' }),
+    turn({ id: 2, status: 'complete', switchedProvider: 'pi', providerHandoff }),
+    turn({ id: 3, switchedProvider: 'pi', providerHandoff, freshContext: true }),
+  ] }))
+
+  const previousCwd = process.cwd()
+  try {
+    process.chdir(join(import.meta.dir, '../../..'))
+    const html = await renderHarnessView(viewProps(state, { sessionId: 100, serverUrl: 'ws://localhost/ws' }))
+    expect(html).toContain('Continued with Claude Code')
+    expect(html).toContain('Context handoff')
+    expect(html).toContain('Provider switch')
+    expect(html?.match(/Pi · Work &lt;i data-handoff-markup&gt; · local-fixture\/scratch/gu)).toHaveLength(2)
+    expect(html?.match(/Pi · Alternate &amp; team \{<!---->\{ account \}\}/gu)).toHaveLength(2)
+    expect(html).not.toContain('<i data-handoff-markup>')
+  }
+  finally { process.chdir(previousCwd) }
+})
+
 describe('thread search', () => {
   it('ranks titles, projects and branches ahead of message hits within one profile', () => {
     const state = stateWith()

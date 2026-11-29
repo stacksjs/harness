@@ -3817,7 +3817,7 @@ await capture('handoff-staged-phone')
 const previousTurnCount = harness.engine.current.sessions.get(sourceId)!.turns.length
 await page.locator('[data-send]').click()
 const handedOff = page.locator('[data-turn]').filter({ hasText: 'Continue the Codex work with Claude.' })
-await handedOff.locator('[data-provider-switch]').getByText('Continued with Claude Code').waitFor()
+await handedOff.locator('[data-handoff-target]').filter({ hasText: /^Claude Code · Personal$/u }).waitFor()
 await handedOff.getByText('I received the saved context.', { exact: true }).waitFor()
 await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
 const context = fixtureHandoffs.at(-1)
@@ -3827,7 +3827,7 @@ check('the cross-provider continuation transfers attributed history and keeps th
   && harness.engine.current.sessions.get(sourceId)?.turns.length === previousTurnCount + 1)
 check('switching the source keeps the fork on its own Codex conversation', harness.engine.current.sessions.get(forkId)?.providerSessionId === 'ps-drive-fork')
 await page.reload()
-await handedOff.locator('[data-provider-switch]').getByText('Continued with Claude Code').waitFor()
+await handedOff.locator('[data-handoff-target]').filter({ hasText: /^Claude Code · Personal$/u }).waitFor()
 check('the provider switch boundary survives a page reload', await page.locator('[data-session-driver]').textContent() === 'claude'
   && await handedOff.locator('[data-user-prompt]').textContent() === 'Continue the Codex work with Claude.'
   && await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
@@ -3888,7 +3888,7 @@ if (screenshotDir) {
 }
 await page.locator('[data-send]').click()
 const returned = page.locator('[data-turn]').filter({ hasText: returnPrompt })
-await returned.locator('[data-provider-switch]').getByText('Continued with Codex').waitFor()
+await returned.locator('[data-handoff-target]').filter({ hasText: /^Codex · Catalog fixture · fixture-fast$/u }).waitFor()
 await returned.getByText('I received the saved context.', { exact: true }).waitFor()
 await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
 const resumedInput = fixtureCodexTurns.at(-1)

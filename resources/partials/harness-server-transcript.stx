@@ -1,6 +1,19 @@
 @foreach(settledTurns as turn)
   <article stx-hydrate="visible" class="mb-5" data-turn="{{ turn.id }}" id="turn-{{ turn.id }}">
-    @if(turn.switchedProvider)<p data-provider-switch class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Continued with {{ providerDisplayName(turn.switchedProvider) }}</p>@endif
+    @if(turn.providerSwitch)
+      <p data-provider-switch class="mb-3 px-2 text-center text-neutral-600 text-xs dark:text-neutral-300">
+        <span class="font-medium">{{ turn.providerSwitch.title }}</span>
+        @if(turn.providerSwitch.fromHtml)
+          <span class="mt-1 flex flex-wrap justify-center gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
+            <span data-handoff-source class="min-w-0 max-w-full">{!! turn.providerSwitch.fromHtml !!}</span>
+            <span class="inline-flex min-w-0 max-w-full items-baseline gap-1.5">
+              <span aria-hidden="true" class="shrink-0">→</span><span class="sr-only"> to </span>
+              <span data-handoff-target class="min-w-0">{!! turn.providerSwitch.toHtml !!}</span>
+            </span>
+          </span>
+        @endif
+      </p>
+    @endif
     @if(turn.modelChange)<p data-model-change class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Switched to {{ turn.modelChange }}</p>@endif
     @if(turn.freshContext)<p data-fresh-context class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>@endif
     @if(!turn.automaticCompaction)<div class="sr-only">You</div>@endif
@@ -149,7 +162,20 @@
 @if(liveTurn)
   <article class="mb-5" data-turn="{{ liveTurn.id }}" id="turn-{{ liveTurn.id }}" data-live
     :data-response-pending="uiBusy() && runningTurnId() === {{ liveTurn.id }} ? 'true' : null">
-    @if(liveTurn.switchedProvider)<p data-provider-switch class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Continued with {{ providerDisplayName(liveTurn.switchedProvider) }}</p>@endif
+    @if(liveTurn.providerSwitch)
+      <p data-provider-switch class="mb-3 px-2 text-center text-neutral-600 text-xs dark:text-neutral-300">
+        <span class="font-medium">{{ liveTurn.providerSwitch.title }}</span>
+        @if(liveTurn.providerSwitch.fromHtml)
+          <span class="mt-1 flex flex-wrap justify-center gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
+            <span data-handoff-source class="min-w-0 max-w-full">{!! liveTurn.providerSwitch.fromHtml !!}</span>
+            <span class="inline-flex min-w-0 max-w-full items-baseline gap-1.5">
+              <span aria-hidden="true" class="shrink-0">→</span><span class="sr-only"> to </span>
+              <span data-handoff-target class="min-w-0">{!! liveTurn.providerSwitch.toHtml !!}</span>
+            </span>
+          </span>
+        @endif
+      </p>
+    @endif
     @if(liveTurn.modelChange)<p data-model-change class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Switched to {{ liveTurn.modelChange }}</p>@endif
     @if(liveTurn.freshContext)<p data-fresh-context class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>@endif
     @if(!liveTurn.automaticCompaction)<div class="sr-only">You</div>@endif

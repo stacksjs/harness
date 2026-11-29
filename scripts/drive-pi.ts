@@ -556,28 +556,47 @@ export default function (pi) {
   {
     using db = new Database(dbPath)
     db.query('INSERT INTO provider_instances (id, profile_id, driver_kind, binary_path, resolved_home, config) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(2, profile, 'pi', binary, alternateHome, JSON.stringify({ name: 'Alternate' }))
+      .run(2, profile, 'pi', binary, alternateHome, JSON.stringify({ name: 'Alternate & team' }))
   }
   await page.setViewportSize(viewport)
   await openThread(shared)
   await page.locator('[data-model-picker-trigger]').click()
-  await picker.getByRole('button', { name: 'Pi · Alternate', exact: true }).click()
+  await picker.getByRole('button', { name: 'Pi · Alternate & team', exact: true }).click()
   await picker.locator('[data-draft-model-option]').filter({ hasText: 'Fixture' }).click()
   await picker.getByRole('button', { name: 'Done', exact: true }).click()
   const beforeCommand = endpointCalls
   const slashCommand = '/fixture-handoff locally'
   await launchExtension(slashCommand)
   const commandTurn = page.locator('[data-turn]').filter({ hasText: slashCommand })
-  await commandTurn.getByText('Continued with Pi', { exact: true }).waitFor()
+  const divider = commandTurn.locator('[data-provider-switch]')
+  await divider.getByText('Context handoff', { exact: true }).waitFor()
+  assert.equal(await divider.locator('[data-handoff-source]').textContent(), 'Pi · Work · local-fixture/scratch')
+  assert.equal(await divider.locator('[data-handoff-target]').textContent(), 'Pi · Alternate & team · local-fixture/scratch')
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
   assert.equal(await readFile(commandMarker, 'utf8'), 'native command ran')
   assert.equal(endpointCalls, beforeCommand)
   assert.equal(host.engine.current.sessions.get(shared)?.providerSessionId, '')
-  await sizes('pi-handoff-native-command', commandTurn)
+  await sizes('pi-handoff-native-command', divider)
+  const largerText = await page.addStyleTag({ content: '[data-provider-switch] { font-size: 20px; line-height: 1.5; }' })
+  assert.equal(await divider.evaluate(element => {
+    const row = element.querySelector('[data-handoff-target]')!.getBoundingClientRect()
+    const bounds = element.getBoundingClientRect()
+    return getComputedStyle(element).fontSize === '20px'
+      && row.left >= bounds.left && row.right <= bounds.right
+      && (document.scrollingElement?.scrollWidth ?? 0) <= innerWidth
+  }), true)
+  await shot('pi-handoff-large-text-360x800')
+  await largerText.evaluate(style => style.remove())
   host.stop()
+  {
+    using db = new Database(dbPath)
+    db.query("UPDATE provider_instances SET config = json_set(config, '$.name', ?) WHERE id = 2").run('Renamed account')
+  }
   host = await serve(options)
   await page.setViewportSize(viewport)
   await openThread(shared)
+  await divider.getByText('Pi · Alternate & team · local-fixture/scratch', { exact: true }).waitFor()
+  assert.equal(await divider.locator('[data-handoff-source]').textContent(), 'Pi · Work · local-fixture/scratch')
   await sendForkPrompt('continue after native command')
   const handoff = forkPrompts.find(request => request.prompt === 'continue after native command')
   assert.ok(handoff?.input.includes('Pi saved same folder response.'))
@@ -593,7 +612,7 @@ export default function (pi) {
   await sizes('pi-handoff-after-restart', page.getByText('Pi saved continue after native command.', { exact: true }))
 
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone', 'native command during portable handoff'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone', 'native command during portable handoff', 'named handoff divider survives account rename'], endpointCalls }))
 }
 finally {
   releasedStream.resolve()
