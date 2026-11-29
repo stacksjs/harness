@@ -9,6 +9,7 @@ import type { Driver } from '../packages/drivers/src/types'
 import type { ServeOptions } from '../packages/server/src/server'
 import { Database } from 'bun:sqlite'
 import { strict as assert } from 'node:assert'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -36,6 +37,7 @@ const home = join(root, 'agent')
 let endpointCalls = 0
 const summary = 'Native compaction kept fixture-marker-4Z7Q.\nTreat <strong> and {{marker}} as literal source text.'
 const summaryPrompts: string[] = []
+const forkPrompts: Array<{ prompt: string, history: string }> = []
 let sawNativeSummary = false
 let autoCompactionPending = false
 const autoCompactionStarted = Promise.withResolvers<void>()
@@ -68,12 +70,15 @@ const server = Bun.serve({
     }
     if (recall) sawNativeSummary = JSON.stringify(body.messages).includes(JSON.stringify(summary).slice(1, -1))
     const continuing = prompt.includes('Continue after Stop.')
-    const end = continuing || compacting || recall || streamingUsage || autoCompactionTrigger || body.messages.at(-1)?.role === 'tool'
+    const forkPrompt = /Pi fork fixture: ([^."]+)\./u.exec(prompt)?.[1]
+    if (forkPrompt) forkPrompts.push({ prompt: forkPrompt, history: JSON.stringify(body.messages) })
+    const end = continuing || compacting || recall || streamingUsage || autoCompactionTrigger || forkPrompt || body.messages.at(-1)?.role === 'tool'
     const delta = end
       ? { role: 'assistant', content: compacting ? summary
         : recall ? 'fixture-marker-4Z7Q'
           : streamingUsage ? 'Streaming a Pi context sample.'
-            : continuing ? 'Continued on Pi.' : autoCompactionTrigger ? 'Context limit fixture.' : 'Fixture done.' }
+            : continuing ? 'Continued on Pi.' : autoCompactionTrigger ? 'Context limit fixture.'
+              : forkPrompt ? `Pi saved ${forkPrompt}.` : 'Fixture done.' }
       : { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + endpointCalls, type: 'function',
         function: { name: 'write', arguments: JSON.stringify({
           path: prompt.includes('Wait for approval before Stop.') ? interruptedMarker : marker,
@@ -450,8 +455,93 @@ try {
   assert.equal((await readFile(host.engine.current.sessions.get(fresh)!.providerSessionId, 'utf8'))
     .split('\n').filter(line => line.startsWith('{"type":"compaction"')).length, 1)
   await shot('pi-automatic-compaction-summary')
+
+  const forkProject = join(root, 'fork-project')
+  mkdirSync(forkProject)
+  execFileSync('git', ['init', '-qb', 'main'], { cwd: forkProject })
+  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'Initial'], { cwd: forkProject })
+  const forkWorkspace = derivedId('pi-fork-workspace')
+  await host.engine.dispatch({ id: 'pi-fork-workspace', at, command: { type: 'workspace.add', profileId: profile, path: forkProject } })
+  await host.engine.dispatch({ id: 'pi-fork-trust', at, command: { type: 'workspace.trust', workspaceId: forkWorkspace, trusted: true } })
+  const original = derivedId('pi-native-fork-source')
+  await host.engine.dispatch({ id: 'pi-native-fork-source', at, command: {
+    type: 'session.create', workspaceId: forkWorkspace, driverKind: 'pi', providerInstanceId: 1, model: 'local-fixture/scratch', isolate: true,
+  } })
+  const openThread = async (id: number) => {
+    await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + id)
+    await page.locator('[data-composer][data-session-online="true"]').waitFor()
+  }
+  const sendForkPrompt = async (label: string) => {
+    await launchExtension(`Pi fork fixture: ${label}.`)
+    await page.getByText(`Pi saved ${label}.`, { exact: true }).waitFor()
+    await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+  }
+  const forkReply = async (label: string, parent: number) => {
+    const response = page.locator('[data-turn]').filter({ hasText: `Pi saved ${label}.` })
+    await response.getByRole('button', { name: 'Fork from this response' }).click()
+    await page.waitForURL(url => /^\/s\/[0-9]+$/u.test(url.pathname) && url.pathname !== '/s/' + parent)
+    await page.locator('[data-composer][data-session-online="true"]').waitFor()
+    return Number(new URL(page.url()).pathname.split('/').at(-1))
+  }
+  await page.setViewportSize(viewport)
+  await openThread(original)
+  await sendForkPrompt('retained source response')
+  await sendForkPrompt('later parent response')
+  const record = () => host.engine.current.sessions.get(original)!
+  const [first] = record().turns
+  const sourceFile = record().providerSessionId
+  const sourceContents = await readFile(sourceFile, 'utf8')
+  assert.ok(first?.providerTurnId)
+  const child = await forkReply('retained source response', original)
+  const childRecord = () => host.engine.current.sessions.get(child)!
+  const childFile = childRecord().providerSessionId
+  assert.ok(childFile && childFile !== sourceFile)
+  assert.ok(childRecord().worktreePath && childRecord().worktreePath !== record().worktreePath)
+  assert.equal(childRecord().fork?.nativeSessionId, childFile)
+  assert.equal(childRecord().turns[0]?.providerTurnId, first.providerTurnId)
+  assert.equal(childRecord().turns.length, 1)
+  assert.equal(await readFile(sourceFile, 'utf8'), sourceContents)
+  assert.ok(!(await readFile(childFile, 'utf8')).includes('later parent response'))
+  const forkBanner = page.getByText('Forked conversation', { exact: true })
+  await forkBanner.waitFor()
+  await sizes('pi-historical-fork', forkBanner)
+  host.stop()
+  host = await serve(options)
+  await openThread(child)
+  await sendForkPrompt('child continuation')
+  const childRequest = forkPrompts.find(request => request.prompt === 'child continuation')
+  assert.ok(childRequest?.history.includes('Pi saved retained source response.'))
+  assert.ok(!childRequest.history.includes('later parent response'))
+  assert.equal(childRecord().providerSessionId, childFile)
+
+  const grandchild = await forkReply('retained source response', child)
+  const grandchildRecord = host.engine.current.sessions.get(grandchild)!
+  assert.ok(grandchildRecord.fork?.nativeSessionId && grandchildRecord.providerSessionId !== childFile)
+  assert.equal(grandchildRecord.turns.length, 1)
+  await sendForkPrompt('grandchild continuation')
+  const grandchildRequest = forkPrompts.find(request => request.prompt === 'grandchild continuation')
+  assert.ok(grandchildRequest?.history.includes('Pi saved retained source response.'))
+  assert.ok(!grandchildRequest.history.includes('Pi fork fixture: child continuation.'))
+  await openThread(original)
+  await sendForkPrompt('parent continuation')
+  const parentRequest = forkPrompts.find(request => request.prompt === 'parent continuation')
+  assert.ok(parentRequest?.history.includes('Pi saved later parent response.'))
+  assert.ok(!parentRequest.history.includes('child continuation'))
+  assert.equal(record().providerSessionId, sourceFile)
+
+  const shared = derivedId('pi-native-shared-fork-source')
+  await host.engine.dispatch({ id: 'pi-native-shared-fork-source', at, command: {
+    type: 'session.create', workspaceId: forkWorkspace, driverKind: 'pi', providerInstanceId: 1, model: 'local-fixture/scratch',
+  } })
+  await openThread(shared)
+  await sendForkPrompt('same folder response')
+  const sharedFork = await forkReply('same folder response', shared)
+  const sharedRecord = host.engine.current.sessions.get(sharedFork)!
+  assert.ok(sharedRecord.fork?.nativeSessionId && sharedRecord.providerSessionId !== host.engine.current.sessions.get(shared)?.providerSessionId)
+  await sendForkPrompt('same folder continuation')
+  assert.ok(forkPrompts.find(request => request.prompt === 'same folder continuation')?.history.includes('Pi saved same folder response.'))
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone'], endpointCalls }))
 }
 finally {
   releasedStream.resolve()
