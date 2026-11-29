@@ -32,7 +32,7 @@ export type ProviderEvent =
   | { type: 'input-request', requestId: string, questions: InputQuestion[] }
   | { type: 'input-cancelled', requestId: string }
   | { type: 'context-usage', usage: ProviderContextUsage }
-  | { type: 'turn-complete', finalResponse?: string, tokensIn: number, tokensOut: number, costMicros: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage }
+  | { type: 'turn-complete', finalResponse?: string, tokensIn: number, tokensOut: number, costMicros: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage, handoffDeferred?: true }
   | { type: 'error', message: string }
 
 export interface ProviderModel {
@@ -106,6 +106,8 @@ export interface StartTurnInput {
   modelSelection?: ModelTurnSelection
   /** Attributed history for a native conversation. */
   historicalContext?: HistoricalContext
+  /** Keep a native slash command at the start if structured history is unavailable. */
+  deferInlineHistory?: true
   /** Provider's own session id, when resuming rather than starting fresh. */
   providerSessionId?: string
   /** A failed resume must settle before any prompt is sent to a different conversation. */

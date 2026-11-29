@@ -328,7 +328,14 @@ export class ProviderRuntime {
       await this.emit({ type: 'thread.error', sessionId, turnId, message: 'Send a message to start this provider conversation before compacting it.' })
       return
     }
-    let returning = handoff && !session.providerSessionId ? providerConversation(session) : undefined
+    // A native slash command must open the prompt. A second slash in the
+    // first word identifies a path, which still receives inline history.
+    const slashCommand = Boolean(handoff && !handoff.resumeNative && /^\s*\/[^\s/]+(?:\s|$)/u.test(text))
+    const savedConversation = handoff && providerConversation(session)
+    const followsDeferredCommand = handoff?.deferredTurnId !== undefined
+      && session.turns.at(-2)?.id === handoff.deferredTurnId
+      && (!session.providerSessionId || savedConversation?.providerSessionId === session.providerSessionId)
+    let returning = handoff && (!session.providerSessionId || followsDeferredCommand) ? savedConversation : undefined
     let history: ReturnType<typeof historicalContext>
     if (handoff?.resumeNative) {
       try {
@@ -341,30 +348,39 @@ export class ProviderRuntime {
     }
     else if (handoff) {
       try {
-        const boundary = session.turns.findLastIndex(turn => turn.freshContext)
-        const turns = boundary < 0 ? session.turns : session.turns.slice(boundary)
-        const saved = returning?.context
-        const sameModel = saved?.model === session.model && saved?.serviceTier === session.codexTurnOptions?.serviceTier
-        const maxTokens = sameModel ? saved?.usage.maxTokens : undefined
-        const occupancy = returning ? {
-          usedTokens: saved?.usage.usedTokens ?? estimateNativeContext(turns, returning.throughTurnId),
-          ...(maxTokens === undefined ? {} : { maxTokens }),
-        } : undefined
-        const request = { text: promptText, attachments }
-        try {
-          history = historicalContext(turns, handoff.afterTurnId, request, returning?.throughTurnId, occupancy)
+        // Codex can attempt structured delivery without changing the command.
+        // Inline-only drivers defer before computing a budget for this turn.
+        if (!slashCommand || session.driverKind === 'codex') {
+          const boundary = session.turns.findLastIndex(turn => turn.freshContext)
+          const turns = boundary < 0 ? session.turns : session.turns.slice(boundary)
+          const saved = returning?.context
+          const sameModel = saved?.model === session.model && saved?.serviceTier === session.codexTurnOptions?.serviceTier
+          const maxTokens = sameModel ? saved?.usage.maxTokens : undefined
+          const occupancy = returning ? {
+            usedTokens: saved?.usage.usedTokens ?? estimateNativeContext(turns, returning.throughTurnId),
+            ...(maxTokens === undefined ? {} : { maxTokens }),
+          } : undefined
+          const request = { text: promptText, attachments }
+          try {
+            history = historicalContext(turns, handoff.afterTurnId, request, returning?.throughTurnId, occupancy)
+          }
+          catch (error) {
+            if (!(error instanceof HandoffCapacityError)) throw error
+            if (!slashCommand) {
+              if (!returning) throw error
+              // The existing conversation cannot hold the delta. Rebuild it
+              // with the same model on a fresh provider conversation.
+              history = historicalContext(turns, handoff.afterTurnId, request, 0, { usedTokens: 0, maxTokens })
+              returning = undefined
+            }
+          }
         }
-        catch (error) {
-          if (!returning || !(error instanceof HandoffCapacityError)) throw error
-          // The existing conversation cannot hold the delta. Rebuild context
-          // for the same model in a fresh provider thread before dispatching.
-          history = historicalContext(turns, handoff.afterTurnId, request, 0, { usedTokens: 0, maxTokens })
-          returning = undefined
+        // Only an immediately preceding, confirmed deferral can reuse the
+        // active binding. An uncertain transfer must retry in a fresh session.
+        if (!followsDeferredCommand || (session.providerSessionId && !returning)) {
+          await this.stopSession(sessionId)
+          if (session.providerSessionId) await this.record({ type: 'thread.session.set', sessionId, providerSessionId: '' })
         }
-        // A failed handoff can have bound a native session and consumed some
-        // context. Retry with a fresh conversation to avoid inserting it twice.
-        await this.stopSession(sessionId)
-        if (session.providerSessionId) await this.record({ type: 'thread.session.set', sessionId, providerSessionId: '' })
       }
       catch (error) {
         await this.emit({ type: 'thread.error', sessionId, turnId, message: error instanceof Error ? error.message : 'Could not prepare the provider handoff.' })
@@ -394,7 +410,7 @@ export class ProviderRuntime {
     if (running.abandoned || running.interrupted || running.turnId !== turnId) return
 
     try {
-      if (returning) {
+      if (returning && !session.providerSessionId) {
         // Consume the saved binding before any provider can import history. A
         // crash or an uncertain transfer can only retry with a fresh session.
         await this.record({ type: 'thread.handoff.claim', sessionId, turnId, providerSessionId: returning.providerSessionId })
@@ -424,7 +440,8 @@ export class ProviderRuntime {
         else fileReferences.push(JSON.stringify(path))
       }
       if (running.abandoned || running.interrupted || running.turnId !== turnId) return
-      const prompt = nativeHistory ? promptText : history?.inlinePrompt ?? promptText
+      const deferInlineHistory = slashCommand && !nativeHistory
+      const prompt = nativeHistory || deferInlineHistory ? promptText : history?.inlinePrompt ?? promptText
       const attachmentNote = fileReferences.length ? `Attached files (host paths):\n${fileReferences.map(path => '- ' + path).join('\n')}` : ''
       const events = compaction ? running.instance.compact?.(session.providerSessionId, session.driverKind === 'pi'
         ? compactCommand(text, 'pi') : claudeResume) : running.instance.startTurn({
@@ -432,7 +449,7 @@ export class ProviderRuntime {
         ...(nativeImages.length ? { localImages: nativeImages } : {}),
         ...(acpImages.length ? { acpImages } : {}),
         ...(turn.replacesTurnId === undefined ? {} : { requireInlineImages: true }),
-        ...(nativeHistory ? { historicalContext: nativeHistory } : {}),
+        ...(nativeHistory ? { historicalContext: nativeHistory, ...(slashCommand ? { deferInlineHistory: true as const } : {}) } : {}),
         codexSelection: turn.codexSelection,
         ...(turn.modelSelection ? { modelSelection: turn.modelSelection } : {}),
         // The projection stores '' for "not bound yet"; the driver wants
@@ -564,6 +581,11 @@ export class ProviderRuntime {
                 await this.captureCheckpoint(sessionId, turnId, 'turn-end')
               if (running.abandoned || running.interrupted || running.turnId !== turnId) break
             }
+            const handoffDeferred = deferInlineHistory || event.handoffDeferred === true
+            const deferredContext = returning?.context
+            const contextUsage = event.contextUsage ?? (handoffDeferred && deferredContext
+              && deferredContext.model === session.model && deferredContext.serviceTier === session.codexTurnOptions?.serviceTier
+              ? deferredContext.usage : undefined)
             await this.emit({
               type: 'thread.turn.complete',
               sessionId,
@@ -574,7 +596,8 @@ export class ProviderRuntime {
               ...(!compaction && event.finalResponse ? { finalResponse: event.finalResponse } : {}),
               ...(event.providerTurnId ? { providerTurnId: event.providerTurnId } : {}),
               ...(event.contextCompacted ? { contextCompacted: true, ...(event.contextCompaction ? { contextCompaction: event.contextCompaction } : {}) } : {}),
-              ...(event.contextUsage ? { contextUsage: event.contextUsage } : {}),
+              ...(contextUsage ? { contextUsage } : {}),
+              ...(handoffDeferred ? { handoffDeferredThroughTurnId: returning?.throughTurnId ?? 0 } : {}),
             })
             break
 

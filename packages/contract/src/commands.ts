@@ -212,7 +212,7 @@ export type InternalCommand =
   | { type: 'thread.composer.submit', intent: Extract<ClientCommand, { type: 'session.turn.start' | 'session.queue.add' | 'session.handoff' }>, attachments?: ComposerAttachment[], resumeCodexSession?: true }
   | ({ type: 'thread.input.answer', sessionId: number, requestId: string, attachments: QuestionAttachment[] } & InputResponse)
   | { type: 'thread.turn.context-usage', sessionId: number, turnId: number, usage: ProviderContextUsage }
-  | { type: 'thread.turn.complete', finalResponse?: string, sessionId: number, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage }
+  | { type: 'thread.turn.complete', finalResponse?: string, sessionId: number, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage, handoffDeferredThroughTurnId?: number }
   | { type: 'thread.fork.finished', sessionId: number, providerSessionId: string, copiedProviderTurnIds?: Record<string, string> }
   | { type: 'thread.fork.portable', sessionId: number }
   | { type: 'thread.fork.failed', sessionId: number, message: string }

@@ -252,6 +252,7 @@ class CodexInstance implements ProviderInstance {
    * terminal event — emitting on arrival would produce two.
    */
   private turnError: string | null = null
+  private handoffDeferred = false
 
   constructor(private readonly config: DriverConfig) {}
 
@@ -635,6 +636,7 @@ class CodexInstance implements ProviderInstance {
               ...(finalResponse ? { finalResponse } : {}),
               ...(typeof providerTurnId === 'string' && providerTurnId ? { providerTurnId } : {}),
               ...(compaction ? { contextCompacted: true } : {}),
+              ...(this.handoffDeferred ? { handoffDeferred: true } : {}),
               ...(!compaction && context ? {
                 contextUsage: {
                   usedTokens: context.usedTokens,
@@ -703,6 +705,7 @@ class CodexInstance implements ProviderInstance {
     this.usage = { tokensIn: 0, tokensOut: 0 }
     this.contextUsage = undefined
     this.turnError = null
+    this.handoffDeferred = false
     this.inputs.clear()
     this.cancelMcpConsents()
 
@@ -784,7 +787,10 @@ class CodexInstance implements ProviderInstance {
       if (queue.closed || this.queue !== queue) return
       // Unknown method means the request was never applied. Other errors can
       // leave history partially imported, so retry only in a fresh thread.
-      if (injection.error?.code === -32601) text = input.historicalContext.inlinePrompt
+      if (injection.error?.code === -32601) {
+        if (input.deferInlineHistory) this.handoffDeferred = true
+        else text = input.historicalContext.inlinePrompt
+      }
       else if (injection.error || injection.transportError || injection.result === undefined) {
         queue.finish({ type: 'error', message: 'Codex could not confirm the history transfer. Send again to retry in a fresh conversation.' })
         return

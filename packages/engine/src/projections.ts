@@ -49,7 +49,7 @@ export interface SessionState {
   providerSessionId: string
   /** Last confirmed native conversation and coverage for each provider account. */
   providerConversations?: Record<string, ProviderConversation>
-  handoff?: { afterTurnId: number, pending: boolean, resumeNative?: true }
+  handoff?: { afterTurnId: number, pending: boolean, resumeNative?: true, deferredTurnId?: number }
   fork?: ForkSource & { state: 'pending' | 'ready' | 'failed', nativeSessionId?: string, error?: string }
   pullRequest?: PullRequestCheckout
   linkedPullRequests?: RepositoryPullRequest[]
@@ -1053,7 +1053,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
           const { driverKind } = session
           const nativeBoundary = driverKind === 'codex'
             || ((driverKind === 'claude' || driverKind === 'kiro' || driverKind === 'pi') && typeof p.providerTurnId === 'string' && Boolean(p.providerTurnId))
-          if (nativeBoundary && isForkableResponse(t)) {
+          if (nativeBoundary && p.handoffDeferredThroughTurnId === undefined && isForkableResponse(t)) {
             t.nativeFork = {
               driverKind,
               providerSessionId: session.providerSessionId,
@@ -1063,13 +1063,19 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
           session.providerConversations ??= {}
           session.providerConversations[providerConversationKey(session)] = {
             providerSessionId: session.providerSessionId,
-            throughTurnId: t.id,
+            throughTurnId: p.handoffDeferredThroughTurnId ?? t.id,
             ...(p.contextUsage ? {
               context: { usage: p.contextUsage, reportedAt: event.at, model: session.model, serviceTier: session.codexTurnOptions?.serviceTier },
             } : {}),
           }
         }
-        if (session.handoff && p.turnId > session.handoff.afterTurnId) session.handoff.pending = false
+        if (session.handoff && p.turnId > session.handoff.afterTurnId) {
+          if (p.handoffDeferredThroughTurnId !== undefined) session.handoff.deferredTurnId = p.turnId
+          else {
+            session.handoff.pending = false
+            delete session.handoff.deferredTurnId
+          }
+        }
         if (p.providerTurnId) t.providerTurnId = p.providerTurnId
         t.tokensIn = p.tokensIn
         t.tokensOut = p.tokensOut
