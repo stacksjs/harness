@@ -161,7 +161,7 @@ export class ClaudeInstance implements ProviderInstance {
         }
       }
       approval = { sessionRules, choices }
-      event = { type: 'approval-request', requestId, toolName: label, args: input, choices }
+      event = { type: 'approval-request', requestId, toolName: label, args: input, choices, supportsFeedback: true }
     }
 
     return new Promise<PermissionResult>((resolve) => {

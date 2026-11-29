@@ -26,7 +26,8 @@ interface ApprovalState {
   detail?: string
   choices?: ToolApprovalChoice[]
   connector?: ConnectorApproval
-  outcome?: ApprovalSelection | 'expired'
+  supportsFeedback?: true
+  outcome?: (ApprovalSelection & { feedback?: string }) | 'expired'
 }
 
 interface ProviderConversation {
@@ -425,6 +426,7 @@ function settleApproval(approval: ApprovalState, outcome: NonNullable<ApprovalSt
   approval.outcome = outcome
   delete approval.choices
   delete approval.connector
+  delete approval.supportsFeedback
 }
 
 function clearTurnRequests(session: SessionState): void {
@@ -1160,6 +1162,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.detail ? { detail: p.detail } : {}),
         ...(p.choices ? { choices: p.choices } : {}),
         ...(p.connector ? { connector: p.connector } : {}),
+        ...(p.supportsFeedback ? { supportsFeedback: true } : {}),
       }
       active.approvals ??= []
       active.approvals.push(request)
@@ -1173,7 +1176,11 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       const index = session.pendingApprovals.findIndex(request => request.approvalId === p.approvalId)
       if (index === -1) break
       const [request] = session.pendingApprovals.splice(index, 1)
-      settleApproval(request!, { decision: p.decision, scope: p.scope, ...(p.choiceId === undefined ? {} : { choiceId: p.choiceId }) })
+      settleApproval(request!, {
+        decision: p.decision, scope: p.scope,
+        ...(p.choiceId === undefined ? {} : { choiceId: p.choiceId }),
+        ...(p.feedback === undefined ? {} : { feedback: p.feedback }),
+      })
       syncTurnWaitingState(session)
       break
     }

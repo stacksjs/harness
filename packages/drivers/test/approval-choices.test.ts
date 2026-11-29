@@ -159,3 +159,31 @@ it.each([true, false])('applies only Claude’s suggested tool rules when eligib
     await instance.stop()
   }
 })
+
+it('passes feedback to Claude as the denial message without interrupting the turn', async () => {
+  const answer = Promise.withResolvers<unknown>()
+  const abort = new AbortController()
+  const instance = new ClaudeInstance({ workspacePath: tmpdir() }, ({ options }) => {
+    const control = options as Options
+    const stream = (async function* () {
+      const result = await control.canUseTool!('Read', { file_path: 'draft.txt' }, { signal: abort.signal, toolUseID: 'draft-read' })
+      answer.resolve(result)
+      yield { type: 'result', subtype: 'success', usage: {} }
+    })()
+    return Object.assign(stream, { close() {} }) as unknown as Query
+  })
+  try {
+    const events = instance.startTurn({ text: 'Review the sample' })[Symbol.asyncIterator]()
+    const request = (await events.next()).value
+    if (request?.type !== 'approval-request') throw new Error('The SDK did not request an approval.')
+    expect(request.supportsFeedback).toBe(true)
+    await instance.respondApproval(request.requestId, false, 'Read public.txt instead.', { decision: 'denied', scope: 'once', choiceId: 'deny' })
+    expect(await answer.promise).toEqual({
+      behavior: 'deny', message: 'Read public.txt instead.', toolUseID: 'draft-read', decisionClassification: 'user_reject',
+    })
+    expect((await events.next()).value).toMatchObject({ type: 'turn-complete' })
+  }
+  finally {
+    await instance.stop()
+  }
+})

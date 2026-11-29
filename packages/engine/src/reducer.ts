@@ -1465,6 +1465,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           ...(detail && detail !== command.toolName ? { detail } : {}),
           ...(command.choices ? { choices: command.choices } : {}),
           ...(command.connector ? { connector: command.connector } : {}),
+          ...(command.supportsFeedback === true && !command.connector ? { supportsFeedback: true } : {}),
         },
       }]
     }
@@ -1572,6 +1573,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const decision = cancelled ? 'cancelled' : command.decision
       const scope = cancelled ? 'once' : command.scope
       let choiceId: string | undefined
+      let feedback: string | undefined
       if (!cancelled) {
         if (request.connector) {
           if (command.choiceId !== undefined || !request.connector.choices.some(choice => choice.decision === decision && choice.scope === scope))
@@ -1586,6 +1588,13 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           throw new InvalidCommand('Invalid approval decision.')
         }
       }
+      if (!cancelled && command.feedback !== undefined) {
+        if (!request.supportsFeedback || decision !== 'denied' || scope !== 'once')
+          throw new InvalidCommand('This approval does not accept feedback for that choice.')
+        if (typeof command.feedback !== 'string' || !command.feedback.trim() || command.feedback.length > 16_384 || command.feedback.includes('\0'))
+          throw new InvalidCommand('Enter feedback of 1 to 16,384 characters.')
+        feedback = command.feedback.trim()
+      }
       return [{
         sessionId: command.sessionId,
         commandId,
@@ -1596,6 +1605,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           decision,
           scope,
           ...(choiceId === undefined ? {} : { choiceId }),
+          ...(feedback === undefined ? {} : { feedback }),
         },
       }]
     }

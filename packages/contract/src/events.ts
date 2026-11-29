@@ -151,8 +151,8 @@ export type EventPayload =
   | { type: 'assistant.delta', turnId: number, text: string }
   | { type: 'tool.call.began', turnId: number, callId: string, toolName: string }
   | { type: 'tool.call.ended', turnId: number, callId: string, ok: boolean }
-  | { type: 'approval.requested', approvalId: number, turnId?: number, requestId: string, toolName: string, detail?: string, choices?: ToolApprovalChoice[], connector?: ConnectorApproval }
-  | ({ type: 'approval.resolved', approvalId: number } & ApprovalSelection)
+  | { type: 'approval.requested', approvalId: number, turnId?: number, requestId: string, toolName: string, detail?: string, choices?: ToolApprovalChoice[], connector?: ConnectorApproval, supportsFeedback?: true }
+  | ({ type: 'approval.resolved', approvalId: number, feedback?: string } & ApprovalSelection)
   | { type: 'input.requested', requestId: string, turnId: number, questions: InputQuestion[] }
   | { type: 'input.resolved', requestId: string, turnId: number, outcome: 'answered' | 'declined' | 'interrupted', attachments?: QuestionAttachment[] }
   /** `vcsRef` is the dangling commit holding the snapshot; see server/checkpoint.ts. */

@@ -1200,13 +1200,13 @@ export class ProviderRuntime {
   }
 
   /** Route a client's decision back to the provider callback that is blocked. */
-  async respondApproval(sessionId: number, approvalId: number, choice: ApprovalSelection): Promise<void> {
+  async respondApproval(sessionId: number, approvalId: number, choice: ApprovalSelection, feedback?: string): Promise<void> {
     const running = this.sessions.get(sessionId)
     if (!running) return
     const requestId = running.approvals.get(approvalId)
     if (!requestId) return
     running.approvals.delete(approvalId)
-    await running.instance.respondApproval(requestId, choice.decision === 'allowed', undefined, choice)
+    await running.instance.respondApproval(requestId, choice.decision === 'allowed', feedback, choice)
   }
 
   async respondInput(sessionId: number, requestId: string, response: InputResponse): Promise<void> {

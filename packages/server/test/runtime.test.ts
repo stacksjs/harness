@@ -4128,6 +4128,79 @@ describe('approvals round-trip through the socket', () => {
     client.close()
   })
 
+  it('routes feedback to a single pending approval without starting a second turn', async () => {
+    const done = Promise.withResolvers<void>()
+    const feedbackDelivered = Promise.withResolvers<void>()
+    const replies: Array<{ requestId: string, allow: boolean, reason?: string }> = []
+    const driver: Driver = {
+      kind: 'claude',
+      async probe() { return { status: 'ready' } },
+      async create() {
+        return {
+          async *startTurn() {
+            yield { type: 'approval-request', requestId: 'with-feedback', toolName: 'Read', args: {}, supportsFeedback: true }
+            yield { type: 'approval-request', requestId: 'plain', toolName: 'Read', args: {} }
+            await done.promise
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+          async respondApproval(requestId, allow, reason) {
+            replies.push({ requestId, allow, reason })
+            if (requestId === 'with-feedback') feedbackDelivered.resolve()
+            if (requestId === 'plain') done.resolve()
+          },
+          async interrupt() { done.resolve() },
+          async stop() { done.resolve() },
+        }
+      },
+    }
+    harness = await serve({ port, databasePath: join(dir, 'test.sqlite'), resolveDriver: () => driver })
+    const url = `ws://127.0.0.1:${port}/ws`
+    const first = await Client.connect(url)
+    const second = await Client.connect(url)
+    try {
+      const { sessionId } = await bootstrap(first)
+      first.send({ t: 'dispatch', envelope: { id: 'feedback-turn', at: 5, command: { type: 'session.turn.start', sessionId, text: 'Review the fixture' } } })
+      const feedbackRequest = await first.waitFor('approval.requested', 3000, event => event.requestId === 'with-feedback')
+      const plainRequest = await first.waitFor('approval.requested', 3000, event => event.requestId === 'plain')
+      expect(feedbackRequest.supportsFeedback).toBe(true)
+      expect(plainRequest.supportsFeedback).toBeUndefined()
+      second.send({ t: 'subscribe', sessionId })
+      expect(await second.waitFor('approval.requested')).toEqual(feedbackRequest)
+
+      const send = (client: Client, id: string, approvalId: number, decision: string, feedback?: unknown) =>
+        client.send({ t: 'dispatch', envelope: { id, at: 6, command: {
+          type: 'session.approval.respond', sessionId, approvalId, decision, scope: 'once', feedback,
+        } } })
+      send(first, 'unsupported-feedback', plainRequest.approvalId, 'denied', 'Use another fixture.')
+      expect(await first.waitForRejection('unsupported-feedback')).toMatchObject({ message: 'This approval does not accept feedback for that choice.' })
+      send(first, 'allow-feedback', feedbackRequest.approvalId, 'allowed', 'Use another fixture.')
+      expect(await first.waitForRejection('allow-feedback')).toMatchObject({ message: 'This approval does not accept feedback for that choice.' })
+      send(first, 'empty-feedback', feedbackRequest.approvalId, 'denied', '   ')
+      expect(await first.waitForRejection('empty-feedback')).toMatchObject({ message: 'Enter feedback of 1 to 16,384 characters.' })
+      expect(replies).toHaveLength(0)
+
+      send(second, 'approval-feedback', feedbackRequest.approvalId, 'denied', '  Read the public fixture instead.  ')
+      expect(await first.waitFor('approval.resolved')).toMatchObject({
+        approvalId: feedbackRequest.approvalId, decision: 'denied', scope: 'once', feedback: 'Read the public fixture instead.',
+      })
+      await feedbackDelivered.promise
+      send(first, 'late-choice', feedbackRequest.approvalId, 'allowed')
+      expect(await first.waitForRejection('late-choice')).toMatchObject({ message: 'This approval is no longer pending.' })
+      expect(replies).toEqual([{ requestId: 'with-feedback', allow: false, reason: 'Read the public fixture instead.' }])
+      const session = harness.engine.current.sessions.get(sessionId)!
+      expect(session.pendingApprovals.map(request => request.approvalId)).toEqual([plainRequest.approvalId])
+      expect(session.turns).toHaveLength(1)
+      send(first, 'plain-denial', plainRequest.approvalId, 'denied')
+      expect(await second.waitFor('turn.completed')).toBeTruthy()
+      expect(replies).toHaveLength(2)
+    }
+    finally {
+      done.resolve()
+      first.close()
+      second.close()
+    }
+  })
+
   it('replays an outstanding approval to replacement clients and accepts one decision', async () => {
     const gate = Promise.withResolvers<void>()
     const choices = [

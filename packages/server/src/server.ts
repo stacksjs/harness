@@ -1991,7 +1991,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const { decision, scope, choiceId } = resolution
         await runtime.respondApproval(command.sessionId, command.approvalId, {
           decision, scope, ...(choiceId === undefined ? {} : { choiceId }),
-        })
+        }, resolution.feedback)
       }
       return
     }

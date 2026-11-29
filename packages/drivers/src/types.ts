@@ -27,7 +27,7 @@ export type ProviderEvent =
   | { type: 'assistant-delta', text: string }
   | { type: 'tool-call-begin', callId: string, toolName: string, args: unknown }
   | { type: 'tool-call-end', callId: string, ok: boolean }
-  | { type: 'approval-request', requestId: string, toolName: string, args: unknown, detail?: string, choices?: ToolApprovalChoice[], connector?: ConnectorApproval }
+  | { type: 'approval-request', requestId: string, toolName: string, args: unknown, detail?: string, choices?: ToolApprovalChoice[], connector?: ConnectorApproval, supportsFeedback?: true }
   | { type: 'approval-cancelled', requestId: string }
   | { type: 'input-request', requestId: string, questions: InputQuestion[] }
   | { type: 'input-cancelled', requestId: string }
