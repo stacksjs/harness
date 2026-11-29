@@ -162,17 +162,18 @@ async function* files(root: string, walker: HistoryFileWalker, depth = 0): Async
   }
 }
 
-async function* lines(path: string, walker: HistoryFileWalker): AsyncGenerator<string> {
+export async function* readNativeHistoryLines(path: string, walker: HistoryFileWalker, maxBytes = Infinity): AsyncGenerator<string> {
   // The final component must still be a regular file when opened. Native
   // transcripts are untrusted input and can change while a scan is running.
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = await file.stat()
-    if (!stat.isFile()) return
+    if (!stat.isFile() || stat.size === 0) return
+    const size = Math.min(stat.size, maxBytes)
     const decoder = new StringDecoder('utf8')
     let line = ''
     let skipping = false
-    for await (const chunk of file.createReadStream({ autoClose: false, end: Math.max(0, stat.size - 1) })) {
+    for await (const chunk of file.createReadStream({ autoClose: false, end: size - 1 })) {
       const parts = decoder.write(chunk).split('\n')
       for (let i = 0; i < parts.length; i++) {
         if (!skipping) {
@@ -190,7 +191,8 @@ async function* lines(path: string, walker: HistoryFileWalker): AsyncGenerator<s
         }
       }
     }
-    if (!skipping && line) yield line + decoder.end()
+    if (size < stat.size) walker.incomplete = true
+    else if (!skipping && line) yield line + decoder.end()
   }
   finally { await file.close() }
 }
@@ -224,7 +226,7 @@ export async function scanNativeUsage(provider: HistoryProvider, home: string, s
       const parse = provider === 'codex' ? codexRecords() : claudeRecord
       try {
         if (await realpath(path) !== path) continue
-        for await (const line of lines(path, walker)) {
+        for await (const line of readNativeHistoryLines(path, walker)) {
           if (!line.trim()) continue
           let row
           try { row = object(JSON.parse(line)) }

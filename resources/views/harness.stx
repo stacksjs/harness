@@ -1126,21 +1126,45 @@ defineClientPayload({
       <div class="flex flex-col gap-2">
         <label for="project-folder" class="text-[13px] font-medium">Folder path</label>
         <div class="flex gap-2">
-          <input id="project-folder" data-project-path ref="projectPathBox" type="text" required autocomplete="off" spellcheck="false" :disabled="projectBusy()" class="px-3 py-2 w-full min-w-0 font-mono text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-[8px] dark:border-white/20" />
+          <input id="project-folder" data-project-path ref="projectPathBox" type="text" required autocomplete="off" spellcheck="false" :disabled="projectBusy()" @input="changeProjectPath" class="px-3 py-2 w-full min-w-0 font-mono text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-[8px] dark:border-white/20" />
           <button type="button" data-project-browse hidden :hidden="!hasFolderPicker()" :disabled="projectBusy()" @click="browseProject" class="px-3 text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Browse</button>
         </div>
       </div>
+      @if(projectCloneAllowed)
+        <section class="flex flex-col gap-2" aria-label="Recent folders">
+          <div class="flex gap-2 items-center min-h-11">
+            <h3 :if="projectHistoryState() === 'ready'" class="me-auto font-medium text-[13px]">Recent folders</h3>
+            <button type="button" :aria-disabled="projectBusy() || projectHistoryState() === 'loading' ? 'true' : null" :aria-label="projectHistoryState() === 'ready' ? 'Refresh recent folders' : null" :text="projectHistoryState() === 'ready' ? 'Refresh' : 'Find recent folders'" @click="loadRecentProjects" class="min-h-11 text-[13px] underline underline-offset-4">Find recent folders</button>
+          </div>
+          <p role="status" :if="projectHistoryState() === 'loading'" class="text-[13px] text-neutral-600 dark:text-neutral-300">Checking agent history…</p>
+          <p role="alert" :if="projectHistoryState() === 'failed'" class="text-[13px] text-red-700 dark:text-red-300">Could not read recent folders. Try again or enter a path.</p>
+          <div :if="projectHistoryState() === 'ready'" class="min-w-0">
+            <p role="status" :if="!recentProjectChoices().length" class="text-[13px] text-neutral-600 dark:text-neutral-300">No recent folders found.</p>
+            <ul :if="recentProjectChoices().length" data-project-recent-list class="overflow-y-auto m-0 p-0 max-h-48 list-none border border-black/10 rounded-[8px] dark:border-white/15">
+              <li :for="folder in recentProjectChoices()" :key="folder.path">
+                <button type="button" :disabled="projectBusy()" :aria-label="'Use folder ' + folder.name" :aria-description="folder.path" :title="folder.path" @click="chooseRecentProject(folder.path)" class="flex flex-col gap-0.5 px-3 py-2 min-h-11 w-full text-start hover:bg-black/5 dark:hover:bg-white/10">
+                  <span class="w-full font-medium text-[13px] truncate" :text="folder.name"></span>
+                  <span class="w-full font-mono text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="folder.path"></span>
+                </button>
+              </li>
+            </ul>
+            <p role="status" :if="projectHistoryIncomplete()" class="mt-2 text-[12px] text-neutral-600 dark:text-neutral-300">Some history was skipped.</p>
+          </div>
+        </section>
+      @endif
       <label class="flex gap-2 items-start text-[13px]">
         <input data-project-trust-checkbox ref="projectTrustBox" type="checkbox" :disabled="projectBusy()" class="mt-[3px] accent-neutral-900 dark:accent-neutral-100" />
         <span>Trust this folder for agent sessions</span>
       </label>
       <p data-project-error role="alert" :text="projectError()" :hidden="!projectError()" hidden class="text-[13px] text-red-700 dark:text-red-300"></p>
-      <div class="flex flex-wrap gap-2 justify-end">
+      <div class="flex flex-wrap gap-2 items-center justify-end">
         @if(projectCloneAllowed)
           <button type="button" :disabled="projectBusy()" @click="openProjectClone(null)" class="me-auto px-2 h-9 text-[13px] underline underline-offset-4">Clone a repository</button>
         @endif
-        <button type="button" :disabled="projectBusy()" @click="closeProjectPicker" class="px-3 h-9 text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Cancel</button>
-        <button type="submit" data-project-submit :disabled="projectBusy()" :text="projectBusy() ? 'Adding…' : 'Add project'" class="px-3 h-9 text-[13px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-[8px]">Add project</button>
+        <div class="flex gap-2">
+          <button type="button" :disabled="projectBusy()" @click="closeProjectPicker" class="px-3 h-9 text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Cancel</button>
+          <button type="submit" data-project-submit :disabled="projectBusy()" :text="projectBusy() ? 'Adding…' : 'Add project'" class="px-3 h-9 text-[13px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-[8px]">Add project</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -2632,6 +2656,9 @@ defineClientPayload({
   const startPending = state(false)
   const projectBusy = state(false)
   const projectError = state('')
+  const projectHistoryState = state('idle')
+  const recentProjectChoices = state([])
+  const projectHistoryIncomplete = state(false)
   const gitInitialized = state(false)
   const visibleProfile = state(activeProfile)
   const nativeDesktop = useNativeDesktop()
@@ -4034,6 +4061,45 @@ defineClientPayload({
   }
 
   let projectPickerTrigger = null
+  let projectHistoryRequest = null
+
+  function resetProjectTrust() {
+    if (projectTrust.current) projectTrust.current.checked = false
+  }
+
+  function changeProjectPath() {
+    projectError.set('')
+    resetProjectTrust()
+  }
+
+  function chooseRecentProject(path) {
+    if (!projectPath.current || projectBusy()) return
+    projectPath.current.value = path
+    changeProjectPath()
+    projectPath.current.focus()
+  }
+
+  async function loadRecentProjects() {
+    if (!projectCloneAllowed || projectBusy() || projectHistoryState() === 'loading') return
+    const request = new AbortController()
+    projectHistoryRequest = request
+    projectHistoryState.set('loading')
+    try {
+      const response = await fetch('/projects/recent', { signal: request.signal })
+      if (!response.ok) throw new Error('Recent folders are unavailable.')
+      const snapshot = await response.json()
+      if (request.signal.aborted) return
+      recentProjectChoices.set(snapshot.projects)
+      projectHistoryIncomplete.set(snapshot.incomplete)
+      projectHistoryState.set('ready')
+    }
+    catch {
+      if (!request.signal.aborted) projectHistoryState.set('failed')
+    }
+    finally {
+      if (projectHistoryRequest === request) projectHistoryRequest = null
+    }
+  }
 
   function openProjectPicker(event) {
     const dialog = projectDialog.current
@@ -4041,13 +4107,17 @@ defineClientPayload({
     projectPickerTrigger = workspaceActionsOpen() ? workspaceActionsToggle.current : event?.currentTarget ?? null
     workspaceActionsOpen.set(false)
     projectError.set('')
+    projectHistoryState.set('idle')
+    recentProjectChoices.set([])
+    projectHistoryIncomplete.set(false)
     if (projectPath.current) projectPath.current.value = ''
-    if (projectTrust.current) projectTrust.current.checked = false
+    resetProjectTrust()
     dialog.showModal()
     projectPath.current?.focus()
   }
 
   function closeProjectPicker() {
+    projectHistoryRequest?.abort()
     projectDialog.current?.close()
     projectPickerTrigger?.focus()
     projectPickerTrigger = null
@@ -4067,8 +4137,8 @@ defineClientPayload({
         properties: ['openDirectory'],
       })
       const path = selection?.filePaths?.[0]
-      if (!selection?.canceled && typeof path === 'string' && projectPath.current)
-        projectPath.current.value = path
+      if (!selection?.canceled && typeof path === 'string' && projectDialog.current?.open)
+        chooseRecentProject(path)
     }
     catch {
       projectError.set('Could not open the folder picker. You can enter the path above.')

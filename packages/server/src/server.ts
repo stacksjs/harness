@@ -639,6 +639,54 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
   const nativeUsage = new NativeUsageHistory()
 
+  function defaultHistoryHome(provider: HistoryProvider): string {
+    const variable = provider === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'
+    const home = options.usageHistoryHomes?.[provider] ?? process.env[variable]?.trim()
+    return home ? providerConfigPath(process.cwd(), home) : join(homedir(), '.' + provider)
+  }
+
+  function* savedHistoryHomes() {
+    for (const profile of engine.current.profiles.values()) {
+      const projects = profile.workspaceIds.flatMap(id => {
+        const workspace = engine.current.workspaces.get(id)
+        return workspace?.trusted && !workspace.scratch ? [workspace.path] : []
+      })
+      for (const workspacePath of projects.length ? projects : [tmpdir()]) {
+        for (const { kind, launch } of savedProviders.list(profile.id, workspacePath)) {
+          const home = launch.codexSharedHome ?? launch.home
+          if (home && !launch.chatGptClientId) yield { kind, home, profile: profile.id }
+        }
+      }
+    }
+  }
+
+  async function scanProjectHistory() {
+    const { recentProjects } = await import('./recent-projects')
+    const codex = defaultHistoryHome('codex')
+    const piHome = process.env.PI_CODING_AGENT_DIR?.trim()
+    const piSessions = process.env.PI_CODING_AGENT_SESSION_DIR?.trim()
+    const registered = new Set([...engine.current.workspaces.values()].map(workspace => workspace.path))
+    const claudeDirectories = new Set([join(defaultHistoryHome('claude'), 'projects')])
+    const codexDirectories = new Set([join(codex, 'sessions'), join(codex, 'archived_sessions')])
+    const piDirectories = new Set([piSessions
+      ? providerConfigPath(process.cwd(), piSessions)
+      : join(piHome ? providerConfigPath(process.cwd(), piHome) : join(homedir(), '.pi', 'agent'), 'sessions')])
+    for (const { kind, home } of savedHistoryHomes()) {
+      if (kind === 'claude') claudeDirectories.add(join(home, 'projects'))
+      else if (kind === 'codex') {
+        codexDirectories.add(join(home, 'sessions'))
+        codexDirectories.add(join(home, 'archived_sessions'))
+      }
+      else if (kind === 'pi' && !piSessions) piDirectories.add(join(home, 'sessions'))
+    }
+    return recentProjects([
+      { provider: 'claude', directories: [...claudeDirectories] },
+      { provider: 'codex', directories: [...codexDirectories] },
+      { provider: 'pi', directories: [...piDirectories] },
+    ], registered)
+  }
+  let projectHistory: ReturnType<typeof scanProjectHistory> | undefined
+
   async function readUsageHistory(params: URLSearchParams, now: number): Promise<NativeUsageFeed[]> {
     if (params.get('metric') === 'limits') return []
     const requestedProvider = params.get('provider')
@@ -649,22 +697,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       candidates.push({ provider, home, profile })
     }
     for (const provider of historyProviders) {
-      const variable = provider === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'
-      const home = options.usageHistoryHomes?.[provider] ?? process.env[variable]?.trim()
-      add(provider, home ? providerConfigPath(process.cwd(), home) : join(homedir(), '.' + provider))
+      add(provider, defaultHistoryHome(provider))
     }
-    for (const profile of engine.current.profiles.values()) {
-      const projects = profile.workspaceIds.flatMap(id => {
-        const workspace = engine.current.workspaces.get(id)
-        return workspace?.trusted && !workspace.scratch ? [workspace.path] : []
-      })
-      for (const workspacePath of projects.length ? projects : [tmpdir()]) {
-        for (const { kind, launch } of savedProviders.list(profile.id, workspacePath)) {
-          const home = launch.codexSharedHome ?? launch.home
-          if ((kind === 'claude' || kind === 'codex') && home && !launch.chatGptClientId)
-            add(kind, home, profile.id)
-        }
-      }
+    for (const { kind, home, profile } of savedHistoryHomes()) {
+      if (kind === 'claude' || kind === 'codex') add(kind, home, profile)
     }
     const homes = new Map<string, { provider: HistoryProvider, home: string, shared: boolean, profiles: Set<number> }>()
     await Promise.all(candidates.map(async ({ provider, home, profile }) => {
@@ -2631,6 +2667,20 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           || site === 'cross-site' || site === 'same-site')
           return new Response(null, { status: 403, headers: { 'cache-control': 'no-store' } })
         return projectClones.handle(request, url, profile => engine.current.profiles.has(profile))
+      }
+
+      if (url.pathname === '/projects/recent') {
+        const headers = { 'cache-control': 'private, no-store' }
+        const site = request.headers.get('sec-fetch-site')
+        if (!canUseHostPrivileges(request, url) || !isLoopbackHost(srv.requestIP(request)?.address ?? '')
+          || site === 'cross-site' || site === 'same-site')
+          return new Response(null, { status: 403, headers })
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+        projectHistory ??= scanProjectHistory().finally(() => { projectHistory = undefined })
+        return projectHistory.then(
+          results => Response.json(results, { headers }),
+          () => Response.json({ error: 'Could not read recent folders.' }, { status: 503, headers }),
+        )
       }
 
       if (url.pathname === '/prompt-link/pull-request')

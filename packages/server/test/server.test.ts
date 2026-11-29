@@ -2561,6 +2561,28 @@ describe('repository cloning', () => {
   })
 })
 
+describe('recent native project history', () => {
+  it('keeps the host history endpoint unavailable to paired devices and accepts only reads', async () => {
+    const databasePath = join(dir, 'recent-projects.sqlite')
+    prepareDatabase(databasePath)
+    const remote = await serve({ port: 0, remote: true, databasePath, localTokenPath: join(dir, 'recent-token') })
+    try {
+      const base = 'http://127.0.0.1:' + remote.server.port
+      const pair = await fetch(base + '/pair', {
+        method: 'POST', redirect: 'manual',
+        body: new URLSearchParams({ code: remote.access!.openPairing().code, name: 'Recent folder fixture' }),
+      })
+      const cookie = pair.headers.get('set-cookie')!.split(';')[0]!
+      const path = base + '/projects/recent'
+      expect((await fetch(path, { headers: { cookie } })).status).toBe(403)
+      const headers = { authorization: 'Bearer ' + remote.access!.localToken }
+      expect((await fetch(path, { headers: { ...headers, 'sec-fetch-site': 'same-site' } })).status).toBe(403)
+      expect((await fetch(path, { method: 'POST', headers })).status).toBe(405)
+    }
+    finally { remote.stop() }
+  })
+})
+
 describe('pull request links', () => {
   it.skipIf(process.platform === 'win32')('fetches a pinned PR after confirmation and reopens it after restart', async () => {
     const fixture = fixtureGitRepository(dir)
