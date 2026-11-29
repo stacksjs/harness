@@ -149,7 +149,7 @@ export function checkpointReviewRepositories(start?: CheckpointState, end?: Chec
 }
 
 interface NativeForkTarget {
-  driverKind: 'claude' | 'codex' | 'kiro'
+  driverKind: 'claude' | 'codex' | 'kiro' | 'pi'
   providerSessionId: string
   providerInstanceId?: number
 }
@@ -655,7 +655,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         }
         for (const turn of session.turns) {
           if (!turn.nativeFork) continue
-          if (turn.nativeFork.driverKind === 'claude' || turn.nativeFork.driverKind === 'kiro') {
+          if (turn.nativeFork.driverKind !== 'codex') {
             const copiedId = turn.providerTurnId && p.copiedProviderTurnIds?.[turn.providerTurnId]
             if (!copiedId) {
               delete turn.nativeFork
@@ -1052,7 +1052,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         if (session.providerSessionId) {
           const { driverKind } = session
           const nativeBoundary = driverKind === 'codex'
-            || ((driverKind === 'claude' || driverKind === 'kiro') && typeof p.providerTurnId === 'string' && Boolean(p.providerTurnId))
+            || ((driverKind === 'claude' || driverKind === 'kiro' || driverKind === 'pi') && typeof p.providerTurnId === 'string' && Boolean(p.providerTurnId))
           if (nativeBoundary && isForkableResponse(t)) {
             t.nativeFork = {
               driverKind,

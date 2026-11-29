@@ -1,14 +1,15 @@
 import type { ApprovalSelection, InputAnswer, InputQuestion, ProviderCompaction, ProviderContextUsage } from '@harness/contract'
 import type { PiRecord } from './pi-rpc'
-import type { DriverConfig, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
+import type { DriverConfig, ForkInput, ForkResult, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
 import { validInputAnswers } from '@harness/contract'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { EventQueue } from './event-queue'
 import { isPiDialog, piConfirmationChoices, readPiDialog } from './pi-dialog'
 import { piBinary, piEnvironment } from './pi-discovery'
+import { activePiBranch, lastPiEntryId, piForkBoundary } from './pi-history'
 import { PiConnection, piRecord } from './pi-rpc'
 import { createPiToolPolicy } from './pi-tool-policy'
 import { PREVIEW_THREAD_ENV } from './preview-owner'
@@ -23,6 +24,7 @@ interface PiProcess {
   appliedModel?: string
   appliedThinking?: string
   contextWindow?: number
+  forkBoundary?: string
 }
 
 type PendingDialog = (
@@ -40,6 +42,7 @@ interface PiTurn {
   bound: boolean
   finalizing: boolean
   modelFailed: boolean
+  assistantResponded?: true
   compacting: boolean
   manualCompaction?: true
   compaction?: ProviderCompaction
@@ -72,6 +75,7 @@ function modelId(state: PiRecord | undefined): string | undefined {
 /** A persistent Pi subprocess using its native session file and blocking tool hook. */
 export class PiSession implements ProviderInstance {
   private child?: PiProcess
+  private forkConnection?: PiConnection
   private closing?: Promise<void>
   private turn?: PiTurn
   private disposed = false
@@ -205,6 +209,71 @@ export class PiSession implements ProviderInstance {
     })
   }
 
+  async fork(input: ForkInput): Promise<ForkResult | null> {
+    if (this.disposed || this.turn || this.forkConnection) throw new Error('Pi is already working or has stopped.')
+    const { providerSessionId: source, providerTurnId: target } = input
+    if (!target || sessionFile({ sessionFile: source }) !== source) return null
+    const origin = await this.forkOrigin(source)
+    if (!origin) return null
+    const cwd = await realpath(this.config.workspacePath)
+    if (this.disposed || this.turn || this.forkConnection) throw new Error('Pi stopped while preparing the fork.')
+    const copying = origin !== cwd
+    const connection = new PiConnection({
+      binary: piBinary(this.config),
+      args: ['--mode', 'rpc', copying ? '--fork' : '--session', source,
+        '--no-tools', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files'],
+      cwd,
+      env: piEnvironment(this.config),
+    })
+    this.forkConnection = connection
+    try {
+      const opened = sessionFile(await connection.request('get_state'))
+      if (!opened || (copying ? opened === source : opened !== source))
+        throw new Error('Pi did not open the expected conversation for forking.')
+      const branch = activePiBranch(await connection.request('get_entries'))
+      const boundary = branch && piForkBoundary(branch, target)
+      if (!boundary) return null
+
+      if (boundary.before || !copying) {
+        const result = piRecord(boundary.before
+          ? await connection.request('fork', { entryId: boundary.before })
+          : await connection.request('clone'))
+        if (result?.cancelled !== false) throw new Error('Pi did not finish creating the fork.')
+      }
+      const destination = sessionFile(await connection.request('get_state'))
+      const copied = activePiBranch(await connection.request('get_entries'))
+      const confirmed = copied && piForkBoundary(copied, target)
+      if (!destination || destination === source || !copied || await this.forkOrigin(destination) !== cwd
+        || !confirmed || confirmed.before || confirmed.retained.length !== boundary.retained.length
+        || confirmed.retained.some((id, index) => id !== boundary.retained[index]))
+        throw new Error('Pi did not preserve the selected response in a separate conversation.')
+      if (this.disposed) throw new Error('Pi stopped before publishing the fork.')
+      const retained = new Set(copied.map(entry => entry.id))
+      return {
+        providerSessionId: destination,
+        copiedProviderTurnIds: Object.fromEntries((input.inheritedProviderTurnIds ?? [target])
+          .filter(id => retained.has(id)).map(id => [id, id])),
+      }
+    }
+    finally {
+      await connection.close()
+      if (this.forkConnection === connection) this.forkConnection = undefined
+    }
+  }
+
+  private async forkOrigin(path: string): Promise<string | null> {
+    try {
+      if (!(await stat(path)).isFile()) return null
+      const prefix = await Bun.file(path).slice(0, 65536).text()
+      const end = prefix.indexOf('\n')
+      if (end === -1) return null
+      const header = piRecord(JSON.parse(prefix.slice(0, end)))
+      if (header?.type !== 'session' || typeof header.cwd !== 'string' || !isAbsolute(header.cwd)) return null
+      return await realpath(header.cwd)
+    }
+    catch { return null }
+  }
+
   async stop(): Promise<void> {
     this.disposed = true
     const turn = this.turn
@@ -212,7 +281,7 @@ export class PiSession implements ProviderInstance {
       turn.interrupted = true
       this.finish(turn)
     }
-    await this.closeProcess(turn?.manualCompaction || turn?.compacting)
+    await Promise.all([this.closeProcess(turn?.manualCompaction || turn?.compacting), this.forkConnection?.close(true)])
   }
 
   private async runInProcess(providerSessionId: string | undefined, turn: PiTurn, run: (child: PiProcess, turn: PiTurn) => Promise<void>): Promise<void> {
@@ -338,8 +407,10 @@ export class PiSession implements ProviderInstance {
       case 'message_update': {
         this.reportLiveUsage(turn, child, tokenCount(piRecord(event.usage)?.totalTokens))
         const update = piRecord(event.assistantMessageEvent)
-        if (!turn.interrupted && update?.type === 'text_delta' && typeof update.delta === 'string')
+        if (!turn.interrupted && update?.type === 'text_delta' && typeof update.delta === 'string') {
+          if (update.delta.trim()) turn.assistantResponded = true
           turn.events.push({ type: 'assistant-delta', text: update.delta })
+        }
         break
       }
       case 'message_end': {
@@ -491,13 +562,27 @@ export class PiSession implements ProviderInstance {
     if (turn.interrupted) this.finish(turn)
     else if (turn.modelFailed || aborted) this.finish(turn, { type: 'error', message: 'Pi could not complete the response. Check its selected model and login.' })
     else {
-      const contextUsage = await this.contextUsage(turn)
+      const [contextUsage, providerTurnId] = await Promise.all([
+        this.contextUsage(turn), turn.assistantResponded ? this.captureForkBoundary() : undefined,
+      ])
       this.finish(turn, turn.interrupted ? undefined : {
         type: 'turn-complete', tokensIn: turn.tokensIn, tokensOut: turn.tokensOut, costMicros: turn.costMicros,
         ...(turn.compaction ? { contextCompacted: true, contextCompaction: turn.compaction } : {}),
         ...(contextUsage ? { contextUsage } : {}),
+        ...(providerTurnId ? { providerTurnId } : {}),
       })
     }
+  }
+
+  private async captureForkBoundary(): Promise<string | undefined> {
+    const child = this.child
+    if (!child) return
+    const cursor = await lastPiEntryId(child.sessionFile)
+    if (!cursor || cursor === child.forkBoundary) return
+    const listing = piRecord(await child.connection.request('get_entries', { since: cursor }, 3000).catch(() => undefined))
+    if (listing?.leafId !== cursor || !Array.isArray(listing.entries) || listing.entries.length) return
+    child.forkBoundary = cursor
+    return cursor
   }
 
   private bindPersistedSession(turn: PiTurn): void {

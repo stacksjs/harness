@@ -638,7 +638,7 @@ export class ProviderRuntime {
       if (current?.fork?.state !== 'pending' || current.navigation?.archivedAt
         || !this.options.engine.current.workspaces.get(current.workspaceId)?.trusted)
         throw new Error('The fork was interrupted. Return to the source response to try again.')
-      const inheritedProviderTurnIds = session.driverKind === 'claude' ? session.turns.flatMap(turn => (
+      const inheritedProviderTurnIds = session.driverKind === 'claude' || session.driverKind === 'pi' ? session.turns.flatMap(turn => (
         turn.nativeFork?.providerSessionId === fork.providerSessionId && turn.providerTurnId ? [turn.providerTurnId] : []
       )) : undefined
       const destination = await running.instance.fork({
