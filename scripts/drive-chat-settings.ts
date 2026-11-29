@@ -385,6 +385,43 @@ try {
   await invalid.waitFor({ state: 'hidden' })
   await page.waitForFunction(async () => /claudeAutoCompactAfter\\?["']\s*:\s*300000/.test(await fetch('/').then(response => response.text())))
   assert.equal(await threshold.getAttribute('aria-invalid'), null)
+
+  if (engine === webkit) {
+    // Hold a replacement document while the old composer asks for models.
+    // WebKit can refuse a same-origin read before pagehide in this window.
+    const initialCatalog = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/drivers' && response.ok())
+    await page.goto(thread)
+    assert.equal(await (await initialCatalog).finished(), null)
+    const picker = await page.locator('[data-model-picker-trigger]').elementHandle()
+    assert.ok(picker)
+    const replacement = thread + '?catalog-navigation=1'
+    const started = Promise.withResolvers<void>()
+    const releaseNavigation = Promise.withResolvers<void>()
+    await page.route(replacement, async (route) => {
+      started.resolve()
+      await releaseNavigation.promise
+      await route.continue()
+    })
+    const navigation = page.goto(replacement, { waitUntil: 'commit' })
+    try {
+      await Promise.race([started.promise, navigation])
+      const [models] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname === '/drivers' && url.searchParams.get('models') === '1' && response.ok()
+        }),
+        picker.evaluate(button => (button as HTMLButtonElement).click()),
+      ])
+      assert.equal(await models.finished(), null)
+    }
+    finally {
+      releaseNavigation.resolve()
+      await navigation
+      await page.unroute(replacement)
+    }
+  }
+
   assert.deepEqual(errors, [])
   if (destination) writeFileSync(join(destination, 'chat-settings-manifest.json'), JSON.stringify({
     fixture: 'chat settings', fixedClock: at, platform: process.platform, os: release(), browser: engine.name(), version: browser.version(), scheme,

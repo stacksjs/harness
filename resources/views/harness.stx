@@ -4587,7 +4587,10 @@ defineClientPayload({
     providerCatalogRequest = request
     if (!defaultProviders().length) providerCatalog.set('loading')
     const favoritesRevision = modelFavoritesRevision
-    const catalog = await fetch(url, { mode: 'same-origin', signal: controller.signal })
+    // During document replacement WebKit rejects new non-keepalive reads
+    // before pagehide and reports an access-control error. The controller
+    // still cancels this read when the workspace closes or replaces it.
+    const catalog = await fetch(url, { mode: 'same-origin', keepalive: true, signal: controller.signal })
       .then(response => response.ok ? response.json() : null).catch(() => null)
     if (providerCatalogRequest === request) providerCatalogRequest = undefined
     if (controller.signal.aborted) return

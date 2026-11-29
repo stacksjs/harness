@@ -284,6 +284,8 @@ Workspace renders now pass an empty section list to deferred sidebar panels. The
 
 The stx component library also caches unchanged sidebar panels when a sibling changes. An isolated source trial using the regular 20-session budget drive measured median uncached render time at 172.8 ms before the change and 165.4 ms after, with median RSS of 643.1 and 608.4 MB. All 12 paired screenshots matched in Chromium and WebKit. Harness still uses the published 0.2.962 component library. [stx source change](https://github.com/stacksjs/stx/commit/7f7e9e879d79ab1216a8ece84a36f91e0ec12734)
 
+The WebKit chat settings drive now holds a replacement document while the departing composer requests its provider catalog. The original request failed before reaching the host and WebKit reported an access-control error. The same-origin keepalive read completed, with the existing abort signal and stale-response handling still in place. The drive passed in both appearances on Chromium and WebKit, and all 31 paired WebKit light captures matched the previous build. [Hosted failure](https://github.com/stacksjs/harness/actions/runs/46222162052/job/141219086614) · [WebKit diagnosis](https://github.com/microsoft/playwright/issues/43120)
+
 ## Named provider accounts on the host
 
 Run `./buddy migrate` before adding accounts to a database that predates provider settings. Use `./buddy profiles:list` to get your profile ID. Add a Claude config directory or Codex session home and select the account in the composer of a project in that profile.
