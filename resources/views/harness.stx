@@ -4755,7 +4755,9 @@ defineClientPayload({
     if (kiroKeyBusy()) return
     closeKiroKeyForm()
     kiroKeyEditor.set({ id: account.id, name: account.name, remove: true })
-    void nextTick(() => kiroKeepKey.current?.focus())
+    void nextTick(() => requestAnimationFrame(() => {
+      if (kiroKeyEditor()?.remove) kiroKeepKey.current?.focus()
+    }))
   }
 
   async function writeKiroKey(method, accountId, fields) {

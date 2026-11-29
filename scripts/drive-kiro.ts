@@ -566,7 +566,7 @@ try {
   await removeKey.click()
   const keepKey = page.getByRole('button', { name: 'Keep key', exact: true })
   await keepKey.waitFor()
-  assert.equal(await keepKey.evaluate(button => button === button.ownerDocument.activeElement), true)
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Keep key', undefined, { timeout: 3000 })
   await keepKey.click()
   assert.equal(existsSync(storedKey), true)
   await removeKey.click()
