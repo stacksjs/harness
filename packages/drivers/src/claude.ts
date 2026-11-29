@@ -554,6 +554,7 @@ export function translate(message: SDKMessage): ProviderEvent[] {
           tokensIn: message.usage.input_tokens ?? 0,
           tokensOut: message.usage.output_tokens ?? 0,
           costMicros: toMicros(message.total_cost_usd ?? 0),
+          ...(typeof message.result === 'string' && message.result.trim() ? { finalResponse: message.result } : {}),
         }]
       }
       // `result` carries the sentence a user can act on ("it may not exist or

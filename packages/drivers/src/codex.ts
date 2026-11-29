@@ -42,6 +42,11 @@ interface Frame {
   transportError?: boolean
 }
 
+interface CodexAnswerItem {
+  phase?: 'commentary' | 'partial_answer' | 'final_answer'
+  text?: string
+}
+
 interface CodexHistoryTurn {
   id: string
   status?: string
@@ -234,6 +239,7 @@ class CodexInstance implements ProviderInstance {
   private readonly inputs = new Map<string, number | string>()
   private threadId: string | null = null
   private turnId: string | null = null
+  private readonly answerItems = new Map<string, Map<string, CodexAnswerItem>>()
   private compaction: { confirmed: boolean } | undefined
   private contextUsage: (ProviderContextUsage & { turnId: string }) | undefined
   private queue: EventQueue | null = null
@@ -289,6 +295,7 @@ class CodexInstance implements ProviderInstance {
       this.child = null
       this.threadId = null
       this.turnId = null
+      this.answerItems.clear()
       this.compaction = undefined
       this.inputs.clear()
       this.approvals.clear()
@@ -495,6 +502,38 @@ class CodexInstance implements ProviderInstance {
     this.queue.push({ type: 'approval-request', requestId, toolName: consent.name, args: null, connector: consent.connector })
   }
 
+  private rememberAnswerItem(turnId: unknown, item: { type?: unknown, id?: unknown, phase?: unknown, text?: unknown } | null | undefined, complete: boolean): void {
+    if (!this.queue || this.queue.closed || typeof turnId !== 'string' || !turnId || (this.turnId && turnId !== this.turnId)
+      || item?.type !== 'agentMessage' || typeof item.id !== 'string' || !item.id) return
+    let items = this.answerItems.get(turnId)
+    if (!items) this.answerItems.set(turnId, items = new Map())
+    const previous = items.get(item.id)
+    const phase = item.phase === 'commentary' || item.phase === 'partial_answer' || item.phase === 'final_answer'
+      ? item.phase : previous?.phase
+    const text = complete && typeof item.text === 'string' && item.text.trim() ? item.text : previous?.text
+    items.set(item.id, { phase, text })
+  }
+
+  private finishedAnswer(turnId: unknown, summary: unknown): string | undefined {
+    if (typeof turnId !== 'string') return undefined
+    if (Array.isArray(summary)) {
+      for (const item of summary) this.rememberAnswerItem(turnId, item, true)
+    }
+    const items = this.answerItems.get(turnId)
+    if (!items) return undefined
+
+    const final = new Set<string>()
+    let lastMessage: string | undefined
+    for (const { phase, text } of items.values()) {
+      if (!text) continue
+      lastMessage = text
+      if (phase === 'final_answer') final.add(text)
+    }
+    // Explicit final answers to steers remain answers too. Older Codex
+    // versions can omit phase, in which case the last message is the reply.
+    return final.size ? Array.from(final).join('\n\n') : lastMessage
+  }
+
   private onNotification(frame: Frame): void {
     // Notifications are per-thread and the process may outlive a thread, so
     // frames from a previous one must not land in this turn.
@@ -554,6 +593,8 @@ class CodexInstance implements ProviderInstance {
         this.turnError = null
         const providerTurnId = frame.params?.turn?.id ?? this.turnId
         const compaction = this.compaction
+        const finalResponse = !error && !compaction ? this.finishedAnswer(providerTurnId, frame.params?.turn?.items) : undefined
+        this.answerItems.clear()
         const context = this.contextUsage?.turnId === providerTurnId ? this.contextUsage : undefined
         this.turnId = null
         this.compaction = undefined
@@ -564,6 +605,7 @@ class CodexInstance implements ProviderInstance {
           ? { type: 'error', message: failure }
           : {
               type: 'turn-complete', ...this.usage, costMicros: 0,
+              ...(finalResponse ? { finalResponse } : {}),
               ...(typeof providerTurnId === 'string' && providerTurnId ? { providerTurnId } : {}),
               ...(compaction ? { contextCompacted: true } : {}),
               ...(!compaction && context ? {
@@ -577,6 +619,8 @@ class CodexInstance implements ProviderInstance {
       }
 
       default:
+        if (frame.method === 'item/started' || frame.method === 'item/completed')
+          this.rememberAnswerItem(frame.params?.turnId, frame.params?.item, frame.method === 'item/completed')
         for (const event of translateNotification(frame)) this.queue?.push(event)
     }
   }
@@ -628,6 +672,7 @@ class CodexInstance implements ProviderInstance {
     this.compaction = compacting ? { confirmed: false } : undefined
     this.queue = queue
     this.turnId = null
+    this.answerItems.clear()
     this.usage = { tokensIn: 0, tokensOut: 0 }
     this.contextUsage = undefined
     this.turnError = null
@@ -929,6 +974,7 @@ class CodexInstance implements ProviderInstance {
     this.child = null
     this.threadId = null
     this.turnId = null
+    this.answerItems.clear()
     this.compaction = undefined
     this.finishRequests('Codex app-server stopped.')
     child?.kill()

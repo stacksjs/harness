@@ -1380,6 +1380,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const start = session.checkpoints.find(point => point.turnId === turn.id && point.kind === 'turn-start')
       const end = session.checkpoints.findLast(point => point.turnId === turn.id && point.kind === 'turn-end')
       const reviewRepositories = checkpointReviewRepositories(start, end)
+      const finalResponse = !turn.compaction && command.finalResponse?.trim() && command.finalResponse !== turn.response ? command.finalResponse : undefined
       return [{
         sessionId: command.sessionId,
         commandId,
@@ -1391,7 +1392,8 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           tokensOut: command.tokensOut,
           cost: command.cost,
           ...(command.providerTurnId ? { providerTurnId: command.providerTurnId } : {}),
-          ...(turn.response.trim() && !turn.compaction ? { responseForkable: true } : {}),
+          ...(finalResponse ? { finalResponse } : {}),
+          ...((turn.response.trim() || finalResponse) && !turn.compaction ? { responseForkable: true } : {}),
           ...(reviewRepositories.length && { reviewRepositories }),
           ...(command.contextCompacted ? { contextCompacted: true } : {}),
           ...(command.contextUsage ? { contextUsage: command.contextUsage } : {}),

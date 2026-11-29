@@ -203,7 +203,7 @@ export type InternalCommand =
   | { type: 'thread.input.cancel', sessionId: number, requestId: string }
   | { type: 'thread.composer.submit', intent: Extract<ClientCommand, { type: 'session.turn.start' | 'session.queue.add' | 'session.handoff' }>, attachments: ComposerAttachment[] }
   | ({ type: 'thread.input.answer', sessionId: number, requestId: string, attachments: QuestionAttachment[] } & InputResponse)
-  | { type: 'thread.turn.complete', sessionId: number, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, contextCompacted?: true, contextUsage?: ProviderContextUsage }
+  | { type: 'thread.turn.complete', finalResponse?: string, sessionId: number, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, contextCompacted?: true, contextUsage?: ProviderContextUsage }
   | { type: 'thread.fork.finished', sessionId: number, providerSessionId: string, copiedProviderTurnIds?: Record<string, string> }
   | { type: 'thread.fork.portable', sessionId: number }
   | { type: 'thread.fork.failed', sessionId: number, message: string }

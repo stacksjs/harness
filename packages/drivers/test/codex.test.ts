@@ -109,6 +109,72 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 })
 
+it('selects Codex message boundaries without changing the streamed transcript', async () => {
+  const workspacePath = mkdtempSync(join(tmpdir(), 'harness-codex-final-answer-'))
+  const binaryPath = join(workspacePath, 'codex-fixture')
+  try {
+    writeFileSync(binaryPath, `#!${process.execPath}
+import { createInterface } from 'node:readline'
+const threadId = 'answer-thread'
+let turnCount = 0
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method } = JSON.parse(line)
+  if (id === undefined) continue
+  const respond = result => console.log(JSON.stringify({ id, result }))
+  if (method === 'thread/start') respond({ thread: { id: threadId } })
+  else if (method === 'turn/start') {
+    const turnId = 'answer-turn-' + ++turnCount
+    const notify = (method, params) => console.log(JSON.stringify({ method, params: { threadId, turnId, ...params } }))
+    respond({ turn: { id: turnId } })
+    const emit = (id, text, phase) => {
+      notify('item/started', { item: { type: 'agentMessage', id, phase } })
+      notify('item/agentMessage/delta', { itemId: id, delta: text })
+      notify('item/completed', { item: { type: 'agentMessage', id, text } })
+    }
+    if (turnCount === 1) {
+      emit('commentary', 'Checking the fixture. ', 'commentary')
+      emit('answer-1', 'Answer to the first request.', 'final_answer')
+      emit('partial', 'Still reviewing.', 'partial_answer')
+      emit('answer-2', 'Answer to the steer.', 'final_answer')
+      notify('item/completed', { turnId: 'old-turn', item: { type: 'agentMessage', id: 'old', text: 'Stale reply', phase: 'final_answer' } })
+      notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [{ type: 'agentMessage', id: 'answer-2', text: 'Answer to the steer.' }] } })
+    }
+    else if (turnCount === 2) {
+      emit('legacy-progress', 'Another check. ')
+      emit('legacy-final', 'Legacy final answer.')
+      notify('turn/completed', { turn: { id: turnId, status: 'completed' } })
+    }
+    else {
+      notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [
+        { type: 'agentMessage', id: 'summary', text: 'Summary-only answer.', phase: 'final_answer' },
+      ] } })
+    }
+  }
+  else respond({})
+}
+`, { mode: 0o755 })
+    const instance = await CodexDriver.create({ binaryPath, workspacePath })
+    try {
+      for (const [text, finalResponse, fragments] of [
+        ['Review the fixture.', 'Answer to the first request.\n\nAnswer to the steer.', ['Checking the fixture. ', 'Answer to the first request.', 'Still reviewing.', 'Answer to the steer.']],
+        ['Review with an older Codex.', 'Legacy final answer.', ['Another check. ', 'Legacy final answer.']],
+        ['Review from a completion summary.', 'Summary-only answer.', []],
+      ] as const) {
+        const events = []
+        for await (const event of instance.startTurn({ text })) events.push(event)
+        expect(events.filter(event => event.type === 'assistant-delta').map(event => event.text)).toEqual([...fragments])
+        expect(events.at(-1)).toMatchObject({ type: 'turn-complete', finalResponse })
+      }
+    }
+    finally {
+      await instance.stop()
+    }
+  }
+  finally {
+    rmSync(workspacePath, { recursive: true, force: true })
+  }
+})
+
 it('delivers an attachment-only prompt as a native local image', async () => {
   const workspacePath = mkdtempSync(join(tmpdir(), 'harness-codex-image-'))
   const binaryPath = join(workspacePath, 'codex-fixture')

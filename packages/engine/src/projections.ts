@@ -179,6 +179,8 @@ export interface TurnState {
    * question ends) and makes "resend this prompt" impossible.
    */
   response: string
+  /** A provider-confirmed answer that differs from the full transcript. */
+  finalResponse?: string
   /** In the order the agent ran them. */
   toolCalls: ToolCallState[]
   approvals?: ApprovalState[]
@@ -1002,6 +1004,10 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       const t = turn(session, p.turnId)
       if (t) {
         t.status = 'complete'
+        if (p.finalResponse) {
+          if (t.response.trim()) t.finalResponse = p.finalResponse
+          else t.response = p.finalResponse
+        }
         if (p.contextCompacted) t.contextCompacted = true
         if (session.providerSessionId) {
           if ((session.driverKind === 'codex' || (session.driverKind === 'claude' && p.providerTurnId)) && isForkableResponse(t)) {

@@ -1521,6 +1521,32 @@ describe('a turn drives the provider', () => {
     client.close()
   })
 
+  it.each([true, false])('replays the final answer with streamed commentary present %s', async (streamed) => {
+    const databasePath = join(dir, 'test.sqlite')
+    const finalResponse = 'The resolved answer.'
+    const { driver } = fakeDriver([
+      ...(streamed ? [{ type: 'assistant-delta' as const, text: `Checking the facts.\n\n${finalResponse}` }] : []),
+      { type: 'turn-complete', finalResponse, tokensIn: 1, tokensOut: 1, costMicros: 0 },
+    ])
+    const start = () => serve({ port, databasePath, resolveDriver: () => driver })
+    harness = await start()
+    const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    const { sessionId } = await bootstrap(client)
+    client.send({ t: 'dispatch', envelope: { id: 'c_answer', at: 5, command: { type: 'session.turn.start', sessionId, text: 'Check the facts' } } })
+    expect(await client.waitFor('turn.completed')).toMatchObject({ finalResponse, responseForkable: true })
+    const expected = streamed
+      ? { response: `Checking the facts.\n\n${finalResponse}`, finalResponse }
+      : { response: finalResponse, finalResponse: undefined }
+    const projected = () => harness.engine.current.sessions.get(sessionId)?.turns[0]
+    expect(projected()?.response).toBe(expected.response)
+    expect(projected()?.finalResponse).toBe(expected.finalResponse)
+    client.close()
+    harness.stop()
+    harness = await start()
+    expect(projected()?.response).toBe(expected.response)
+    expect(projected()?.finalResponse).toBe(expected.finalResponse)
+  })
+
   it('records tool calls and their results', async () => {
     const { driver } = fakeDriver([
       { type: 'tool-call-begin', callId: 'tc1', toolName: 'Bash', args: { command: 'ls' } },

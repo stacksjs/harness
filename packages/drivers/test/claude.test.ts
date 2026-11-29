@@ -339,6 +339,13 @@ describe('Claude driver — turn completion', () => {
     ])
   })
 
+  it('carries the successful result as the final answer without emitting it again as a delta', () => {
+    const message = { ...successResult(0, 100, 200), result: 'The final answer from Claude.' }
+    expect(translate(message)).toEqual([{
+      type: 'turn-complete', tokensIn: 100, tokensOut: 200, costMicros: 0, finalResponse: 'The final answer from Claude.',
+    }])
+  })
+
   it('rounds sub-micro costs rather than truncating to zero', () => {
     expect((translate(successResult(0.0000004))[0] as { costMicros: number }).costMicros).toBe(0)
     expect((translate(successResult(0.0000006))[0] as { costMicros: number }).costMicros).toBe(1)

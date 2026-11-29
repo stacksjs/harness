@@ -522,6 +522,7 @@ export class ProviderRuntime {
               tokensIn: event.tokensIn,
               tokensOut: event.tokensOut,
               cost: event.costMicros,
+              ...(!compaction && event.finalResponse ? { finalResponse: event.finalResponse } : {}),
               ...(event.providerTurnId ? { providerTurnId: event.providerTurnId } : {}),
               ...(event.contextCompacted ? { contextCompacted: true } : {}),
               ...(event.contextUsage ? { contextUsage: event.contextUsage } : {}),
