@@ -308,6 +308,21 @@ export class Terminal {
     return this.savedMain !== null
   }
 
+  /** Discard both display buffers while keeping the live program's modes and parser. */
+  clearOutput(): void {
+    this.eraseDisplay(3)
+    this.x = 0
+    this.y = 0
+    this.pendingWrap = false
+    if (this.savedMain) {
+      this.savedMain = {
+        ...this.savedMain,
+        grid: this.savedMain.grid.map(() => blankRow(this.cols)),
+        x: 0, y: 0, wrap: false, promptStart: null,
+      }
+    }
+  }
+
   private rememberRow(row: TerminalRow): void {
     const bytes = Number.isFinite(this.scrollbackByteLimit) ? new TextEncoder().encode(packHistoryRow(row)).length + 1 : 0
     this.scrollback.push(row)

@@ -6522,6 +6522,74 @@ describe('terminals over the socket', () => {
     finally { client.close() }
   })
 
+  it('clears the attached terminal for every peer and keeps the running shell and other tabs', async () => {
+    let client = await TestClient.connect(url())
+    const peer = await TestClient.connect(url())
+    try {
+      await Promise.all([client.until('ready'), peer.until('ready')])
+      const workspaceId = await openWorkspace(client)
+      await harness.engine.dispatch({ id: 'clear-trust', at: 3, command: { type: 'workspace.trust', workspaceId, trusted: true } })
+      const commandId = 'clear-thread'
+      await harness.engine.dispatch({ id: commandId, at: 3, command: { type: 'session.create', workspaceId, driverKind: 'claude' } })
+      const open = { t: 'term-open', workspaceId, sessionId: derivedId(commandId), resumeKey: crypto.randomUUID() }
+      const other = { ...open, resumeKey: crypto.randomUUID() }
+      const print = async (termId: number, data: string, marker: string) => {
+        client.send({ t: 'term-input', termId, data })
+        let output = ''
+        for (let i = 0; i < 30 && !output.includes(marker); i++) output += (await client.until('term-data')).data
+        expect(output).toContain(marker)
+      }
+      client.send(other)
+      const otherTab = await client.until('term-opened')
+      await print(otherTab.termId, 'printf "keep-%d\\n" $((40+2))\n', 'keep-42')
+      client.send(open)
+      const { termId } = await client.until('term-opened')
+      await print(termId, 'export HARNESS_CLEAR_FIXTURE=43; printf "discard-%d\\n" "$HARNESS_CLEAR_FIXTURE"\n', 'discard-43')
+
+      peer.send({ t: 'term-clear', termId })
+      peer.send({ ...open, resumeOnly: true })
+      const attached = await peer.until('term-opened', 'term-cleared')
+      expect(attached.t).toBe('term-opened')
+      expect(Terminal.fromCheckpoint(attached.checkpoint).toText()).toContain('discard-43')
+
+      using writer = new Database(join(dir, 'test.sqlite'))
+      writer.exec('BEGIN IMMEDIATE')
+      try {
+        peer.send({ t: 'term-clear', termId })
+        expect(await peer.until('term-clear-error', 'term-cleared')).toMatchObject({ t: 'term-clear-error', termId })
+      }
+      finally { writer.exec('ROLLBACK') }
+      peer.send({ ...open, resumeOnly: true })
+      expect(Terminal.fromCheckpoint((await peer.until('term-opened')).checkpoint).toText()).toContain('discard-43')
+
+      peer.send({ t: 'term-clear', termId })
+      for (const observer of [client, peer])
+        expect(await observer.until('term-cleared')).toMatchObject({ termId })
+      client.send({ ...open, resumeOnly: true })
+      const cleared = await client.until('term-opened')
+      expect(cleared.termId).toBe(termId)
+      expect(Terminal.fromCheckpoint(cleared.checkpoint).toText()).not.toContain('discard-43')
+      await print(termId, 'printf "live-%d\\n" "$HARNESS_CLEAR_FIXTURE"\n', 'live-43')
+
+      harness.stop()
+      client.close()
+      harness = await serve({ port: 0, databasePath: join(dir, 'test.sqlite') })
+      port = harness.server.port
+      client = await TestClient.connect(url())
+      await client.until('ready')
+      client.send({ ...open, resumeOnly: true })
+      const history = Terminal.fromCheckpoint((await client.until('term-opened')).checkpoint).toText()
+      expect(history).toContain('live-43')
+      expect(history).not.toContain('discard-43')
+      client.send({ ...other, resumeOnly: true })
+      expect(Terminal.fromCheckpoint((await client.until('term-opened')).checkpoint).toText()).toContain('keep-42')
+    }
+    finally {
+      peer.close()
+      client.close()
+    }
+  })
+
   it('resizes a live terminal, and the shell sees the new size', async () => {
     // The native backend (pty-shim.c via TinyCC) is what makes this possible;
     // asked via `stty size` so the answer comes from the kernel's winsize,

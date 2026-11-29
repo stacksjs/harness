@@ -935,6 +935,10 @@ defineClientPayload({
         <button type="button" @click="terminalKeyboardSend('\x1b[C')" aria-label="Right arrow">→</button>
         <button type="button" @click="terminalKeyboardSend('\x03')" aria-label="Interrupt command">Ctrl+C</button>
         <button type="button" @click="terminalKeyboardSend('\r')" aria-label="Return">↵</button>
+        <button type="button" :disabled="!sessionOnline() || !activeTerminalStatus() || activeTerminalStatus().reconnecting || terminalBusy() || canRestartTerminal()"
+          @click="clearTerminalOutput(terminalTabs().activeKey)" aria-label="Clear terminal output" title="Clear terminal output">
+          <span class="inline-block size-4 i-hugeicons-eraser" aria-hidden="true"></span>
+        </button>
       </div>
       <div id="harness-terminal-actions" data-terminal-actions popover="manual" tabindex="-1"
         role="menu" aria-label="Terminal actions" @toggle="terminalActionsToggled" @keydown="terminalActionsKeydown">
@@ -944,6 +948,7 @@ defineClientPayload({
         <button type="button" role="menuitem" :disabled="!terminalActionHasOutput()" @click="runTerminalAction('all', $event)">Select all</button>
         <button type="button" role="menuitem" :disabled="!terminalActionHasOutput()" @click="runTerminalAction('read', $event)">Select visible text</button>
         <button type="button" role="menuitem" :disabled="!terminalActionHasOutput()" @click="runTerminalAction('latest', $event)">Jump to latest</button>
+        <button type="button" role="menuitem" :disabled="!terminalActionWritable()" @click="runTerminalAction('clear', $event)">Clear terminal output</button>
       </div>
       <dialog data-terminal-text-dialog aria-labelledby="terminal-text-title" @close="closeTerminalTextDialog">
         <div data-terminal-text-heading>
@@ -8304,6 +8309,11 @@ defineClientPayload({
     if (tab) terminalController()?.input(tab, data)
   }
 
+  function clearTerminalOutput(key) {
+    terminalClipboardNotice.set('')
+    terminalController()?.clearOutput(key)
+  }
+
   function terminalKeyboardEdited(event) {
     if (event.isComposing || !terminalKeyboardOpen()) return
     const input = event.currentTarget
@@ -8482,6 +8492,7 @@ defineClientPayload({
     dock.focus(key)
     if (action === 'all') dock.selectAll(key)
     else if (action === 'latest') dock.jumpToLatest(key)
+    else if (action === 'clear') clearTerminalOutput(key)
     else if (action === 'chat') addTerminalExcerptToDraft(key, excerpt)
     else if (action === 'copy') await copyTerminalText(target, selection)
     else if (action === 'paste' && dock.canPaste(key)) {
@@ -9129,6 +9140,9 @@ defineClientPayload({
       workspaceLinks: hasWorkspaceFiles,
       workspaceEditor: workspaceEditorAllowed,
       openPreview: url => previewProjectScript(url, true),
+      clearFailed(key) {
+        if (terminalTabs().activeKey === key) terminalClipboardNotice.set('Could not clear terminal output. Try again.')
+      },
       updateStatus(key, status) {
         terminalStates.update((previous) => {
           if (status) return { ...previous, [key]: status }

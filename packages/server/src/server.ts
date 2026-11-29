@@ -168,6 +168,7 @@ type ClientFrame =
   | { t: 'ping' }
   | { t: 'term-open', workspaceId: number, sessionId?: number, resumeKey?: string, resumeOnly?: true, cols?: number, rows?: number, projectScriptId?: string }
   | { t: 'term-input', termId: number, data: string }
+  | { t: 'term-clear', termId: number }
   | { t: 'term-resize', termId: number, cols: number, rows: number }
   | { t: 'term-detach', termId: number }
   | { t: 'term-close', termId: number }
@@ -2091,6 +2092,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       case 'term-input':
         // An unknown id is a close racing input — dropped, like a late approval.
         if (typeof frame.data === 'string') terminals.input(socket, frame.termId, frame.data)
+        return
+
+      case 'term-clear':
+        if (socket.data.canUseHostPrivileges) terminals.clearOutput(socket, frame.termId)
         return
 
       case 'term-resize': {

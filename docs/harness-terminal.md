@@ -13,3 +13,5 @@ Use an executable name on the host’s PATH or an absolute path. Shell quotes in
 Restart the Harness host after changing this setting. An empty or unavailable executable falls back to the host’s usual shell. Choosing **Den** uses Harness’s Den discovery. Project scripts and provider tool execution continue to use their own launch configuration.
 
 Interactive fish starts with `no-query-term` to avoid waiting on terminal replies during startup. Include `query-term` or `no-query-term` in the host’s `fish_features` environment to choose this explicitly. Include any other fish flags you use in the same environment variable.
+
+Choose **Clear terminal output** from the terminal actions menu or use the eraser in the phone keyboard toolbar. The current pane’s displayed and saved output is cleared on every attached client. Its shell keeps running in the same directory, and other panes keep their output.

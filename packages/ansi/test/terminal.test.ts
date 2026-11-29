@@ -372,6 +372,21 @@ describe('the alternate screen', () => {
     t.write('\x1B[?1049l')
     expect(t.scrollback.length).toBe(0)
   })
+
+  it('clears both buffers without resetting an alternate program or split input mode', () => {
+    const t = term(12, 2)
+    t.write('one\r\ntwo\r\nthree\x1b[?1049hFULLSCREEN\x1b[?200')
+    expect(t.scrollback.length).toBe(1)
+    t.clearOutput()
+    expect(t.onAltScreen).toBe(true)
+    expect(t.toText()).toBe('')
+    expect(t.saveHistory()).toBe('[]')
+    t.write('4hredraw')
+    expect(t.formatPaste('input')).toBe('\x1b[200~input\x1b[201~')
+    expect(t.toText()).toBe('redraw')
+    t.write('\x1b[?1049lreturn')
+    expect(t.toText()).toBe('return')
+  })
 })
 
 describe('SGR', () => {

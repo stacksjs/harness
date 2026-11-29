@@ -33,6 +33,8 @@ interface Pane {
 type TerminalFrame =
   | { t: 'term-opened', termId: number, shell: string, cols: number, rows: number, checkpoint?: Parameters<typeof Terminal.fromCheckpoint>[0], exit?: { code: number | null }, openPreview?: string }
   | { t: 'term-data', termId: number, data: string }
+  | { t: 'term-cleared', termId: number }
+  | { t: 'term-clear-error', termId: number }
   | { t: 'term-sized', termId: number, cols: number, rows: number }
   | { t: 'term-exit', termId: number, code: number | null }
   | { t: 'term-closed', termId: number }
@@ -48,6 +50,7 @@ interface TerminalDockOptions {
   started: (key: string) => void
   closed: (key: string, action: CloseAction) => void
   updateStatus: (key: string, status: PaneStatus | null) => void
+  clearFailed: (key: string) => void
   openPreview?: (url: string) => void
   workspaceLinks?: boolean
   workspaceEditor?: boolean
@@ -247,6 +250,11 @@ export function createTerminalDock(options: TerminalDockOptions) {
     else options.send({ t: 'term-input', termId: pane.id, data })
   }
 
+  function canPaste(key: string): boolean {
+    const pane = panes.get(key)
+    return Boolean(pane?.model && options.online() && !pane.status.reconnecting && !pane.status.exited && !pane.status.error && !pane.closing)
+  }
+
   function exit(pane: Pane, code: number | null): void {
     pane.model?.write(`\r\n[exited${code === null ? '' : ` (${code})`}]`)
     pane.pendingInput = ''
@@ -308,7 +316,8 @@ export function createTerminalDock(options: TerminalDockOptions) {
       openNext()
       return true
     }
-    if (frame.t !== 'term-data' && frame.t !== 'term-sized' && frame.t !== 'term-exit' && frame.t !== 'term-closed') return false
+    if (frame.t !== 'term-data' && frame.t !== 'term-sized' && frame.t !== 'term-exit' && frame.t !== 'term-closed'
+      && frame.t !== 'term-cleared' && frame.t !== 'term-clear-error') return false
     const pane = [...panes.values()].find(pane => pane.id === frame.termId)
       ?? (frame.t === 'term-closed' ? detachedClosingPanes.get(frame.termId) : undefined)
     if (!pane) return true
@@ -319,9 +328,17 @@ export function createTerminalDock(options: TerminalDockOptions) {
       options.closed(pane.tab.key, pane.closing ?? 'end')
     }
     else if (frame.t === 'term-exit') exit(pane, frame.code)
+    else if (frame.t === 'term-clear-error') options.clearFailed(pane.tab.key)
     else {
       if (frame.t === 'term-sized') {
         pane.model?.resize(frame.cols, frame.rows)
+        pane.layoutChanged = true
+      }
+      else if (frame.t === 'term-cleared') {
+        const screen = output(pane.tab.key)
+        if (screen) selection(screen)?.removeAllRanges()
+        pane.model?.clearOutput()
+        pane.following = true
         pane.layoutChanged = true
       }
       else {
@@ -422,9 +439,10 @@ export function createTerminalDock(options: TerminalDockOptions) {
       const pane = panes.get(key)
       if (text && pane?.model) sendInput(pane, pane.model.formatPaste(text))
     },
-    canPaste(key: string) {
+    canPaste,
+    clearOutput(key: string) {
       const pane = panes.get(key)
-      return Boolean(pane?.model && options.online() && !pane.status.reconnecting && !pane.status.exited && !pane.status.error && !pane.closing)
+      if (pane?.id != null && canPaste(key)) options.send({ t: 'term-clear', termId: pane.id })
     },
     track(key: string, event: Event) {
       const pane = panes.get(key)

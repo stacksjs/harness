@@ -184,6 +184,22 @@ export class WorkspaceTerminals<Peer> {
     if (terminal?.peers.has(peer) && !terminal.exit) terminal.pty?.write(data)
   }
 
+  clearOutput(peer: Peer, id: number): void {
+    const terminal = this.terminals.get(id)
+    if (!terminal?.peers.has(peer) || terminal.exit || !terminal.model || !terminal.savedScope) return
+    try {
+      this.history.write(terminal.savedScope, '[]')
+    }
+    catch {
+      this.send(peer, { t: 'term-clear-error', termId: id })
+      return
+    }
+    clearTimeout(terminal.pendingHistory)
+    terminal.pendingHistory = undefined
+    terminal.model.clearOutput()
+    this.broadcast(terminal, { t: 'term-cleared', termId: id })
+  }
+
   resize(peer: Peer, id: number, cols: number, rows: number): void {
     const terminal = this.terminals.get(id)
     if (!terminal?.peers.has(peer) || terminal.exit || (terminal.cols === cols && terminal.rows === rows)) return

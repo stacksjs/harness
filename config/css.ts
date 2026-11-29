@@ -1798,7 +1798,8 @@ const TERMINAL_PANEL = `
 [data-terminal-tabs] [role="tab"]:focus-visible,
 [data-terminal-pane-picker] button:focus-visible,
 .terminal-host:focus-visible { outline: 1px solid #8db1ee; outline-offset: -2px; }
-[data-terminal-toolbar] button:disabled { opacity: .46; cursor: default; }
+[data-terminal-toolbar] button:disabled,
+[data-terminal-keys] button:disabled { opacity: .46; cursor: default; }
 [data-terminal-restart-icon] { display: none; }
 [data-terminal-activity] { white-space: nowrap; }
 [data-terminal-toolbar] [data-terminal-keyboard-toggle] { display: none; }
@@ -1817,7 +1818,7 @@ const TERMINAL_PANEL = `
   min-width: 34px; min-height: 44px; padding-inline: 5px; flex: 1 0 auto;
   color: #d7dae0; font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-[data-terminal-keys] button:active,
+[data-terminal-keys] button:enabled:active,
 [data-terminal-toolbar] [data-terminal-keyboard-toggle][aria-expanded="true"] {
   color: #eef1f7; background: #353e4f;
 }
