@@ -1,5 +1,5 @@
 import type { EventPayload, InputAnswer, InputQuestion, QuestionAttachment } from '@harness/contract'
-import { MAX_QUESTION_ATTACHMENTS, questionAllowsAttachments, validInputAnswers } from '@harness/contract'
+import { inputAnswerLength, MAX_QUESTION_ATTACHMENTS, questionAllowsAttachments, validInputAnswers } from '@harness/contract'
 import { escapeTranscriptText } from './transcript-markdown'
 
 interface Signal<T> {
@@ -21,7 +21,7 @@ interface QuestionFormOptions {
   focus: (target: 'card' | 'answer' | 'prompt') => void
   hasFocus: (target: 'card' | 'prompt') => boolean
   send: (requestId: string, answers: InputAnswer[] | null) => Promise<void>
-  recordActivity: (request: { requestId: string, turnId: number, attachments?: QuestionAttachment[] }, outcome: Outcome) => void
+  recordActivity: (request: { requestId: string, turnId: number, questions?: InputQuestion[], attachments?: QuestionAttachment[] }, outcome: Outcome) => void
 }
 
 type InputEvent = Extract<EventPayload, { type: 'input.requested' | 'input.resolved' }>
@@ -70,7 +70,7 @@ export function createQuestionForm({ state, initialRequests, sessionId, focus, h
   const hasNext = () => step() + 1 < (request()?.questions.length ?? 0)
   const draft = (question: InputQuestion) => drafts().find(entry => entry.id === question.id)
   const choices = (question: InputQuestion) => draft(question)?.choices ?? []
-  const text = (question: InputQuestion) => draft(question)?.text ?? ''
+  const text = (question: InputQuestion) => draft(question)?.text ?? question.textEntry?.initialValue ?? ''
   const isOther = (question: InputQuestion) => draft(question)?.other === true
   const attachments = (question: InputQuestion) => files().filter(file => file.questionId === question.id)
   const uploadRoot = `/s/${sessionId}/question-attachments`
@@ -161,7 +161,7 @@ export function createQuestionForm({ state, initialRequests, sessionId, focus, h
       const enteredText = text(question)
       const values = question.options.length && !isOther(question)
         ? choices(question)
-        : enteredText.trim() ? [enteredText] : []
+        : question.textEntry || enteredText.trim() ? [enteredText] : []
       const explicitlyEmpty = !question.optional && question.kind === 'multiple' && question.minSelections === 0
       const attachmentIds = attachments(question).flatMap(file => file.id ? [file.id] : [])
       return values.length || explicitlyEmpty || attachmentIds.length
@@ -185,6 +185,7 @@ export function createQuestionForm({ state, initialRequests, sessionId, focus, h
   function shortcut(event: KeyboardEvent): void {
     const target = event.target
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing
+      || target instanceof HTMLTextAreaElement
       || (target instanceof HTMLInputElement && target.type !== 'radio' && target.type !== 'checkbox')) return
     if (!/^[1-9]$/.test(event.key)) return
     const question = current()[0]
@@ -260,7 +261,7 @@ export function createQuestionForm({ state, initialRequests, sessionId, focus, h
 
   return {
     request, step, current, hasNext, error, sending, draft, choices, text, isOther, valid, selectOption, shortcut, advance, update,
-    attachments, allowsAttachments: questionAllowsAttachments,
+    attachments, allowsAttachments: questionAllowsAttachments, answerLength: inputAnswerLength,
     pickFiles(question: InputQuestion, event: Event) {
       const input = event.target
       if (input instanceof HTMLInputElement && input.files) {

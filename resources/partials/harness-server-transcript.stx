@@ -70,6 +70,7 @@
     </div>
     @foreach(turn.inputRequests as request)
       <div data-question-activity class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-400">
+        @if(request.title)<span class="mr-1 break-words font-medium">{{ request.title }}</span>@endif
         {{ request.outcome === 'answered' ? 'Question answered' : request.outcome === 'declined' ? 'Question declined' : 'Question interrupted' }}
         @foreach(request.attachments as file)
           <a class="block break-words underline" href="/s/{{ activeSession.id }}/question-attachments/{{ file.id }}" download>{!! file.nameHtml !!}</a>
@@ -212,6 +213,7 @@
     </div>
     <template :for="request in ssrInputActivity()" :key="request.requestId">
       <div data-question-activity :data-question-request="request.requestId" class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-400">
+        <span :hidden="!request.title" class="mr-1 break-words font-medium" :text="request.title"></span>
         <span :text="questionActivityLabel(request.outcome)"></span>
       </div>
     </template>

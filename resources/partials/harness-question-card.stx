@@ -35,14 +35,21 @@
             Other
           </label>
         </div>
-        <label :hidden="question.options.length > 0 && !questionForm()?.isOther(question)" class="block mt-2 text-[12px]">
+        <label :hidden="question.textEntry?.multiline || (question.options.length > 0 && !questionForm()?.isOther(question))" class="block mt-2 text-[12px]">
           <span>Answer</span>
-          <input data-question-answer autocomplete="off" maxlength="4096"
+          <input data-question-answer autocomplete="off" :maxlength="questionForm()?.answerLength(question)"
             :type="question.sensitive ? 'password' : 'text'"
             :inputmode="question.kind === 'number' || question.kind === 'integer' ? 'decimal' : 'text'"
+            :placeholder="question.textEntry?.placeholder || null"
             :value="questionForm()?.text(question)" @input="questionForm()?.editText(question, $event.target.value)"
             @paste="questionForm()?.pasteFiles(question, $event)"
-            class="block mt-1 px-2 h-9 min-w-0 w-full text-[13px] bg-white dark:bg-neutral-950 border border-black/15 rounded-[6px] dark:border-white/20">
+            class="block mt-1 px-2 min-h-11 min-w-0 w-full text-[13px] bg-white dark:bg-neutral-950 border border-black/15 rounded-[6px] dark:border-white/20">
+        </label>
+        <label :if="question.textEntry?.multiline" class="block mt-2 text-[12px]">
+          <span>Answer</span>
+          <textarea data-question-answer rows="4" :maxlength="questionForm()?.answerLength(question)"
+            :value="questionForm()?.text(question)" @input="questionForm()?.editText(question, $event.target.value)"
+            class="block mt-1 px-2 py-2 min-w-0 w-full font-mono text-[13px] bg-white dark:bg-neutral-950 border border-black/15 rounded-[6px] dark:border-white/20 resize-y"></textarea>
         </label>
         <div :hidden="!questionForm()?.allowsAttachments(question)" class="grid gap-1 mt-2">
           <label class="relative px-2 py-1 w-fit text-[12px] border border-black/15 rounded-[6px] dark:border-white/20 focus-within:outline focus-within:outline-2 cursor-pointer">
@@ -68,11 +75,11 @@
     <p :hidden="!questionForm()?.error()" class="mt-2 text-[12px] text-red-700 dark:text-red-300" role="alert" :text="questionForm()?.error()"></p>
   </div>
   <div class="flex flex-wrap gap-2 items-center mt-3">
-    <button type="button" @click="stopTurn" :disabled="stopPressed()" class="px-2 h-8 text-[12px] hover:bg-black/5 dark:hover:bg-white/5 rounded-[6px]">Stop turn</button>
-    <button type="button" @click="questionForm()?.decline()" :disabled="Boolean(questionForm()?.sending())" class="ml-auto px-2 h-8 text-[12px] hover:bg-black/5 dark:hover:bg-white/5 rounded-[6px]">Decline</button>
-    <button type="button" @click="questionForm()?.previous()" :hidden="!(questionForm()?.step() || 0)" :disabled="Boolean(questionForm()?.sending())" class="px-3 h-8 text-[12px] border border-black/15 rounded-[6px] dark:border-white/20">Back</button>
+    <button type="button" @click="stopTurn" :disabled="stopPressed()" class="px-2 min-h-11 text-[12px] hover:bg-black/5 dark:hover:bg-white/5 rounded-[6px]">Stop turn</button>
+    <button type="button" @click="questionForm()?.decline()" :disabled="Boolean(questionForm()?.sending())" class="ml-auto px-2 min-h-11 text-[12px] hover:bg-black/5 dark:hover:bg-white/5 rounded-[6px]">Decline</button>
+    <button type="button" @click="questionForm()?.previous()" :hidden="!(questionForm()?.step() || 0)" :disabled="Boolean(questionForm()?.sending())" class="px-3 min-h-11 text-[12px] border border-black/15 rounded-[6px] dark:border-white/20">Back</button>
     <button type="submit" data-submit-question :disabled="!questionForm()?.valid() || Boolean(questionForm()?.sending())"
       :text="questionForm()?.hasNext() ? 'Next' : 'Submit answer'"
-      class="px-3 h-8 text-[12px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-[6px] disabled:opacity-50">Submit answer</button>
+      class="px-3 min-h-11 text-[12px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-[6px] disabled:opacity-50">Submit answer</button>
   </div>
 </form>

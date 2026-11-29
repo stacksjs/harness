@@ -330,6 +330,7 @@ export function viewProps(state: HarnessState, options: {
               inputRequests: (turn.inputRequests ?? []).map(request => ({
                 requestId: request.requestId,
                 outcome: request.outcome,
+                title: request.questions[0]?.question,
                 attachments: (request.attachments ?? []).map(file => ({ ...file, nameHtml: escapeTranscriptText(file.name) })),
               })),
               // What the agent actually did. A reply without these is a summary

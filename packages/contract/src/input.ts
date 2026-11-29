@@ -15,6 +15,8 @@ export interface InputQuestion {
   sensitive?: boolean
   minSelections?: number
   maxSelections?: number
+  /** Native text dialogs accept a literal string, including an empty one. */
+  textEntry?: { placeholder?: string, initialValue?: string, multiline?: true }
 }
 
 export interface InputAnswer {
@@ -36,7 +38,7 @@ export const MAX_QUESTION_FILE_BYTES = 50 * 1024 * 1024
 export const MAX_QUESTION_IMAGE_BYTES = 10 * 1024 * 1024
 export const MAX_QUESTION_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024
 export function questionAllowsAttachments(question: InputQuestion): boolean {
-  return !question.sensitive && (question.kind === 'text' || (question.kind === 'choice' && question.allowOther === true))
+  return !question.sensitive && !question.textEntry && (question.kind === 'text' || (question.kind === 'choice' && question.allowOther === true))
 }
 
 export type InputResponse = { answers: InputAnswer[] | null } | { value: string }
@@ -51,6 +53,10 @@ export function inputResponseValues(response: InputResponse, questions: InputQue
 
 export const MAX_INPUT_ANSWER_LENGTH = 4096
 
+export function inputAnswerLength(question: InputQuestion): number {
+  return question.textEntry?.multiline ? 65_536 : MAX_INPUT_ANSWER_LENGTH
+}
+
 /** Check the browser's answer against the outstanding provider request. */
 export function validInputAnswers(questions: InputQuestion[], answers: unknown): answers is InputAnswer[] {
   if (!Array.isArray(answers) || answers.length > questions.length) return false
@@ -61,7 +67,7 @@ export function validInputAnswers(questions: InputQuestion[], answers: unknown):
     const question = questions.find(question => question.id === answer.questionId)
     const values: unknown = answer.values
     if (!question || !Array.isArray(values) || values.length > Math.max(1, question.options.length)
-      || values.some(value => typeof value !== 'string' || value.length > MAX_INPUT_ANSWER_LENGTH)) return false
+      || values.some(value => typeof value !== 'string' || value.length > inputAnswerLength(question))) return false
     const ids: unknown = answer.attachmentIds
     if (ids !== undefined) {
       if (!questionAllowsAttachments(question) || !Array.isArray(ids) || ids.length > MAX_QUESTION_ATTACHMENTS) return false
@@ -87,7 +93,7 @@ export function validInputAnswers(questions: InputQuestion[], answers: unknown):
       if (question.kind === 'choice') {
         if (!question.options.some(option => option.value === value) && !(question.allowOther && value.trim())) return false
       }
-      else if (!value.trim()
+      else if ((!value.trim() && !(question.kind === 'text' && question.textEntry))
         || (question.kind === 'number' && !Number.isFinite(Number(value)))
         || (question.kind === 'integer' && !Number.isSafeInteger(Number(value)))) return false
     }

@@ -602,6 +602,7 @@ defineClientPayload({
           </div>
           <template :for="request in turn.inputRequests" :key="request.requestId">
             <div data-question-activity :data-question-request="request.requestId" class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-400">
+              <span :hidden="!request.title" class="mr-1 break-words font-medium" :text="request.title"></span>
               <span :text="questionActivityLabel(request.outcome)"></span>
             </div>
           </template>
@@ -7791,8 +7792,9 @@ defineClientPayload({
 
   function updateInputActivity(request, outcome) {
     const updated = { requestId: request.requestId, outcome }
+    if (request.questions?.[0]?.question) updated.title = request.questions[0].question
     const applyActivity = (list) => list.some(item => item.requestId === request.requestId)
-      ? list.map(item => item.requestId === request.requestId ? updated : item)
+      ? list.map(item => item.requestId === request.requestId ? { ...item, ...updated } : item)
       : [...list, updated]
     if (request.turnId === initialResponseTurn) ssrInputActivity.update(applyActivity)
     else updateClientTurn(request.turnId, turn => ({ ...turn, inputRequests: applyActivity(turn.inputRequests) }))
