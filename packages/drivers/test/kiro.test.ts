@@ -118,6 +118,84 @@ it('keeps Stop independent of an unread Kiro steer', async () => {
   }
 })
 
+async function waitForPrompt(home: string, text: string): Promise<void> {
+  const deadline = Date.now() + 4000
+  while (Date.now() < deadline) {
+    if (calls(home).some(entry => entry.method === 'session/prompt' && entry.params.prompt[0]?.text === text)) return
+    await Bun.sleep(25)
+  }
+  throw new Error('The fixture did not receive the prompt.')
+}
+
+it('delivers an early Stop after Kiro starts and waits for cancellation before the next prompt', async () => {
+  const cli = testCli()
+  const config = cli.home('account', available)
+  const instance = await KiroDriver.create(config)
+  try {
+    const active = collect(instance.startTurn({ text: 'Hold before activity.' }))
+    await waitForPrompt(config.home, 'Hold before activity.')
+    const cancelling = instance.interrupt()
+    const continuation = collect(instance.startTurn({ text: 'Continue after Stop.', providerSessionId: 'kiro-native-fixture' }))
+    writeFileSync(join(config.home, 'start-prompt'), '')
+    await cancelling
+    expect((await active).at(-1)?.type).toBe('turn-complete')
+    expect(await continuation).toMatchObject([{ type: 'assistant-delta', text: 'ok' }, { type: 'turn-complete' }])
+    const sequence = calls(config.home).map(entry => typeof entry === 'string' ? entry : entry.method)
+      .filter(method => ['session/prompt', 'prompt-started', 'session/cancel', 'prompt-cancelled'].includes(method))
+    expect(sequence).toEqual(['session/prompt', 'prompt-started', 'session/cancel', 'prompt-cancelled', 'session/prompt'])
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
+it('reopens the same Kiro conversation when an aborted prompt never becomes active', async () => {
+  const cli = testCli()
+  const config = cli.home('account', available)
+  const instance = await KiroDriver.create(config)
+  try {
+    const active = collect(instance.startTurn({ text: 'Hold without activity.' }))
+    await waitForPrompt(config.home, 'Hold without activity.')
+    await instance.interrupt()
+    expect(await active).toMatchObject([{ type: 'session-bound', providerSessionId: 'kiro-native-fixture' }])
+    expect(await collect(instance.startTurn({ text: 'Continue after Stop.', providerSessionId: 'kiro-native-fixture' })))
+      .toMatchObject([{ type: 'assistant-delta', text: 'ok' }, { type: 'turn-complete' }])
+    expect(calls(config.home).filter(entry => entry.method === 'session/cancel')).toHaveLength(0)
+    expect(calls(config.home).filter(entry => entry.method === 'session/load')).toHaveLength(1)
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+}, 10_000)
+
+it.each(['close', 'second Stop'])('does not launch a queued continuation after %s', async (action) => {
+  const cli = testCli()
+  const config = cli.home('account', available)
+  const instance = await KiroDriver.create(config)
+  try {
+    const active = collect(instance.startTurn({ text: 'Hold before activity.' }))
+    await waitForPrompt(config.home, 'Hold before activity.')
+    const cancelling = instance.interrupt()
+    const continuation = collect(instance.startTurn({ text: 'Do not launch.', providerSessionId: 'kiro-native-fixture' }))
+    if (action === 'close') await instance.stop()
+    else {
+      const stopped = instance.interrupt()
+      writeFileSync(join(config.home, 'start-prompt'), '')
+      await stopped
+    }
+    await cancelling
+    await active
+    expect(await continuation).toEqual([])
+    expect(calls(config.home).filter(entry => entry.method === 'session/prompt')).toHaveLength(1)
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
 it('uses native Kiro status and skips model discovery for an unconfirmed login', async () => {
   const cli = testCli()
   try {

@@ -91,6 +91,7 @@ const transport = createAcpDriver({
       },
       started: update => kiroSessionInfo(update)?.kind === 'turn_start'
         || ['agent_message_chunk', 'agent_thought_chunk', 'plan', 'plan_update', 'tool_call', 'tool_call_update'].includes(update.sessionUpdate ?? ''),
+      cancelAfterPromptStarts: true,
       notification: (update) => {
         const kiro = kiroSessionInfo(update)
         if (kiro?.kind === 'steering_injected' && typeof kiro.messageId === 'string')

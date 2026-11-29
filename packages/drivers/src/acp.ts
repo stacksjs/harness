@@ -257,6 +257,7 @@ interface AcpSessionBehavior {
     method: string
     available: (result: Frame['result']) => boolean
     started: (update: AcpUpdate) => boolean
+    cancelAfterPromptStarts?: true
     notification: (update: AcpUpdate) => { injected?: string, cleared?: string[] } | undefined
     responseFilter: () => { append: (text: string) => string, finish: () => string }
   }
@@ -291,8 +292,12 @@ interface AcpSteeringAttempt {
 interface AcpPrompt {
   queue: EventQueue
   providerTurnId?: string
+  started: boolean
+  cancellation?: {
+    started: PromiseWithResolvers<boolean>
+    settled: PromiseWithResolvers<boolean>
+  }
   steering?: {
-    ready: boolean
     settled: PromiseWithResolvers<SteeringOutcome>
     attempt?: AcpSteeringAttempt
     filter?: ReturnType<NonNullable<AcpSessionBehavior['steering']>['responseFilter']>
@@ -321,6 +326,8 @@ class AcpInstance implements ProviderInstance {
   private steeringSupported = false
   private activePrompt?: AcpPrompt
   private queue: EventQueue | null = null
+  private interrupting?: Promise<void>
+  private stopGeneration = 0
   /**
    * `session/load` replays the whole conversation as `session/update`
    * notifications before its response arrives. They are history the transcript
@@ -335,12 +342,8 @@ class AcpInstance implements ProviderInstance {
     private readonly behavior: AcpSessionBehavior,
   ) {
     const compaction = behavior.compaction
-    if (compaction) {
-      this.compact = (providerSessionId) => {
-        this.compacting = true
-        return this.runOperation(queue => this.runCompaction(providerSessionId, compaction.method, queue))
-      }
-    }
+    if (compaction)
+      this.compact = providerSessionId => this.runOperation(queue => this.runCompaction(providerSessionId, compaction.method, queue), true)
     const fork = behavior.fork
     if (fork) this.fork = input => this.forkConversation(input, fork)
     const steering = behavior.steering
@@ -503,7 +506,7 @@ class AcpInstance implements ProviderInstance {
     const prompt = this.activePrompt
     if (prompt && this.queue === prompt.queue && !prompt.queue.closed && frame.params?.sessionId === this.sessionId && update) {
       prompt.providerTurnId ??= this.behavior.fork?.turnId(update)
-      this.updateSteering(prompt, update)
+      this.updatePrompt(prompt, update)
     }
     for (const event of translateUpdate(update)) {
       if (event.type === 'assistant-delta' && prompt?.steering?.filter) {
@@ -514,15 +517,16 @@ class AcpInstance implements ProviderInstance {
     }
   }
 
-  private updateSteering(prompt: AcpPrompt, update: AcpUpdate): void {
+  private updatePrompt(prompt: AcpPrompt, update: AcpUpdate): void {
     const steering = prompt.steering
     const behavior = this.behavior.steering
-    if (!steering || !behavior) return
-    if (!steering.ready && behavior.started(update)) {
-      steering.ready = true
-      prompt.queue.push({ type: 'steering-ready' })
+    if (!behavior) return
+    if (!prompt.started && behavior.started(update)) {
+      prompt.started = true
+      prompt.cancellation?.started.resolve(true)
+      if (steering) prompt.queue.push({ type: 'steering-ready' })
     }
-    const attempt = steering.attempt
+    const attempt = steering?.attempt
     if (!attempt) return
     const notification = behavior.notification(update)
     if (notification?.injected) {
@@ -540,7 +544,7 @@ class AcpInstance implements ProviderInstance {
     const prompt = this.activePrompt
     const steering = prompt?.steering
     const sessionId = this.sessionId
-    if (!this.steeringSupported || !sessionId || !prompt || prompt.queue.closed || !steering?.ready || steering.attempt)
+    if (!this.steeringSupported || !sessionId || !prompt?.started || prompt.queue.closed || !steering || steering.attempt)
       return 'rejected'
 
     const attempt: AcpSteeringAttempt = { outcomes: new Map(), delivery: Promise.withResolvers<SteeringOutcome>() }
@@ -604,11 +608,22 @@ class AcpInstance implements ProviderInstance {
   }
 
   startTurn(input: StartTurnInput): AsyncIterable<ProviderEvent> {
-    this.compacting = false
     return this.runOperation(queue => this.run(input, queue))
   }
 
-  private runOperation(run: (queue: EventQueue) => Promise<void>): AsyncIterable<ProviderEvent> {
+  private async *afterInterrupt(
+    interruption: Promise<void>,
+    run: (queue: EventQueue) => Promise<void>,
+    compacting: boolean,
+    generation: number,
+  ): AsyncIterable<ProviderEvent> {
+    await interruption
+    if (generation === this.stopGeneration) yield* this.runOperation(run, compacting)
+  }
+
+  private runOperation(run: (queue: EventQueue) => Promise<void>, compacting = false): AsyncIterable<ProviderEvent> {
+    if (this.interrupting) return this.afterInterrupt(this.interrupting, run, compacting, this.stopGeneration)
+    this.compacting = compacting
     const queue = new EventQueue()
     this.queue = queue
     this.inputs.clear()
@@ -777,7 +792,12 @@ class AcpInstance implements ProviderInstance {
     }
     const prompt: AcpPrompt = {
       queue,
-      ...(this.steeringSupported ? { steering: { ready: false, settled: Promise.withResolvers<SteeringOutcome>() } } : {}),
+      started: false,
+      ...(this.behavior.steering?.cancelAfterPromptStarts ? { cancellation: {
+        started: Promise.withResolvers<boolean>(),
+        settled: Promise.withResolvers<boolean>(),
+      } } : {}),
+      ...(this.steeringSupported ? { steering: { settled: Promise.withResolvers<SteeringOutcome>() } } : {}),
     }
     this.activePrompt = prompt
     const done = await this.request('session/prompt', {
@@ -786,6 +806,8 @@ class AcpInstance implements ProviderInstance {
     }, {
       onReply: (reply) => {
         if (this.activePrompt === prompt) this.activePrompt = undefined
+        prompt.cancellation?.started.resolve(false)
+        prompt.cancellation?.settled.resolve(true)
         const naturalEnd = !reply.error && !reply.transportError && reply.result?.stopReason === 'end_turn'
         prompt.steering?.settled.resolve(naturalEnd ? 'rejected' : 'uncertain')
       },
@@ -804,6 +826,44 @@ class AcpInstance implements ProviderInstance {
   }
 
   async interrupt(): Promise<void> {
+    if (!this.behavior.steering?.cancelAfterPromptStarts) return this.cancelActiveRequest()
+    if (this.interrupting) {
+      // A newer turn can already be waiting to send after the old cancellation.
+      this.stopGeneration++
+      return this.interrupting
+    }
+    this.interrupting = this.interruptAfterStartup().finally(() => { this.interrupting = undefined })
+    await this.interrupting
+  }
+
+  private async interruptAfterStartup(): Promise<void> {
+    if (!this.queue || this.queue.closed) return
+    const prompt = this.activePrompt
+    if (!prompt?.cancellation) return this.closeProcess()
+
+    const { cancellation } = prompt
+    if (!prompt.started) {
+      const started = await this.awaitPromptBoundary(cancellation.started.promise)
+      if (this.activePrompt !== prompt || prompt.queue.closed) return
+      if (!started) return this.closeProcess()
+    }
+    await this.cancelActiveRequest()
+    const settled = await this.awaitPromptBoundary(cancellation.settled.promise)
+    if (!settled && this.activePrompt === prompt) await this.closeProcess()
+  }
+
+  private async awaitPromptBoundary(boundary: Promise<boolean>): Promise<boolean> {
+    const elapsed = Promise.withResolvers<boolean>()
+    const timer = setTimeout(() => elapsed.resolve(false), 2000)
+    try {
+      return await Promise.race([boundary, elapsed.promise])
+    }
+    finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async cancelActiveRequest(): Promise<void> {
     if (this.compacting || this.configuringModel) {
       if (this.queue && !this.queue.closed) await this.stop()
       return
@@ -846,6 +906,11 @@ class AcpInstance implements ProviderInstance {
   }
 
   async stop(): Promise<void> {
+    this.stopGeneration++
+    await this.closeProcess()
+  }
+
+  private async closeProcess(): Promise<void> {
     // Unblock the agent on anything it is still waiting for, so it can exit
     // rather than sit on a pipe we are about to close.
     for (const permission of this.permissions.values())

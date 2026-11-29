@@ -41,6 +41,14 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
   const kiroInfo = (kind, fields = {}) => update('session_info_update', { _meta: { kiro: { kind, ...fields } } })
   let promptId
   let steerGate
+  let startGate
+  let promptStarted = false
+  const startHeldPrompt = () => {
+    promptStarted = true
+    record('prompt-started')
+    kiroInfo('turn_start')
+    update('tool_call', { toolCallId: 'steer-tool', title: 'Waiting fixture tool', status: 'in_progress' })
+  }
   let activeModel = 'auto'
   let activeEffort = 'medium'
   const configOptions = () => [
@@ -161,8 +169,14 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       }
     }
     else if (method === 'session/cancel' && promptId) {
+      if (!promptStarted) return
       clearInterval(steerGate)
-      send({ id: promptId, result: { stopReason: 'cancelled' } })
+      clearInterval(startGate)
+      const cancelledId = promptId
+      setTimeout(() => {
+        record('prompt-cancelled')
+        send({ id: cancelledId, result: { stopReason: 'cancelled' } })
+      }, 75)
     }
     else if (method === 'session/prompt') {
       if (account.fork) {
@@ -190,12 +204,23 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
         toolUpdate({ sessionUpdate: 'tool_call', status: 'in_progress', title: 'Read fixture' })
         toolUpdate({ sessionUpdate: 'tool_call_update', status: 'completed' })
       }
-      if (params.prompt[0]?.text === 'Hold for steering.') {
+      const text = params.prompt[0]?.text
+      if (text === 'Hold for steering.') {
         promptId = id
-        kiroInfo('turn_start')
-        update('tool_call', { toolCallId: 'steer-tool', title: 'Waiting fixture tool', status: 'in_progress' })
+        startHeldPrompt()
       }
-      else if (params.prompt[0]?.text.includes('approve')) {
+      else if (text === 'Hold before activity.' || text === 'Hold without activity.') {
+        promptId = id
+        promptStarted = false
+        if (text === 'Hold before activity.') {
+          startGate = setInterval(() => {
+            if (!existsSync(join(home, 'start-prompt'))) return
+            clearInterval(startGate)
+            startHeldPrompt()
+          }, 25)
+        }
+      }
+      else if (text?.includes('approve')) {
         promptId = id
         const options = [{ optionId: 'remember', kind: 'allow_always', name: 'Always allow' }]
         if (params.prompt[0].text === 'approve once') options.push({ optionId: 'once', kind: 'allow_once', name: 'Allow once' })
