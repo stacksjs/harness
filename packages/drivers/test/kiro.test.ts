@@ -1,4 +1,4 @@
-import type { ProviderEvent } from '../src/types'
+import type { ProviderEvent, ProviderInstance } from '../src/types'
 import { expect, it } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { runConformance } from '../src/conformance'
 import { KiroDriver } from '../src/kiro'
 import { kiroCliFixture } from './fixtures/kiro-cli'
-
 
 function testCli() {
   const root = mkdtempSync(join(tmpdir(), 'harness-kiro-'))
@@ -36,6 +35,88 @@ async function collect(events: AsyncIterable<ProviderEvent>): Promise<ProviderEv
   for await (const event of events) result.push(event)
   return result
 }
+
+function heldSteeringTurn(instance: ProviderInstance) {
+  const ready = Promise.withResolvers<void>()
+  const completed = (async () => {
+    const events: ProviderEvent[] = []
+    for await (const event of instance.startTurn({ text: 'Hold for steering.' })) {
+      events.push(event)
+      if (event.type === 'steering-ready') ready.resolve()
+    }
+    return events
+  })()
+  return { ready: ready.promise, completed }
+}
+
+it('waits for Kiro to inject the queued message into the running turn', async () => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, steering: 'wait' })
+  const instance = await KiroDriver.create(config)
+  try {
+    expect(await instance.steer!('An idle steer')).toBe('rejected')
+    const { ready, completed } = heldSteeringTurn(instance)
+    await ready
+    const delivery = instance.steer!('Use the fixture style.')
+    expect(await instance.steer!('An overlapping steer')).toBe('rejected')
+    expect(await Promise.race([delivery, Bun.sleep(200).then(() => 'pending')])).toBe('pending')
+    writeFileSync(join(config.home, 'deliver-steer'), '')
+    expect(await delivery).toBe('delivered')
+    const events = await completed
+    expect(events.flatMap(event => event.type === 'assistant-delta' ? [event.text] : []).join(''))
+      .toBe('Steer received. [STEADY] Done. [STEER')
+    const frames = calls(config.home)
+    expect(frames.filter(entry => entry.method === '_session/steer').map(entry => entry.params))
+      .toEqual([{ sessionId: 'kiro-native-fixture', message: 'Use the fixture style.' }])
+    expect(frames.filter(entry => entry.method === 'session/prompt')).toHaveLength(1)
+    expect(frames.filter(entry => entry.method === 'session/cancel')).toHaveLength(0)
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
+it.each([
+  ['early', 'delivered'],
+  ['finished', 'rejected'],
+  ['unsupported', 'rejected'],
+  ['cleared', 'uncertain'],
+  ['lost', 'uncertain'],
+])('classifies the Kiro %s steering outcome as %s', async (steering, expected) => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, steering })
+  const instance = await KiroDriver.create(config)
+  try {
+    const { ready, completed } = heldSteeringTurn(instance)
+    await ready
+    expect(await instance.steer!('Prefer the simpler result.')).toBe(expected)
+    expect((await completed).at(-1)?.type).toBe(steering === 'lost' ? 'error' : 'turn-complete')
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
+it('keeps Stop independent of an unread Kiro steer', async () => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, steering: 'wait' })
+  const instance = await KiroDriver.create(config)
+  try {
+    const { ready, completed } = heldSteeringTurn(instance)
+    await ready
+    const delivery = instance.steer!('Wait for the next step.')
+    await instance.interrupt()
+    expect(await delivery).toBe('uncertain')
+    expect((await completed).at(-1)?.type).toBe('turn-complete')
+    expect(calls(config.home).filter(entry => entry.method === 'session/cancel')).toHaveLength(1)
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
 
 it('uses native Kiro status and skips model discovery for an unconfirmed login', async () => {
   const cli = testCli()

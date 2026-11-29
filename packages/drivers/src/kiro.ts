@@ -7,6 +7,7 @@ import { probeBinary, runQuiet } from './cli-driver'
 const binary = 'kiro-cli'
 const defaultModelId = 'default'
 const compactMethod = '_kiro/session/compact'
+const steerMethod = '_session/steer'
 const modelListArgs = ['chat', '--list-models', '--format', 'json']
 
 // Capability table from T3 Code at the revision above. See ../T3CODE-LICENSE.md.
@@ -73,13 +74,31 @@ const transport = createAcpDriver({
     fork: {
       advertised: result => result?.agentCapabilities?.sessionCapabilities?.fork?._meta?.kiro?.messageId === true,
       turnId: (update) => {
-        if (update.sessionUpdate !== 'session_info_update') return undefined
-        const metadata = update._meta as { kiro?: { kind?: unknown, userMessageId?: unknown } } | undefined
-        const kiro = metadata?.kiro
+        const kiro = kiroSessionInfo(update)
         return kiro?.kind === 'user_message_id_assigned' && typeof kiro.userMessageId === 'string'
           ? kiro.userMessageId : undefined
       },
       metadata: messageId => ({ kiro: { messageId } }),
+    },
+    steering: {
+      method: steerMethod,
+      // Kiro V3 retains the legacy _session method. The pinned live trace does
+      // not include it in the separate list of _kiro extension methods.
+      available: (result) => {
+        const kiro = result?.agentCapabilities?._meta?.kiro
+        return kiro?.sessionList === true
+          || (Array.isArray(kiro?.extensionMethods) && kiro.extensionMethods.includes(steerMethod))
+      },
+      started: update => kiroSessionInfo(update)?.kind === 'turn_start'
+        || ['agent_message_chunk', 'agent_thought_chunk', 'plan', 'plan_update', 'tool_call', 'tool_call_update'].includes(update.sessionUpdate ?? ''),
+      notification: (update) => {
+        const kiro = kiroSessionInfo(update)
+        if (kiro?.kind === 'steering_injected' && typeof kiro.messageId === 'string')
+          return { injected: kiro.messageId }
+        if (kiro?.kind === 'steering_cleared' && Array.isArray(kiro.messageIds))
+          return { cleared: kiro.messageIds.filter((id): id is string => typeof id === 'string') }
+      },
+      responseFilter: kiroSteeringNoteFilter,
     },
     configure: config => [{ configId: 'autopilot', value: config.autoApprove ? 'on' : 'off' }],
     modelConfiguration: {
@@ -93,6 +112,51 @@ const transport = createAcpDriver({
     },
   },
 })
+
+function kiroSessionInfo(update: { sessionUpdate?: string, _meta?: unknown }) {
+  if (update.sessionUpdate !== 'session_info_update') return undefined
+  const metadata = update._meta as { kiro?: { kind?: unknown, userMessageId?: unknown, messageId?: unknown, messageIds?: unknown } } | undefined
+  return metadata?.kiro
+}
+
+// The Kiro CLI puts control notes in the assistant's stream after injection.
+// Match their prefix across chunks without dropping a similar ordinary phrase.
+function kiroSteeringNoteFilter() {
+  const marker = '[STEERING steer-'
+  let held = ''
+  let readingNote = false
+  return {
+    append(text: string): string {
+      let input = held + text
+      held = ''
+      let output = ''
+      while (input) {
+        if (readingNote) {
+          const end = input.indexOf(']')
+          if (end < 0) break
+          input = input.slice(end + 1)
+          readingNote = false
+          continue
+        }
+        const start = input.indexOf(marker)
+        if (start >= 0) {
+          output += input.slice(0, start).trimEnd()
+          input = input.slice(start + marker.length)
+          readingNote = true
+          continue
+        }
+        let suffix = Math.min(marker.length - 1, input.length)
+        while (suffix > 0 && !marker.startsWith(input.slice(-suffix))) suffix--
+        const split = input.length - suffix
+        output += input.slice(0, split)
+        held = input.slice(split)
+        break
+      }
+      return output
+    },
+    finish: () => held,
+  }
+}
 
 function readJson(text: string): Record<string, unknown> | undefined {
   try {

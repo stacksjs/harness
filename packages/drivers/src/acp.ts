@@ -19,7 +19,7 @@
  * CLI's model flag and auth-state reporting.
  */
 
-import type { ApprovalSelection, DriverKind, InputAnswer, ToolApprovalChoice } from '@harness/contract'
+import type { ApprovalSelection, DriverKind, InputAnswer, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
 import { offeredToolApproval } from '@harness/contract'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ResolvedMcpServer, StartTurnInput } from './types'
@@ -37,6 +37,7 @@ interface Frame {
   params?: any
   result?: any
   error?: { code?: number, message?: string, data?: any }
+  transportError?: true
 }
 
 /**
@@ -252,6 +253,13 @@ interface AcpSessionBehavior {
     turnId: (update: AcpUpdate) => string | undefined
     metadata: (turnId: string) => Record<string, unknown>
   }
+  steering?: {
+    method: string
+    available: (result: Frame['result']) => boolean
+    started: (update: AcpUpdate) => boolean
+    notification: (update: AcpUpdate) => { injected?: string, cleared?: string[] } | undefined
+    responseFilter: () => { append: (text: string) => string, finish: () => string }
+  }
 }
 
 interface AcpUpdate {
@@ -274,9 +282,27 @@ interface AcpSelectOption {
   options?: Array<{ value?: string, options?: Array<{ value?: string }> }>
 }
 
+interface AcpSteeringAttempt {
+  messageId?: string
+  outcomes: Map<string, SteeringOutcome>
+  delivery: PromiseWithResolvers<SteeringOutcome>
+}
+
+interface AcpPrompt {
+  queue: EventQueue
+  providerTurnId?: string
+  steering?: {
+    ready: boolean
+    settled: PromiseWithResolvers<SteeringOutcome>
+    attempt?: AcpSteeringAttempt
+    filter?: ReturnType<NonNullable<AcpSessionBehavior['steering']>['responseFilter']>
+  }
+}
+
 class AcpInstance implements ProviderInstance {
   readonly compact?: ProviderInstance['compact']
   readonly fork?: ProviderInstance['fork']
+  readonly steer?: ProviderInstance['steer']
   private child: ChildProcessWithoutNullStreams | null = null
   private nextId = 0
   private readonly pending = new Map<number | string, (frame: Frame) => void>()
@@ -292,7 +318,8 @@ class AcpInstance implements ProviderInstance {
   private compactionSupported = false
   private compacting = false
   private forkSupported = false
-  private activePrompt?: { queue: EventQueue, providerTurnId?: string }
+  private steeringSupported = false
+  private activePrompt?: AcpPrompt
   private queue: EventQueue | null = null
   /**
    * `session/load` replays the whole conversation as `session/update`
@@ -316,6 +343,8 @@ class AcpInstance implements ProviderInstance {
     }
     const fork = behavior.fork
     if (fork) this.fork = input => this.forkConversation(input, fork)
+    const steering = behavior.steering
+    if (steering) this.steer = text => this.steerPrompt(text, steering.method)
   }
 
   private async ensureProcess(): Promise<void> {
@@ -352,10 +381,12 @@ class AcpInstance implements ProviderInstance {
       this.sessionConfigured = false
       this.compactionSupported = false
       this.forkSupported = false
+      this.steeringSupported = false
+      this.activePrompt?.steering?.settled.resolve('uncertain')
       this.inputs.clear()
       this.permissions.clear()
       const error = { message }
-      for (const resolve of this.pending.values()) resolve({ error })
+      for (const resolve of this.pending.values()) resolve({ error, transportError: true })
       this.pending.clear()
       this.queue?.finish({ type: 'error', message: error.message })
     }
@@ -372,6 +403,7 @@ class AcpInstance implements ProviderInstance {
     if (this.child === child) {
       this.compactionSupported = this.behavior.compaction?.advertised(initialized.result) ?? false
       this.forkSupported = this.behavior.fork?.advertised(initialized.result) ?? false
+      this.steeringSupported = this.behavior.steering?.available(initialized.result) ?? false
     }
   }
 
@@ -469,9 +501,64 @@ class AcpInstance implements ProviderInstance {
     if (shouldIgnoreUpdate?.(frame.params)) return
     if (this.replaying || this.compacting) return
     const prompt = this.activePrompt
-    if (prompt && this.queue === prompt.queue && !prompt.queue.closed && frame.params?.sessionId === this.sessionId && update)
+    if (prompt && this.queue === prompt.queue && !prompt.queue.closed && frame.params?.sessionId === this.sessionId && update) {
       prompt.providerTurnId ??= this.behavior.fork?.turnId(update)
-    for (const event of translateUpdate(update)) this.queue?.push(event)
+      this.updateSteering(prompt, update)
+    }
+    for (const event of translateUpdate(update)) {
+      if (event.type === 'assistant-delta' && prompt?.steering?.filter) {
+        const text = prompt.steering.filter.append(event.text)
+        if (text) this.queue?.push({ ...event, text })
+      }
+      else this.queue?.push(event)
+    }
+  }
+
+  private updateSteering(prompt: AcpPrompt, update: AcpUpdate): void {
+    const steering = prompt.steering
+    const behavior = this.behavior.steering
+    if (!steering || !behavior) return
+    if (!steering.ready && behavior.started(update)) {
+      steering.ready = true
+      prompt.queue.push({ type: 'steering-ready' })
+    }
+    const attempt = steering.attempt
+    if (!attempt) return
+    const notification = behavior.notification(update)
+    if (notification?.injected) {
+      attempt.outcomes.set(notification.injected, 'delivered')
+      steering.filter ??= behavior.responseFilter()
+    }
+    for (const id of notification?.cleared ?? []) {
+      if (!attempt.outcomes.has(id)) attempt.outcomes.set(id, 'uncertain')
+    }
+    const outcome = attempt.messageId && attempt.outcomes.get(attempt.messageId)
+    if (outcome) attempt.delivery.resolve(outcome)
+  }
+
+  private async steerPrompt(text: string, method: string): Promise<SteeringOutcome> {
+    const prompt = this.activePrompt
+    const steering = prompt?.steering
+    const sessionId = this.sessionId
+    if (!this.steeringSupported || !sessionId || !prompt || prompt.queue.closed || !steering?.ready || steering.attempt)
+      return 'rejected'
+
+    const attempt: AcpSteeringAttempt = { outcomes: new Map(), delivery: Promise.withResolvers<SteeringOutcome>() }
+    steering.attempt = attempt
+    try {
+      const reply = await this.request(method, { sessionId, message: text }, { timeout: 10_000 })
+      if (reply.error?.code === -32601) this.steeringSupported = false
+      if (reply.transportError) return 'uncertain'
+      if (reply.error || reply.result?.queued === false) return 'rejected'
+      const messageId = reply.result?.messageId
+      if (reply.result?.queued !== true || typeof messageId !== 'string' || !messageId) return 'uncertain'
+      attempt.messageId = messageId
+      const outcome = attempt.outcomes.get(messageId)
+      return outcome ?? await Promise.race([attempt.delivery.promise, steering.settled.promise])
+    }
+    finally {
+      steering.attempt = undefined
+    }
   }
 
   private updateConfigOptions(options: unknown): void {
@@ -500,10 +587,18 @@ class AcpInstance implements ProviderInstance {
     this.send({ id, result })
   }
 
-  private request(method: string, params: unknown): Promise<Frame> {
+  private request(method: string, params: unknown, options?: { timeout?: number, onReply?: (reply: Frame) => void }): Promise<Frame> {
     const id = ++this.nextId
     return new Promise<Frame>((resolve) => {
-      this.pending.set(id, resolve)
+      const timer = options?.timeout === undefined ? undefined : setTimeout(() => {
+        this.pending.delete(id)
+        resolve({ transportError: true })
+      }, options.timeout)
+      this.pending.set(id, (reply) => {
+        if (timer !== undefined) clearTimeout(timer)
+        options?.onReply?.(reply)
+        resolve(reply)
+      })
       this.send({ id, method, params })
     })
   }
@@ -680,13 +775,23 @@ class AcpInstance implements ProviderInstance {
       }
       if (queue.closed || this.queue !== queue) return
     }
-    const prompt: NonNullable<AcpInstance['activePrompt']> = { queue }
+    const prompt: AcpPrompt = {
+      queue,
+      ...(this.steeringSupported ? { steering: { ready: false, settled: Promise.withResolvers<SteeringOutcome>() } } : {}),
+    }
     this.activePrompt = prompt
     const done = await this.request('session/prompt', {
       sessionId: this.sessionId,
       prompt: [{ type: 'text', text: input.text }],
+    }, {
+      onReply: (reply) => {
+        if (this.activePrompt === prompt) this.activePrompt = undefined
+        const naturalEnd = !reply.error && !reply.transportError && reply.result?.stopReason === 'end_turn'
+        prompt.steering?.settled.resolve(naturalEnd ? 'rejected' : 'uncertain')
+      },
     })
-    if (this.activePrompt === prompt) this.activePrompt = undefined
+    const trailing = prompt.steering?.filter?.finish()
+    if (trailing) queue.push({ type: 'assistant-delta', text: trailing })
     this.cancelInputs()
     if (done.error) {
       queue.finish({ type: 'error', message: readableAcpError(done.error) })
@@ -756,8 +861,10 @@ class AcpInstance implements ProviderInstance {
     this.compacting = false
     this.configuringModel = false
     this.forkSupported = false
+    this.steeringSupported = false
+    this.activePrompt?.steering?.settled.resolve('uncertain')
     this.activePrompt = undefined
-    for (const resolve of this.pending.values()) resolve({ error: { message: 'The agent stopped.' } })
+    for (const resolve of this.pending.values()) resolve({ error: { message: 'The agent stopped.' }, transportError: true })
     this.pending.clear()
     child?.kill()
   }

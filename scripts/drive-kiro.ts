@@ -38,6 +38,7 @@ writeFileSync(join(readyHome, 'account.json'), JSON.stringify({
   default_model: 'auto',
   reasoning: 'accept',
   fork: true,
+  steering: 'wait',
   scratchRoot: scratchDirectory,
   models: [{ model_id: 'auto', model_name: 'Auto' }, { model_id: 'claude-opus-5.5', model_name: 'Fixture Opus' }, { model_id: 'claude-sonnet-5.5', model_name: 'Fixture Sonnet' }],
 }))
@@ -222,8 +223,42 @@ try {
   assert.equal(await touchMax.getAttribute('aria-pressed'), 'true')
   if (captureDirectory) await touch.screenshot({ path: join(captureDirectory, 'reasoning-picker-touch-360.png'), animations: 'disabled' })
   await touch.close()
+  await host.engine.dispatch({ id: 'kiro-use-steering', at, command: {
+    type: 'settings.update', changes: { followUpBehavior: 'steer' },
+  } })
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + sessionId)
+  await draft.fill('Hold for steering.')
+  await send.click()
+  await page.getByText('Waiting fixture tool', { exact: true }).waitFor()
+  await draft.fill('Use the fixture style.')
+  await page.getByRole('button', { name: 'Steer', exact: true }).click()
+  const waiting = page.locator('[data-follow-up]').filter({ hasText: 'Use the fixture style.' }).getByText('Waiting for the agent')
+  await waiting.waitFor()
+  await page.reload()
+  await waiting.waitFor()
+  await shot('kiro-steering-pending-phone')
+  writeFileSync(join(readyHome, 'deliver-steer'), '')
+  await page.locator('[data-steered-message]').getByText('Use the fixture style.', { exact: true }).waitFor()
+  await page.getByText('Steer received. [STEADY] Done. [STEER', { exact: true }).waitFor()
+  await waiting.waitFor({ state: 'hidden' })
+  assert.equal(await page.getByText('control note').count(), 0)
+  const steered = host.engine.current.sessions.get(sessionId)!
+  assert.equal(steered.providerSessionId, 'kiro-native-fixture')
+  assert.equal(steered.turns.at(-1)?.prompt, 'Hold for steering.')
+  assert.equal(steered.turns.at(-1)?.steered?.[0]?.text, 'Use the fixture style.')
+  assert.equal(steered.followUps.entries.length, 0)
+  await shot('kiro-steering-delivered-phone')
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.getByText('Steer received. [STEADY] Done. [STEER', { exact: true }).scrollIntoViewIfNeeded()
+  await shot('kiro-steering-delivered-desktop')
+  const steeringWire = readFileSync(join(readyHome, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(steeringWire.filter(entry => entry.method === '_session/steer').map(entry => entry.params), [
+    { sessionId: 'kiro-native-fixture', message: 'Use the fixture style.' },
+  ])
+  assert.ok(steeringWire.filter(entry => entry.method === 'session/prompt').every(entry => entry.params.prompt[0].text !== 'Use the fixture style.'))
+  assert.equal(steeringWire.filter(entry => entry.method === 'session/cancel').length, 0)
   assert.deepEqual(errors, [])
-  console.log('KIRO PARITY PASS', browserName, 'reasoning, account default, native fork and projectless account')
+  console.log('KIRO PARITY PASS', browserName, 'reasoning, account default, native fork, projectless account and active steering')
 }
 finally {
   await browser.close()

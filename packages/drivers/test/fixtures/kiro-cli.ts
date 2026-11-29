@@ -37,7 +37,10 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
     sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
   } } })
   const success = id => send({ id, result: { stopReason: 'end_turn' } })
+  const update = (sessionUpdate, fields) => send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } })
+  const kiroInfo = (kind, fields = {}) => update('session_info_update', { _meta: { kiro: { kind, ...fields } } })
   let promptId
+  let steerGate
   let activeModel = 'auto'
   let activeEffort = 'medium'
   const configOptions = () => [
@@ -57,7 +60,9 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
     if (method === 'initialize') {
       const extensionMethods = account.compaction ? ['_kiro/session/compact'] : []
       const sessionCapabilities = account.fork ? { fork: { _meta: { kiro: { messageId: true } } } } : {}
-      send({ id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities, _meta: { kiro: { extensionMethods } } } } })
+      send({ id, result: { protocolVersion: 1, agentCapabilities: {
+        sessionCapabilities, _meta: { kiro: { extensionMethods, sessionList: Boolean(account.steering) } },
+      } } })
     }
     else if (method === 'session/new') {
       if (account.cloudConfig) {
@@ -110,13 +115,61 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       chunk('private compaction summary')
       if (account.compaction !== 'wait') send({ id, result: { success: account.compaction === 'confirmed' } })
     }
+    else if (method === '_session/steer' && params.sessionId === sessionId) {
+      const messageId = 'steer-fixture'
+      const respond = () => send({ id, result: { queued: true, messageId } })
+      const inject = () => {
+        update('tool_call_update', { toolCallId: 'steer-tool', status: 'completed' })
+        kiroInfo('steering_injected', { messageId })
+        chunk('Steer received. [STEA')
+        chunk('DY] ')
+        chunk('[STEER')
+        chunk('ING steer-fixture: control')
+        chunk(' note]')
+        chunk('Done. [STEER')
+        kiroInfo('steering_cleared', { messageIds: [messageId] })
+      }
+      if (account.steering === 'early') {
+        inject()
+        respond()
+        success(promptId)
+      }
+      else if (account.steering === 'unsupported') {
+        send({ id, error: { code: -32601, message: 'Method not found' } })
+        success(promptId)
+      }
+      else {
+        respond()
+        if (account.steering === 'lost') process.exit(1)
+        if (account.steering === 'finished') {
+          success(promptId)
+          kiroInfo('steering_injected', { messageId })
+        }
+        if (account.steering === 'cleared') {
+          kiroInfo('steering_cleared', { messageIds: [messageId] })
+          success(promptId)
+        }
+        if (account.steering === 'wait') {
+          kiroInfo('steering_injected', { messageId: 'unrelated-steer' })
+          steerGate = setInterval(() => {
+            if (!existsSync(join(home, 'deliver-steer'))) return
+            clearInterval(steerGate)
+            inject()
+            success(promptId)
+          }, 25)
+        }
+      }
+    }
+    else if (method === 'session/cancel' && promptId) {
+      clearInterval(steerGate)
+      send({ id: promptId, result: { stopReason: 'cancelled' } })
+    }
     else if (method === 'session/prompt') {
       if (account.fork) {
         const histories = readHistories()
         const history = histories[sessionId] ??= []
         if (params.prompt[0].text === 'Recall fork context.')
           chunk('Native history: ' + history.map(turn => turn.text).join(' / '))
-        const update = (sessionUpdate, fields) => send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } })
         if (history.length) {
           update('agent_message_chunk', {
             content: { type: 'text', text: 'late duplicate from native replay' },
@@ -126,7 +179,7 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
         const userMessageId = sessionId + '-turn-' + (history.length + 1)
         history.push({ id: userMessageId, text: params.prompt[0].text })
         persist(histories)
-        update('session_info_update', { _meta: { kiro: { kind: 'user_message_id_assigned', userMessageId } } })
+        kiroInfo('user_message_id_assigned', { userMessageId })
       }
       if (account.cloudConfig) {
         const toolUpdate = update => send({ method: 'session/update', params: { sessionId, update: {
@@ -137,7 +190,12 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
         toolUpdate({ sessionUpdate: 'tool_call', status: 'in_progress', title: 'Read fixture' })
         toolUpdate({ sessionUpdate: 'tool_call_update', status: 'completed' })
       }
-      if (params.prompt[0]?.text.includes('approve')) {
+      if (params.prompt[0]?.text === 'Hold for steering.') {
+        promptId = id
+        kiroInfo('turn_start')
+        update('tool_call', { toolCallId: 'steer-tool', title: 'Waiting fixture tool', status: 'in_progress' })
+      }
+      else if (params.prompt[0]?.text.includes('approve')) {
         promptId = id
         const options = [{ optionId: 'remember', kind: 'allow_always', name: 'Always allow' }]
         if (params.prompt[0].text === 'approve once') options.push({ optionId: 'once', kind: 'allow_once', name: 'Allow once' })
