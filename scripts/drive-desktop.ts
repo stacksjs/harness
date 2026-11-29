@@ -101,6 +101,17 @@ function activateWindow(owner: string) {
   }, 'the Craft window to become foreground', 12_000)
 }
 
+function pressWindowAction(owner: string, label: string) {
+  return waitFor(() => {
+    try {
+      run(helper, ['foreground', owner])
+      run(helper, ['press-action', owner, label])
+      return true
+    }
+    catch { return false }
+  }, 'the Craft accessibility action for ' + label)
+}
+
 function waitForWindowFocus(owner: string, label: string) {
   return waitFor(() => {
     try {
@@ -284,9 +295,9 @@ try {
   run(helper, ['foreground', reattached.owner])
   await waitForWindowText(reattached.owner, historyText)
   capture(reattached.windowId, 'craft-terminal-reattached.png')
-  run(helper, ['press-action', reattached.owner, 'Terminal actions'])
+  await pressWindowAction(reattached.owner, 'Terminal actions')
   await waitForWindowText(reattached.owner, 'Jump to latest')
-  run(helper, ['press-action', reattached.owner, 'Jump to latest'])
+  await pressWindowAction(reattached.owner, 'Jump to latest')
   await typeCommand(reattached.owner, 'sh ../redraw-probe.sh')
   await waitFor(() => existsSync(join(projectDir, 'redraw-ready')), 'the terminal program to await a key')
   run(helper, ['redraw-terminal', reattached.owner])
@@ -295,10 +306,10 @@ try {
     return existsSync(join(projectDir, 'redraw-restored')) && existsSync(path) && readFileSync(path).equals(Buffer.from([12]))
   }, 'Command+K to deliver one form feed to the live terminal')
   console.log('Command+K delivered one form feed to the live terminal.')
-  run(helper, ['press-action', reattached.owner, 'Terminal actions'])
+  await pressWindowAction(reattached.owner, 'Terminal actions')
   await waitForWindowText(reattached.owner, 'Clear terminal output')
   capture(reattached.windowId, 'craft-terminal-clear-action.png')
-  run(helper, ['press-action', reattached.owner, 'Clear terminal output'])
+  await pressWindowAction(reattached.owner, 'Clear terminal output')
   await waitFor(() => !windowHasText(reattached.owner, historyText), 'cleared terminal output')
   capture(reattached.windowId, 'craft-terminal-cleared.png')
   await typeCommand(reattached.owner, 'pwd > ../directory-after.txt')
@@ -313,6 +324,11 @@ try {
   await waitFor(() => existsSync(join(projectDir, 'caret-restored')), 'the shell to restore the main screen')
   await waitForWindowText(reattached.owner, 'Main screen restored')
   await waitFor(() => !windowHasText(reattached.owner, 'Caret fixture'), 'alternate-screen output to disappear')
+  await typeCommand(reattached.owner, 'export HARNESS_DESKTOP_RESTART_SENTINEL=before-exit')
+  await typeCommand(reattached.owner, 'echo "$HARNESS_DESKTOP_RESTART_SENTINEL" > ../before-exit.txt')
+  const exitMarker = join(projectDir, 'before-exit.txt')
+  await waitFor(() => existsSync(exitMarker) && readFileSync(exitMarker, 'utf8').trim() === 'before-exit',
+    'the original shell to hold the restart sentinel')
   await typeCommand(reattached.owner, 'exit 7')
   try {
     await waitForWindowText(reattached.owner, 'exited (7)', 'Restart terminal')
@@ -323,7 +339,26 @@ try {
     throw error
   }
   capture(reattached.windowId, 'craft-terminal-exited.png')
-  console.log(`DESKTOP DRIVE: PASS (${shell} shell ${executablePath}, Ctrl+backtick, marker dt-45, resize, reconnect, exit 7)`)
+  await pressWindowAction(reattached.owner, 'Restart terminal')
+  const restartMarker = join(projectDir, 'restart-proof.txt')
+  try {
+    await waitFor(() => {
+      run(helper, ['foreground', reattached.owner])
+      return !windowHasText(reattached.owner, 'Restart terminal')
+    }, 'the exited terminal controls to be replaced')
+    if (shell === 'den') await waitForWindowText(reattached.owner, 'Ready')
+    await typeCommand(reattached.owner, 'echo "restarted:$HARNESS_DESKTOP_RESTART_SENTINEL" > restart-proof.txt')
+    await waitFor(() => existsSync(restartMarker) && readFileSync(restartMarker, 'utf8').trim() === 'restarted:',
+      'a fresh shell to accept input without inheriting the exited shell variable')
+  }
+  catch (error) {
+    try { capture(reattached.windowId, 'craft-terminal-restart-failure.png') }
+    catch (captureError) { console.error('Could not capture failed terminal restart:', captureError) }
+    throw error
+  }
+  await waitForWindowFocus(reattached.owner, 'input and output')
+  capture(reattached.windowId, 'craft-terminal-restarted.png')
+  console.log(`DESKTOP DRIVE: PASS (${shell} shell ${executablePath}, Ctrl+backtick, marker dt-45, resize, reconnect, exit 7, restart)`)
 }
 finally {
   if (pid && Number.isSafeInteger(pid) && pid > 1) {

@@ -14,6 +14,8 @@ Restart the Harness host after changing this setting. An empty or unavailable ex
 
 Interactive fish starts with `no-query-term` to avoid waiting on terminal replies during startup. Include `query-term` or `no-query-term` in the host’s `fish_features` environment to choose this explicitly. Include any other fish flags you use in the same environment variable.
 
+When a shell exits, its output and exit status stay visible in the pane. **Restart terminal** starts a fresh shell with an empty scrollback in the thread’s workspace or worktree. Shell variables from the exited process are gone. Keystrokes typed after activating Restart are held for the new shell. Den 0.2.3 and the published 0.2.4 macOS arm64 build can report status 0 after an explicit nonzero exit. The fix is on Den main. [Den exit status fix](https://github.com/den-shell/den/commit/d805bad2fac8b09830bce581bc5e845b358bedeb)
+
 Choose **Clear terminal output** from the terminal actions menu or use the eraser in the phone keyboard toolbar. The current pane’s displayed and saved output is cleared on every attached client. Its shell keeps running in the same directory, and other panes keep their output.
 
 Use **Cmd+K** on macOS or **Ctrl+L** on other platforms to ask the focused shell or program to redraw its screen. You can change **Redraw terminal** in Keyboard settings. Outside the terminal, **Cmd+K** opens thread search.
