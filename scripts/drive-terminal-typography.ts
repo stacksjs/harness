@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, webkit } from 'playwright-core'
+import { version } from '../package.json'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/server'
 
@@ -35,6 +36,9 @@ else {
   process.env.HARNESS_TERMINAL_SHELL = '/bin/bash'
   process.env.HISTFILE = join(root, 'bash-history')
 }
+process.env.TERM_PROGRAM = 'fixture-launcher'
+process.env.TERM_PROGRAM_VERSION = 'fixture-launcher-version'
+delete process.env.COLORTERM
 const server = await serve({ port: 0, databasePath })
 const engine = process.env.HARNESS_BROWSER === 'webkit' ? webkit : chromium
 const colorScheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
@@ -51,6 +55,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' })
   await page.clock.setFixedTime(at)
   page.setDefaultTimeout(12000)
+  page.setDefaultNavigationTimeout(60000)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(thread)
@@ -74,6 +79,17 @@ try {
   async function capture(name: string) {
     if (output) await page.screenshot({ path: join(output, name + '.png'), animations: 'disabled' })
   }
+
+  await pane.focus()
+  await page.keyboard.type(`printf 'TERM_CAPS_%s_%s_%s\\n' "$TERM_PROGRAM" "$TERM_PROGRAM_VERSION" "$COLORTERM"`)
+  await pane.press('Enter')
+  await content.filter({ hasText: `TERM_CAPS_harness_${version}_truecolor` }).waitFor()
+  await page.keyboard.type("printf '\\033[38;2;118;184;255mCOLOR_%s\\033[0m\\n' CHECK")
+  await pane.press('Enter')
+  const swatch = content.getByText('COLOR_CHECK', { exact: true })
+  await swatch.waitFor()
+  assert.equal(await swatch.evaluate(element => getComputedStyle(element).color), 'rgb(118, 184, 255)')
+  await capture('terminal-truecolor')
 
   await pane.focus()
   await page.keyboard.type("printf 'FORWARD_DELETE_%s\\n' AXB")

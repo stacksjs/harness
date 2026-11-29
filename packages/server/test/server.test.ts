@@ -6670,6 +6670,49 @@ describe('terminals over the socket', () => {
     }
   })
 
+  it('advertises the Harness terminal and preserves explicit color preferences in Den panes', async () => {
+    const den = join(dir, 'den')
+    writeFileSync(den, [
+      '#!/bin/sh',
+      'printf "terminal=%s version=%s colors=%s no_color=%s integration=%s\n" "$TERM_PROGRAM" "$TERM_PROGRAM_VERSION" "$COLORTERM" "$NO_COLOR" "$DEN_SHELL_INTEGRATION"',
+      'exec /bin/sh',
+      '',
+    ].join('\n'), { mode: 0o700 })
+    const inherited = Object.fromEntries(['PATH', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'COLORTERM', 'NO_COLOR']
+      .map(key => [key, process.env[key]]))
+    const version = JSON.parse(readFileSync(join(import.meta.dir, '../../../package.json'), 'utf8')).version
+    const client = await TestClient.connect(url())
+    try {
+      await client.until('ready')
+      const workspaceId = await openWorkspace(client)
+      process.env.PATH = dir + delimiter + inherited.PATH
+      process.env.TERM_PROGRAM = 'launcher-terminal'
+      process.env.TERM_PROGRAM_VERSION = 'launcher-version'
+      await harness.engine.dispatch({ id: 'terminal-environment-den', at: 1, command: {
+        type: 'settings.update', changes: { terminalShell: 'den' },
+      } })
+      for (const preference of ['', '24bit']) {
+        process.env.COLORTERM = preference
+        process.env.NO_COLOR = preference ? '1' : ''
+        client.send({ t: 'term-open', workspaceId })
+        const terminal = await client.until('term-opened')
+        expect(terminal).toMatchObject({ shell: 'den' })
+        expect((await client.until('term-data')).data).toContain(
+          `terminal=harness version=${version} colors=${preference || 'truecolor'} no_color=${process.env.NO_COLOR} integration=1`,
+        )
+        client.send({ t: 'term-close', termId: terminal.termId })
+        await client.until('term-closed')
+      }
+    }
+    finally {
+      for (const [key, value] of Object.entries(inherited)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      client.close()
+    }
+  })
+
   it('resolves a shell on the host path and preserves explicit fish terminal query preferences', async () => {
     writeFileSync(join(dir, 'fish'), '#!/bin/sh\nprintf "fish_features=%s\\n" "$fish_features"\nexec /bin/sh\n', { mode: 0o700 })
     const { PATH, HARNESS_TERMINAL_SHELL, fish_features } = process.env

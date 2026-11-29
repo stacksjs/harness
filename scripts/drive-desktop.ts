@@ -11,6 +11,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
+import { version } from '../package.json'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/index'
 
@@ -172,6 +173,9 @@ try {
     db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
     db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
   }
+  process.env.TERM_PROGRAM = 'fixture-launcher'
+  process.env.TERM_PROGRAM_VERSION = 'fixture-launcher-version'
+  delete process.env.COLORTERM
   host = await serve({ port: 0, databasePath })
   const workspaceId = derivedId('desktop-workspace')
   const sessionId = derivedId('desktop-session')
@@ -219,6 +223,14 @@ try {
     return proof?.[1] ?? ''
   }, 'the terminal command output')
   if (shell === 'den' && basename(executablePath) !== 'den') throw new Error('The terminal command ran under ' + executablePath)
+  await typeCommand(owner, 'echo "$TERM_PROGRAM" "$TERM_PROGRAM_VERSION" "$COLORTERM" > terminal-environment.txt')
+  const environmentFile = join(projectDir, 'terminal-environment.txt')
+  await waitFor(() => existsSync(environmentFile) && readFileSync(environmentFile, 'utf8').trim() === `harness ${version} truecolor`,
+    'the terminal to report the Harness identity and truecolor')
+  await typeCommand(owner, "printf '\\033[38;2;118;184;255mCOLOR_%s\\033[0m\\n' CHECK")
+  await waitForWindowText(owner, 'COLOR_CHECK')
+  capture(windowId, 'craft-terminal-truecolor.png')
+
   run(helper, ['foreground', owner])
   execFileSync('/usr/bin/osascript', {
     input: [

@@ -31,6 +31,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, isAbsolute, join } from 'node:path'
 import process from 'node:process'
+import { version as harnessVersion } from '../../../package.json'
 
 export interface PtyOptions {
   /** Absolute path the shell starts in. */
@@ -66,6 +67,11 @@ function shellEnvironment(shell: string, options: PtyOptions) {
     ...((options.denIntegration || (options.useHostShellOverride && shellName === 'den'))
       && { DEN_SHELL_INTEGRATION: '1', DEN_TERMINAL_PROMPT_ANCHOR: '1' }),
     ...options.env,
+  }
+  if (options.command === undefined) {
+    env.TERM_PROGRAM = 'harness'
+    env.TERM_PROGRAM_VERSION = harnessVersion
+    env.COLORTERM ||= 'truecolor'
   }
   if (shellName === 'fish' && options.command === undefined) {
     const features = env.fish_features?.split(',').map(flag => flag.trim()) ?? []
