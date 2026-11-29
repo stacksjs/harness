@@ -88,6 +88,8 @@ export interface StartTurnInput {
   text: string
   /** Host-resolved raster images for the Codex app-server. */
   localImages?: string[]
+  /** Host-resolved raster images for agents that negotiate ACP image input. */
+  acpImages?: Array<{ path: string, mimeType: string }>
   codexSelection?: CodexTurnSelection
   modelSelection?: ModelTurnSelection
   /** Attributed history for a native conversation. */

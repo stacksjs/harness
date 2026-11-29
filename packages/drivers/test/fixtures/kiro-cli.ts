@@ -69,7 +69,8 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       const extensionMethods = account.compaction ? ['_kiro/session/compact'] : []
       const sessionCapabilities = account.fork ? { fork: { _meta: { kiro: { messageId: true } } } } : {}
       send({ id, result: { protocolVersion: 1, agentCapabilities: {
-        sessionCapabilities, _meta: { kiro: { extensionMethods, sessionList: Boolean(account.steering) } },
+        sessionCapabilities, promptCapabilities: { image: Boolean(account.images) },
+        _meta: { kiro: { extensionMethods, sessionList: Boolean(account.steering) } },
       } } })
     }
     else if (method === 'session/new') {
@@ -179,10 +180,11 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       }, 75)
     }
     else if (method === 'session/prompt') {
+      const text = params.prompt.find(block => block.type === 'text')?.text ?? ''
       if (account.fork) {
         const histories = readHistories()
         const history = histories[sessionId] ??= []
-        if (params.prompt[0].text === 'Recall fork context.')
+        if (text === 'Recall fork context.')
           chunk('Native history: ' + history.map(turn => turn.text).join(' / '))
         if (history.length) {
           update('agent_message_chunk', {
@@ -191,7 +193,7 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
           })
         }
         const userMessageId = sessionId + '-turn-' + (history.length + 1)
-        history.push({ id: userMessageId, text: params.prompt[0].text })
+        history.push({ id: userMessageId, text })
         persist(histories)
         kiroInfo('user_message_id_assigned', { userMessageId })
       }
@@ -204,7 +206,6 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
         toolUpdate({ sessionUpdate: 'tool_call', status: 'in_progress', title: 'Read fixture' })
         toolUpdate({ sessionUpdate: 'tool_call_update', status: 'completed' })
       }
-      const text = params.prompt[0]?.text
       if (text === 'Hold for steering.') {
         promptId = id
         startHeldPrompt()
@@ -220,16 +221,17 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
           }, 25)
         }
       }
-      else if (text?.includes('approve')) {
+      else if (text.includes('approve')) {
         promptId = id
         const options = [{ optionId: 'remember', kind: 'allow_always', name: 'Always allow' }]
-        if (params.prompt[0].text === 'approve once') options.push({ optionId: 'once', kind: 'allow_once', name: 'Allow once' })
+        if (text === 'approve once') options.push({ optionId: 'once', kind: 'allow_once', name: 'Allow once' })
         send({ id: 'permission', method: 'session/request_permission', params: {
           sessionId, toolCall: { title: 'Review fixture edits' }, options,
         } })
       }
       else {
-        if (params.prompt[0]?.text !== 'Recall fork context.') chunk('ok')
+        if (params.prompt.some(block => block.type === 'image')) chunk('Image received.')
+        else if (text !== 'Recall fork context.') chunk('ok')
         success(id)
       }
     }

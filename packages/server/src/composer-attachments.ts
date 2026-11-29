@@ -32,7 +32,7 @@ function scopeAvailable(state: HarnessState, scope: ReturnType<typeof uploadScop
   return (id === 0 || state.profiles.has(id)) && (!workspace || (workspace.scratch === true && (id === 0 || workspace.profileId === id)))
 }
 
-async function imageContentType(file: Blob): Promise<string | undefined> {
+export async function imageContentType(file: Blob): Promise<string | undefined> {
   const header = Buffer.from(await file.slice(0, 12).arrayBuffer())
   if (header.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return 'image/png'
   if (header.subarray(0, 3).toString('hex') === 'ffd8ff') return 'image/jpeg'

@@ -39,6 +39,7 @@ writeFileSync(join(readyHome, 'account.json'), JSON.stringify({
   reasoning: 'accept',
   fork: true,
   steering: 'wait',
+  images: true,
   scratchRoot: scratchDirectory,
   models: [{ model_id: 'auto', model_name: 'Auto' }, { model_id: 'claude-opus-5.5', model_name: 'Fixture Opus' }, { model_id: 'claude-sonnet-5.5', model_name: 'Fixture Sonnet' }],
 }))
@@ -291,8 +292,26 @@ try {
   const cancellationWire = readNewFrames().map(entry => typeof entry === 'string' ? entry : entry.method)
     .filter(method => ['session/prompt', 'prompt-started', 'session/cancel', 'prompt-cancelled'].includes(method))
   assert.deepEqual(cancellationWire, ['session/prompt', 'prompt-started', 'session/cancel', 'prompt-cancelled', 'session/prompt'])
+  const image = {
+    name: 'reference-pattern.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAQklEQVR4nGMoPrsTK7Iq2oYVkaqeYdSCUQuGgAXUMgiX+lELRi0YChZQyyBc6kctGLVgKFhALYNwqR+1YNSCIWABAEpwtlu9JLzZAAAAAElFTkSuQmCC', 'base64'),
+  }
+  await draft.fill('Describe this image.')
+  await page.locator('[data-composer-file-input]').setInputFiles(image)
+  await page.locator('[data-composer-file][data-status="ready"]').getByText(image.name).waitFor()
+  await shot('kiro-image-draft-phone')
+  await send.click()
+  await page.getByText('Image received.', { exact: true }).waitFor()
+  await page.reload()
+  await page.getByText('Image received.', { exact: true }).waitFor()
+  await shot('kiro-image-transcript-phone')
+  assert.deepEqual(readNewFrames().findLast(entry => entry.method === 'session/prompt')?.params, {
+    sessionId: 'kiro-native-fixture',
+    prompt: [{ type: 'text', text: 'Describe this image.' }, { type: 'image', mimeType: 'image/png', data: image.buffer.toString('base64') }],
+  })
   assert.deepEqual(errors, [])
-  console.log('KIRO PARITY PASS', browserName, 'reasoning, native fork, projectless account, active steering and early Stop')
+  console.log('KIRO PARITY PASS', browserName, 'reasoning, native fork, projectless account, active steering, early Stop and native images')
 }
 finally {
   await browser.close()

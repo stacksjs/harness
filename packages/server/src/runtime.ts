@@ -12,7 +12,7 @@
  */
 
 import type { ApprovalSelection, CombinedWorktreeIntent, CommandEnvelope, ComposerAttachment, DriverKind, GitBranchAttempt, HarnessEvent, InputQuestion, InputResponse, RepositoryCheckpoint, SteeringOutcome } from '@harness/contract'
-import type { ChatGptCredentialStore, Driver, ProviderEvent, ProviderInstance } from '@harness/drivers'
+import type { ChatGptCredentialStore, Driver, ProviderEvent, ProviderInstance, StartTurnInput } from '@harness/drivers'
 import type { Engine, HarnessState, SessionState } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
@@ -23,6 +23,7 @@ import { effectiveClaudeCompaction, isolatedRewindScope, providerConversation } 
 import { nestedWorktrees, openCombinedRepository, openCombinedWorktree, planCombinedWorktree, releaseCombinedWorktree } from './combined-worktree'
 import type { RepositoryRestoreTarget } from './checkpoint'
 import { capture, restore, restoreRepositories, rewindReference } from './checkpoint'
+import { imageContentType } from './composer-attachments'
 import { estimateNativeContext, HandoffCapacityError, historicalContext } from './handoff'
 import { missingReferences, resolveForDriver } from './mcp'
 import type { SavedProviderInstances, SavedProviderLaunch } from './provider-instances'
@@ -388,18 +389,26 @@ export class ProviderRuntime {
       const claudeResume = resumeSessionAt ? { ...forkResume, resumeSessionAt } : forkResume
       const attachments = session.turns.at(-1)?.attachments
       const nativeImages: string[] = []
+      const acpImages: NonNullable<StartTurnInput['acpImages']> = []
       const fileReferences: string[] = []
       for (const file of attachments ?? []) {
         const path = this.options.composerAttachmentPath?.(file)
         if (!path || !existsSync(path)) throw new Error(`Attachment "${file.name}" is unavailable. Attach it again and resend.`)
         if (file.image && session.driverKind === 'codex') nativeImages.push(path)
+        else if (file.image && session.driverKind === 'kiro') {
+          const mimeType = await imageContentType(Bun.file(path))
+          if (!mimeType) throw new Error(`Attachment "${file.name}" is unreadable. Attach it again and resend.`)
+          acpImages.push({ path, mimeType })
+        }
         else fileReferences.push(JSON.stringify(path))
       }
+      if (running.abandoned || running.interrupted || running.turnId !== turnId) return
       const prompt = nativeHistory ? promptText : history?.inlinePrompt ?? promptText
       const attachmentNote = fileReferences.length ? `Attached files (host paths):\n${fileReferences.map(path => '- ' + path).join('\n')}` : ''
       const events = compaction ? running.instance.compact?.(session.providerSessionId, claudeResume) : running.instance.startTurn({
         text: [prompt, attachmentNote].filter(Boolean).join('\n\n'),
         ...(nativeImages.length ? { localImages: nativeImages } : {}),
+        ...(acpImages.length ? { acpImages } : {}),
         ...(nativeHistory ? { historicalContext: nativeHistory } : {}),
         codexSelection: turn.codexSelection,
         ...(turn.modelSelection ? { modelSelection: turn.modelSelection } : {}),

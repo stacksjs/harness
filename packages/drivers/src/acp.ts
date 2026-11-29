@@ -24,6 +24,7 @@ import { offeredToolApproval } from '@harness/contract'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ResolvedMcpServer, StartTurnInput } from './types'
 import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { probeBinary, runQuiet } from './cli-driver'
 import { createLineReader } from './codex'
 import { EventQueue } from './event-queue'
@@ -324,6 +325,7 @@ class AcpInstance implements ProviderInstance {
   private compacting = false
   private forkSupported = false
   private steeringSupported = false
+  private imagesSupported = false
   private activePrompt?: AcpPrompt
   private queue: EventQueue | null = null
   private interrupting?: Promise<void>
@@ -385,6 +387,7 @@ class AcpInstance implements ProviderInstance {
       this.compactionSupported = false
       this.forkSupported = false
       this.steeringSupported = false
+      this.imagesSupported = false
       this.activePrompt?.steering?.settled.resolve('uncertain')
       this.inputs.clear()
       this.permissions.clear()
@@ -407,6 +410,7 @@ class AcpInstance implements ProviderInstance {
       this.compactionSupported = this.behavior.compaction?.advertised(initialized.result) ?? false
       this.forkSupported = this.behavior.fork?.advertised(initialized.result) ?? false
       this.steeringSupported = this.behavior.steering?.available(initialized.result) ?? false
+      this.imagesSupported = initialized.result?.agentCapabilities?.promptCapabilities?.image === true
     }
   }
 
@@ -790,6 +794,23 @@ class AcpInstance implements ProviderInstance {
       }
       if (queue.closed || this.queue !== queue) return
     }
+    let text = input.text
+    const images: Array<{ type: 'image', data: string, mimeType: string }> = []
+    if (input.acpImages?.length) {
+      if (this.imagesSupported) {
+        for (const { path, mimeType } of input.acpImages) {
+          const bytes = await readFile(path).catch(() => {
+            throw new Error('An image attachment is unavailable. Attach it again and resend.')
+          })
+          if (queue.closed || this.queue !== queue) return
+          images.push({ type: 'image', data: bytes.toString('base64'), mimeType })
+        }
+      }
+      else {
+        const paths = input.acpImages.map(({ path }) => '- ' + JSON.stringify(path)).join('\n')
+        text = [text, 'Attached files (host paths):\n' + paths].filter(Boolean).join('\n\n')
+      }
+    }
     const prompt: AcpPrompt = {
       queue,
       started: false,
@@ -802,7 +823,7 @@ class AcpInstance implements ProviderInstance {
     this.activePrompt = prompt
     const done = await this.request('session/prompt', {
       sessionId: this.sessionId,
-      prompt: [{ type: 'text', text: input.text }],
+      prompt: [...(text || !images.length ? [{ type: 'text', text }] : []), ...images],
     }, {
       onReply: (reply) => {
         if (this.activePrompt === prompt) this.activePrompt = undefined
@@ -927,6 +948,7 @@ class AcpInstance implements ProviderInstance {
     this.configuringModel = false
     this.forkSupported = false
     this.steeringSupported = false
+    this.imagesSupported = false
     this.activePrompt?.steering?.settled.resolve('uncertain')
     this.activePrompt = undefined
     for (const resolve of this.pending.values()) resolve({ error: { message: 'The agent stopped.' }, transportError: true })

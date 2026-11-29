@@ -36,6 +36,33 @@ async function collect(events: AsyncIterable<ProviderEvent>): Promise<ProviderEv
   return result
 }
 
+it.each([true, false])('negotiates inline Kiro image input (advertised: %s)', async (images) => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, images })
+  const instance = await KiroDriver.create(config)
+  try {
+    const path = join(cli.root, 'reference image.png')
+    const bytes = Buffer.from('89504e470d0a1a0a', 'hex')
+    writeFileSync(path, bytes)
+    const acpImages = [{ path, mimeType: 'image/png' }]
+    expect((await collect(instance.startTurn({ text: '', acpImages }))).at(-1)?.type).toBe('turn-complete')
+    const lastPrompt = () => calls(config.home).findLast(frame => frame.method === 'session/prompt')?.params.prompt
+    expect(lastPrompt()).toEqual(images
+      ? [{ type: 'image', mimeType: 'image/png', data: bytes.toString('base64') }]
+      : [{ type: 'text', text: 'Attached files (host paths):\n- ' + JSON.stringify(path) }])
+    if (images) {
+      rmSync(path)
+      expect((await collect(instance.startTurn({ text: 'Read this.', acpImages }))).at(-1))
+        .toEqual({ type: 'error', message: 'An image attachment is unavailable. Attach it again and resend.' })
+      expect(calls(config.home).filter(frame => frame.method === 'session/prompt')).toHaveLength(1)
+    }
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
 function heldSteeringTurn(instance: ProviderInstance) {
   const ready = Promise.withResolvers<void>()
   const completed = (async () => {
