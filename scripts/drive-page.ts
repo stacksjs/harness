@@ -3993,7 +3993,9 @@ await page.setViewportSize({ width: 1280, height: 800 })
 await page.goto(idleUrl.href)
 const compactChoice = page.locator('[data-idle-compaction]')
 const idlePrompt = page.getByRole('textbox', { name: 'Message', exact: true })
+await page.locator('[data-composer][data-session-online="true"]').waitFor()
 await idlePrompt.fill('Idle Claude fixture: warm cache')
+await page.locator('[data-send]:enabled').waitFor()
 await idlePrompt.press('Enter')
 await page.getByText('Fixture context recorded.', { exact: true }).last().waitFor()
 check('Claude does not offer prompt compaction while the cache is warm', await compactChoice.isHidden())
@@ -4224,8 +4226,11 @@ const claudeForkSourceUrl = new URL(`/s/${derivedId(claudeForkSource)}`, baseUrl
 await page.setViewportSize({ width: 1280, height: 800 })
 await page.goto(claudeForkSourceUrl.href)
 const claudeForkPrompt = page.getByRole('textbox', { name: 'Message', exact: true })
+const claudeForkComposer = page.locator('[data-composer][data-session-online="true"]')
+await claudeForkComposer.waitFor()
 for (const [ordinal, text] of [[1, 'first prompt'], [2, 'later parent prompt']] as const) {
   await claudeForkPrompt.fill(`Claude fork fixture: ${text}`)
+  await claudeForkComposer.locator('[data-send]:enabled').waitFor()
   await claudeForkPrompt.press('Enter')
   await page.getByText(`Claude fork fixture response ${ordinal}.`, { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
@@ -4245,7 +4250,9 @@ if (screenshotDir) {
     await capture(`claude-fork-ready-${width}`)
   }
 }
+await claudeForkComposer.waitFor()
 await claudeForkPrompt.fill('Claude fork fixture: continue in the fork')
+await claudeForkComposer.locator('[data-send]:enabled').waitFor()
 await claudeForkPrompt.press('Enter')
 await page.getByText('Claude fork fixture response 3.', { exact: true }).waitFor()
 check('the Claude fork resumes its own native conversation with an unmodified prompt',

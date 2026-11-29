@@ -5,6 +5,7 @@ import { release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { chromium, webkit } from 'playwright-core'
+import { decode } from '../packages/contract/src/index'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/server'
 
@@ -420,6 +421,72 @@ try {
       await navigation
       await page.unroute(replacement)
     }
+  }
+
+  // Keep the existing thread visible while its shared setup factory is in
+  // flight. A draft typed into server-rendered HTML must survive attachment.
+  const factoryPath = /data-stx-page-factory src="([^"]+)"/u.exec(await fetch(thread).then(response => response.text()))?.[1]
+  assert.ok(factoryPath)
+  const earlyContext = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: scheme })
+  const factoryRequested = Promise.withResolvers<void>()
+  const releaseFactory = Promise.withResolvers<void>()
+  const receivedSubscription = Promise.withResolvers<void>()
+  const releaseSubscription = Promise.withResolvers<void>()
+  const factoryUrl = new URL(factoryPath, base).href
+  const startupTimeout = AbortSignal.timeout(15000)
+  const startupDeadline = new Promise<never>((_, reject) => {
+    startupTimeout.addEventListener('abort', () => reject(new Error('The delayed workspace did not finish starting.')), { once: true })
+  })
+  try {
+    const early = await earlyContext.newPage()
+    early.on('pageerror', error => errors.push(error.message))
+    await early.route(factoryUrl, async (route) => {
+      factoryRequested.resolve()
+      await releaseFactory.promise
+      await route.continue()
+    })
+    await early.routeWebSocket('**/ws', (client) => {
+      const hostSocket = client.connectToServer()
+      hostSocket.onMessage((message) => {
+        const frame = typeof message === 'string' ? null : decode(message) as { t?: string, sessionId?: number }
+        if (frame?.t === 'subscribed' && frame.sessionId === sessionId) {
+          receivedSubscription.resolve()
+          void releaseSubscription.promise.then(() => client.send(message))
+        }
+        else client.send(message)
+      })
+    })
+    await early.goto(thread, { waitUntil: 'commit' })
+    await Promise.race([factoryRequested.promise, startupDeadline])
+    const earlyPrompt = early.getByRole('textbox', { name: 'Message', exact: true })
+    const earlySend = early.locator('[data-send]')
+    const draft = 'Keep this draft typed while the thread is loading.'
+    const earlyComposer = early.locator('[data-composer][data-session-online="true"]')
+    await earlyPrompt.fill(draft, { timeout: 10000 })
+    assert.ok(await earlySend.isDisabled(), 'The unhydrated document cannot submit the composer form.')
+    releaseFactory.resolve()
+    await Promise.race([receivedSubscription.promise, startupDeadline])
+    assert.ok(await earlySend.isDisabled(), 'The composer stays disabled while the conversation is catching up.')
+    await earlyPrompt.press('Enter')
+    assert.equal(await earlyPrompt.inputValue(), draft)
+    assert.ok(!host.engine.current.sessions.get(sessionId)?.turns.some(turn => turn.prompt === draft))
+    releaseSubscription.resolve()
+    await earlyComposer.waitFor()
+    await earlyComposer.locator('[data-send]:enabled').waitFor({ timeout: 10000 })
+    assert.equal(await earlyPrompt.inputValue(), draft)
+    await early.reload()
+    await earlyComposer.locator('[data-send]:enabled').waitFor({ timeout: 10000 })
+    assert.equal(await earlyPrompt.inputValue(), draft)
+    await earlyPrompt.press('Enter')
+    const saved = early.locator('[data-turn]').filter({ has: early.getByText(draft, { exact: true }) })
+    await saved.getByText('Fixture review complete.', { exact: true }).waitFor()
+    assert.equal(host.engine.current.sessions.get(sessionId)?.turns.filter(turn => turn.prompt === draft).length, 1)
+    if (destination) await early.screenshot({ path: join(destination, 'chat-activity-early-draft-sent-390x844.png'), animations: 'disabled' })
+  }
+  finally {
+    releaseFactory.resolve()
+    releaseSubscription.resolve()
+    await earlyContext.close()
   }
 
   assert.deepEqual(errors, [])
