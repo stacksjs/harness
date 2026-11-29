@@ -705,6 +705,9 @@ defineClientPayload({
         :placeholder="composerPlaceholder()"
         class="px-1 py-1 min-h-[46px] max-h-[30dvh] min-w-0 text-sm bg-transparent outline-none resize-none"
       ></textarea>
+      <p data-approval-feedback-target hidden :hidden="!approvalFeedbackTarget()" class="break-words text-neutral-600 text-xs dark:text-neutral-300">
+        Replying to <span class="font-medium" :text="approvalFeedbackTarget()?.toolName"></span>
+      </p>
       <p data-handoff-hint role="status" hidden :hidden="!pendingProviderSwitch()" :text="handoffHint()" class="text-neutral-600 text-xs dark:text-neutral-300"></p>
       <div data-composer-toolbar :data-image-follow-up="canSteerDraft() && composerFiles().length > 0">
         <div class="flex gap-1 items-center shrink-0 me-auto">
@@ -723,7 +726,7 @@ defineClientPayload({
             <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
           </button>
           <button type="button" data-idle-compaction hidden :hidden="!idleCompactionOffer()" @click="toggleIdleCompaction" :aria-pressed="compactNextPrompt()" :aria-label="idleCompactionLabel()" :title="idleCompactionLabel()" class="px-2 min-h-8 text-[12px] border border-black/10 rounded-full dark:border-white/20" :text="idleCompactionChip()"></button>
-          <button type="submit" disabled data-send data-primary-send="true" :data-primary-send="sendLabel() === 'Send'" :aria-label="compactNextPrompt() ? 'Compact and send' : sendLabel()" :title="composerShortcutTitle()" :hidden="!showSend()" :disabled="!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting() || handoffBlocked() || (canSteerDraft() && followUpPreference() === 'steer' && steeringPending())" @pointerdown="keepComposerKeyboard" class="h-8 text-[13px] rounded-full">
+          <button type="submit" disabled data-send data-primary-send="true" :data-primary-send="sendLabel() === 'Send'" :aria-label="!approvalFeedbackTarget() && compactNextPrompt() ? 'Compact and send' : sendLabel()" :title="composerShortcutTitle()" :hidden="!showSend()" :disabled="sendButtonDisabled()" @pointerdown="keepComposerKeyboard" class="h-8 text-[13px] rounded-full">
             <span class="size-4 i-hugeicons-arrow-up-02" data-send-icon aria-hidden="true"></span>
             <span data-send-text :text="sendLabel()">Send</span>
           </button>
@@ -1787,7 +1790,7 @@ defineClientPayload({
   const offerClearCommand = derived(() => {
     const text = composerText().trim().toLowerCase()
     return Boolean(sessionId && runningTurnId() > 0 && !editingFollowUp()
-      && text.startsWith('/') && '/clear'.startsWith(text))
+      && !approvalFeedbackTarget() && text.startsWith('/') && '/clear'.startsWith(text))
   })
   function currentDraftId() {
     // SSR already validated the ID on this workspace route. Read it here so
@@ -1905,7 +1908,10 @@ defineClientPayload({
   const queueActionPending = state(false)
   const editingFollowUp = state(null)
   const composerText = state('')
-  const composerPlaceholder = derived(() => editingFollowUp() ? 'Edit queued message' : promptPlaceholder)
+  const composerPlaceholder = derived(() => {
+    if (editingFollowUp()) return 'Edit queued message'
+    return approvalFeedbackTarget() ? 'Reply to decline this request' : promptPlaceholder
+  })
   const visibleFollowUps = derived(() => {
     const committed = followUps().entries
     return [...committed, ...(Array.isArray(localFollowUps()) ? localFollowUps() : [])
@@ -2307,6 +2313,7 @@ defineClientPayload({
   const showSend = derived(() => !showResume() && Boolean(!uiBusy() || hasComposerMessage() || editingFollowUp()))
   const sendLabel = derived(() => {
     if (editingFollowUp()) return 'Save edit'
+    if (approvalFeedbackTarget()) return 'Send feedback'
     if (pendingProviderSwitch()) return 'Send'
     if (canSteerDraft() && followUpPreference() === 'steer') return steerDraftLabel()
     return sessionId && (uiBusy() || !sessionOnline() || (freshSessionArmed() && followUps().entries.length)) ? 'Queue' : 'Send'
@@ -2486,6 +2493,17 @@ defineClientPayload({
 
   function approvalRows(turnId) { return approvalsByTurn()[turnId] || [] }
   const pendingApprovals = derived(() => approvalRows(runningTurnId()).filter(request => !request.outcome))
+  const approvalFeedbackTarget = derived(() => {
+    const first = pendingApprovals()[0]
+    return !editingFollowUp() && first?.supportsFeedback ? first : null
+  })
+
+  function sendButtonDisabled() {
+    if (!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting()) return true
+    const approval = approvalFeedbackTarget()
+    if (approval) return !sessionOnline() || approvalBusy(approval.approvalId)
+    return handoffBlocked() || (canSteerDraft() && followUpPreference() === 'steer' && steeringPending())
+  }
 
   const questionForm = state(null)
   const questionCard = useRef('questionCardBox')
@@ -3194,6 +3212,7 @@ defineClientPayload({
   }
 
   function composerShortcuts() {
+    if (approvalFeedbackTarget()) return ''
     const sendAndNew = shortcutKeys('composer.sendAndNewThread')
     if (sessionId) return sendAndNew
     const shifted = shiftedBackgroundShortcut()
@@ -3203,6 +3222,7 @@ defineClientPayload({
 
   function composerShortcutTitle() {
     if (sessionConnecting()) return 'Connecting to the thread'
+    if (approvalFeedbackTarget()) return 'Decline the request and send feedback'
     if (sendLabel() === 'Stop and send') return 'Stop the current response and send the image to this conversation'
     const shifted = shiftedBackgroundShortcut()
     const chord = shifted ? keyboard.formatChordText('Mod+Shift+Enter', appleKeyboard)
@@ -7948,6 +7968,31 @@ defineClientPayload({
     if (!hasComposerMessage() || startPending() || composerFilesPending() || conversationRewind()) return
     const files = editingFollowUp() ? [] : composerFiles()
     const terminalExcerpts = composerTerminalExcerpts()
+    const approval = approvalFeedbackTarget()
+    if (approval) {
+      if (files.length || terminalExcerpts.length || composerCitations().length) {
+        composerFilesError.set('Remove attachments and added context before sending feedback.')
+        return
+      }
+      if (!plainText || !sessionOnline()) return
+      composerFilesError.set('')
+      startPending.set(true)
+      try {
+        const submitted = await submitApproval(approval.approvalId, {
+          decision: 'denied', scope: 'once', feedback: plainText,
+        })
+        if (submitted && box.value === raw) {
+          box.value = ''
+          composerText.set('')
+          sharedPromptNotice.set('')
+          composerDraft.set(null)
+        }
+      }
+      finally {
+        startPending.set(false)
+      }
+      return
+    }
     const compacting = composerCompaction(plainText, draftProvider().split(':')[0])
     if ((files.length || terminalExcerpts.length || composerCitations().length) && (['/clear', '/compact'].includes(plainText.toLowerCase()) || compacting)) {
       composerFilesError.set(composerCitations().length ? 'Remove assistant quotes before running this command.' : terminalExcerpts.length ? 'Remove terminal excerpts before running this command.' : 'Remove the attachments before running this command.')
@@ -8322,23 +8367,27 @@ defineClientPayload({
 
   async function respondToApproval(event, decision, scope = 'once', choiceId) {
     const id = Number(event.currentTarget.dataset.approvalId)
-    if (!sessionId || approvalBusy(id) || !pendingApprovals().some(request => request.approvalId === id)) return
+    await submitApproval(id, { decision, scope, ...(choiceId === undefined ? {} : { choiceId }) })
+  }
+
+  async function submitApproval(id, selection) {
+    if (!sessionId || approvalBusy(id) || !pendingApprovals().some(request => request.approvalId === id)) return false
     approvalSubmissions.update(ids => [...ids, id])
     try {
       await sendCommand({
         type: 'session.approval.respond',
         sessionId,
         approvalId: id,
-        decision,
-        scope,
-        ...(choiceId === undefined ? {} : { choiceId }),
+        ...selection,
       })
+      return true
     }
     catch (error) {
       if (approvalSubmissions().includes(id)) {
         approvalSubmissions.update(ids => ids.filter(pending => pending !== id))
         stxAlert(error instanceof Error ? error.message : 'Could not submit this approval.')
       }
+      return false
     }
   }
 
@@ -9821,7 +9870,7 @@ defineClientPayload({
         batch(() => {
           setSessionState('awaiting-approval')
           updateApprovalRows(turnId, rows => [...rows, {
-            approvalId: payload.approvalId, toolName: payload.toolName, detail: payload.detail, choices: payload.choices, connector: payload.connector,
+            approvalId: payload.approvalId, toolName: payload.toolName, detail: payload.detail, choices: payload.choices, connector: payload.connector, supportsFeedback: payload.supportsFeedback,
           }])
           transcriptAnnouncement.set('An approval needs your attention.')
         })
