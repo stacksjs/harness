@@ -494,7 +494,7 @@ defineClientPayload({
       </nav>
     @endif
     <div data-transcript-viewport :style="transcriptFindOpen() ? '--harness-transcript-top: 56px' : ''" class="relative min-h-0 min-w-0 @if(activeSession)flex-1@endif">
-    <div data-transcript :data-tool-visibility="toolVisibility()" :data-transcript-state="uiState()" ref="transcriptBox" @scroll="trackTranscriptPosition" @click="handleTranscriptControl" @keydown="handleTranscriptKeyboard" tabindex="0" role="region" aria-label="Conversation" class="overflow-y-auto min-w-0 @if(activeSession)h-full@endif">
+    <div data-transcript :data-tool-visibility="transcriptToolVisibility()" :data-transcript-state="uiState()" ref="transcriptBox" @scroll="trackTranscriptPosition" @click="handleTranscriptControl" @keydown="handleTranscriptKeyboard" tabindex="0" role="region" aria-label="Conversation" class="overflow-y-auto min-w-0 @if(activeSession)h-full@endif">
       {{--
         A blank canvas says the app is broken; an empty state says what to do.
         Typing below is the fastest path, so it is the one named first.
@@ -3131,6 +3131,7 @@ defineClientPayload({
   const transcriptRef = useRef('transcriptBox')
   const transcriptFindInput = useRef('transcriptFindInputBox')
   const transcriptFindOpen = state(false)
+  const transcriptToolVisibility = derived(() => transcriptFindOpen() && toolVisibility() === 'zen' ? 'hideAll' : toolVisibility())
   const transcriptFindQuery = state('')
   const transcriptFindIndex = state(-1)
   const transcriptFindCount = state(0)
