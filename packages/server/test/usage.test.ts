@@ -39,7 +39,8 @@ describe('usage workspace', () => {
       append(5, { type: 'turn.started', role: 'user', turnId: 1, text: 'private prompt' })
       append(5, { type: 'turn.completed', turnId: 1, tokensIn: 600, tokensOut: 400, cost: 2_000_000 }, Date.parse('2026-01-01T00:00:00Z'))
       append(5, { type: 'session.provider-switched', driverKind: 'claude', model: 'fixture-a', afterTurnId: 1 })
-      append(5, { type: 'turn.started', role: 'user', turnId: 2, text: 'private prompt' })
+      append(5, { type: 'session.provider-bound', providerSessionId: 'fixture-native-claude' })
+      append(5, { type: 'turn.started', role: 'user', turnId: 2, text: 'private prompt' }, Date.parse('2026-11-01T08:00:00Z'))
       append(5, { type: 'turn.completed', turnId: 2, tokensIn: 90, tokensOut: 10, cost: 375_000 }, Date.parse('2026-11-01T08:30:00Z'))
       append(5, { type: 'session.provider-switched', driverKind: 'codex', model: 'replaced-model', afterTurnId: 2 })
       append(5, { type: 'turn.started', role: 'user', turnId: 3, codexSelection: { model: 'fixture-b' } })
@@ -68,6 +69,17 @@ describe('usage workspace', () => {
       expect(usage('metric=limits&from=%2Fs%2F5')).toMatchObject({ limitsUrl: '/drivers?workspace=3&profile=1&usage=1' })
       expect(usage('metric=invalid&period=1000&tz=invalid&from=%2F%2Foutside.invalid'))
         .toMatchObject({ metric: 'cost', period: 30, from: '/' })
+      const at = Date.parse('2026-11-01T08:15:00Z')
+      const nativeBase = { session: 'fixture-native-claude', model: 'fixture-a', cost: 0, cacheRead: 0, cacheWrite: 0 }
+      const withNative = usageWorkspace(store, state, new URLSearchParams('metric=tokens&profile=1&tz=UTC'), now, [{
+        provider: 'claude', profiles: [], incomplete: false,
+        records: [
+          { ...nativeBase, at, input: 91, output: 9 },
+          { ...nativeBase, at: at - 3600_000, input: 11, output: 9, cacheRead: 1 },
+          { ...nativeBase, at: at - 3600_000, session: 'other-profile', cwd: '/fixture/personal', input: 1, output: 1 },
+        ],
+      }])
+      expect(withNative).toMatchObject({ total: '320', turns: 3, sessions: 1, nativeSessions: 1, cacheRead: '1' })
       expect(JSON.stringify(all)).not.toContain('private prompt')
       expect(JSON.stringify(all)).not.toContain('/fixture/')
     }

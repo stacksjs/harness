@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto'
 import { access as checkAccess, constants, lstat, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { ChatGptCredentialStore, driverKinds, resolveDriver as resolveRegisteredDriver } from '@harness/drivers'
+import { ChatGptCredentialStore, driverKinds, providerConfigPath, resolveDriver as resolveRegisteredDriver } from '@harness/drivers'
 import type { DoomedWorktree } from './runtime'
 import { CborError, decode, encode, issueReference, issueRepositoryKey, inputResponseValues, questionAllowsAttachments, validInputAnswers } from '@harness/contract'
 import { findDenShell } from './pty'
@@ -62,6 +62,8 @@ import { defaultWorkspacePath, ProviderRuntime, releaseWorktrees, worktreesOfPro
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
 import { settingsSection, workspaceReturn } from './settings-location'
 import { usageWorkspace } from './usage'
+import type { HistoryProvider, NativeUsageFeed } from './native-usage'
+import { NativeUsageHistory } from './native-usage'
 import { searchThreads } from './thread-search'
 import { respondWorkspaceEditor } from './workspace-editors'
 import { createWorkspaceFileSearch } from './workspace-file-search'
@@ -90,6 +92,8 @@ export interface ServeOptions {
   /** Host-owned storage for projectless sessions. */
   scratchDirectory?: string
   chatGptCredentialDirectory?: string
+  /** Override the default CLI history homes for an isolated host or fixture. */
+  usageHistoryHomes?: Partial<Record<HistoryProvider, string>>
   /** TypeScript definitions supplied by the host operator. */
   workflowDirectory?: string
   /** Disable workflow webhook ingress even when a loaded definition declares a hook. */
@@ -567,6 +571,52 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     return isLoopbackHost(url.hostname)
       && (origin === null || origin === url.origin)
       && (!access || access.authenticate(request).deviceId === 'local')
+  }
+
+  const nativeUsage = new NativeUsageHistory()
+
+  async function readUsageHistory(params: URLSearchParams, now: number): Promise<NativeUsageFeed[]> {
+    if (params.get('metric') === 'limits') return []
+    const requestedProvider = params.get('provider')
+    const historyProviders = ['claude', 'codex'] as const
+    const candidates: Array<{ provider: HistoryProvider, home: string, profile?: number }> = []
+    function add(provider: HistoryProvider, home: string, profile?: number) {
+      if (requestedProvider && driverKinds().includes(requestedProvider as DriverKind) && requestedProvider !== provider) return
+      candidates.push({ provider, home, profile })
+    }
+    for (const provider of historyProviders) {
+      const variable = provider === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'
+      const home = options.usageHistoryHomes?.[provider] ?? process.env[variable]?.trim()
+      add(provider, home ? providerConfigPath(process.cwd(), home) : join(homedir(), '.' + provider))
+    }
+    for (const profile of engine.current.profiles.values()) {
+      const projects = profile.workspaceIds.flatMap(id => {
+        const workspace = engine.current.workspaces.get(id)
+        return workspace?.trusted && !workspace.scratch ? [workspace.path] : []
+      })
+      for (const workspacePath of projects.length ? projects : [tmpdir()]) {
+        for (const { kind, launch } of savedProviders.list(profile.id, workspacePath)) {
+          if ((kind === 'claude' || kind === 'codex') && launch.home && !launch.chatGptClientId)
+            add(kind, launch.home, profile.id)
+        }
+      }
+    }
+    const homes = new Map<string, { provider: HistoryProvider, home: string, shared: boolean, profiles: Set<number> }>()
+    await Promise.all(candidates.map(async ({ provider, home, profile }) => {
+      const directory = await realpath(home).catch(() => home)
+      const key = JSON.stringify([provider, directory])
+      let source = homes.get(key)
+      if (!source) {
+        source = { provider, home: directory, shared: false, profiles: new Set() }
+        homes.set(key, source)
+      }
+      if (profile === undefined) source.shared = true
+      else source.profiles.add(profile)
+    }))
+    const refresh = params.get('refresh') === '1'
+    return Promise.all([...homes.values()].map(async ({ provider, home, profiles, shared }) => ({
+      provider, profiles: shared ? [] : [...profiles], ...await nativeUsage.read(provider, home, now, refresh),
+    })))
   }
 
   function workspaceFileRoot(params: URLSearchParams): string | null {
@@ -2799,7 +2849,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return new Response('Usage is available on the Harness host.', { status: 403, headers })
         if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
         srv.timeout(request, 65)
-        return Promise.resolve().then(() => usageWorkspace(store, engine.current, url.searchParams))
+        const now = Date.now()
+        return readUsageHistory(url.searchParams, now)
+          .then(history => usageWorkspace(store, engine.current, url.searchParams, now, history))
           .then(view => renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-usage.stx'), view))
           .then(html => new Response(html, { headers }))
           .catch(() => new Response('Could not load usage.', { status: 503, headers }))

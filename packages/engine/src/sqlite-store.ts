@@ -25,9 +25,13 @@ interface EventRow {
 }
 
 interface UsageEventRow {
-  type: 'workspace.added' | 'session.created' | 'session.provider-switched' | 'turn.started' | 'turn.completed'
+  type: 'workspace.added' | 'session.created' | 'session.provider-switched' | 'session.provider-bound'
+    | 'session.fork-finished' | 'turn.started' | 'turn.completed'
   session_id: number | null
   at: number
+  recordedAt: number | null
+  providerSessionId: string | null
+  providerTurnId: string | null
   workspaceId: number | null
   profileId: number | null
   driverKind: DriverKind | null
@@ -189,6 +193,9 @@ export class SqliteStore implements EngineStore {
   usageEvents(from: number, until: number): Iterable<UsageEventRow> {
     return this.db.query<UsageEventRow, [number, number]>(`
       SELECT type, session_id, at,
+        CAST(unixepoch(created_at) * 1000 AS INTEGER) AS recordedAt,
+        json_extract(payload, '$.providerSessionId') AS providerSessionId,
+        json_extract(payload, '$.providerTurnId') AS providerTurnId,
         json_extract(payload, '$.workspaceId') AS workspaceId,
         json_extract(payload, '$.profileId') AS profileId,
         json_extract(payload, '$.driverKind') AS driverKind,
@@ -198,8 +205,8 @@ export class SqliteStore implements EngineStore {
         json_extract(payload, '$.tokensOut') AS tokensOut,
         json_extract(payload, '$.cost') AS cost
       FROM events
-      WHERE type IN ('workspace.added', 'session.created', 'session.provider-switched')
-        OR (type = 'turn.started' AND json_type(payload, '$.codexSelection.model') = 'text')
+      WHERE type IN ('workspace.added', 'session.created', 'session.provider-switched',
+        'session.provider-bound', 'session.fork-finished', 'turn.started')
         OR (type = 'turn.completed' AND at >= ? AND at <= ?)
       ORDER BY id
     `).iterate(from, until)

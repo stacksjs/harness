@@ -69,6 +69,7 @@ useEventListener('pagehide', stopLimitRequest)
 useEventListener('pageshow', (event) => {
   if (event.persisted && limitState() === 'loading') void refreshLimits()
 })
+onMount(() => usageRoot.current?.setAttribute('data-usage-keyboard', 'ready'))
 onUnmounted(stopLimitRequest)
 if (limitUrl) void refreshLimits()
 </script>
@@ -163,6 +164,9 @@ if (limitUrl) void refreshLimits()
             <a class="underline underline-offset-2" href="{{ view.modelResetHref }}">Show all models</a>
           </div>
         @endif
+        @if(view.historyIncomplete)
+          <p role="status" class="mt-3 text-neutral-600 text-xs dark:text-neutral-300">Some provider history couldn’t be read. Totals include the available records.</p>
+        @endif
         @if(view.turns)
           <section aria-labelledby="usage-summary" data-usage-overview class="grid mt-5">
             <div class="grid content-start gap-3 min-w-0">
@@ -171,6 +175,9 @@ if (limitUrl) void refreshLimits()
                 <p class="font-semibold tabular-nums text-3xl" data-usage-total>{{ view.total }}</p>
                 <p class="text-neutral-600 text-xs dark:text-neutral-300">{{ view.sessions }} {{ view.sessions === 1 ? 'session' : 'sessions' }}</p>
               </div>
+              @if(view.nativeSessions)
+                <p class="text-neutral-600 text-xs dark:text-neutral-300">Includes native CLI history.</p>
+              @endif
               <dl class="grid gap-2">
                 @foreach(view.providerRows as provider)
                   <div class="flex gap-2 items-baseline justify-between text-sm">
@@ -184,7 +191,7 @@ if (limitUrl) void refreshLimits()
                 @endforeach
               </dl>
               @if(view.metric === 'cost' && view.unpriced)
-                <p class="text-neutral-600 text-xs dark:text-neutral-300">{{ view.unpriced }} of {{ view.turns }} turns had no recorded cost.</p>
+                <p class="text-neutral-600 text-xs dark:text-neutral-300">{{ view.unpriced }} of {{ view.turns }} usage records had no recorded cost.</p>
               @endif
             </div>
             <div class="min-w-0">
@@ -204,8 +211,14 @@ if (limitUrl) void refreshLimits()
           <section aria-labelledby="usage-token-total" class="grid gap-3 mt-6">
             <h2 id="usage-token-total" class="font-semibold text-sm">Token totals</h2>
             <dl class="flex flex-wrap gap-x-6 gap-y-1 text-xs">
-              <div><dt class="text-neutral-600 dark:text-neutral-300">Input tokens</dt><dd class="font-medium tabular-nums">{{ view.input }}</dd></div>
+              <div><dt class="text-neutral-600 dark:text-neutral-300">{{ view.cacheRead || view.cacheWrite ? 'Other input tokens' : 'Input tokens' }}</dt><dd class="font-medium tabular-nums">{{ view.input }}</dd></div>
               <div><dt class="text-neutral-600 dark:text-neutral-300">Output tokens</dt><dd class="font-medium tabular-nums">{{ view.output }}</dd></div>
+              @if(view.cacheRead)
+                <div><dt class="text-neutral-600 dark:text-neutral-300">Cache read tokens</dt><dd class="font-medium tabular-nums">{{ view.cacheRead }}</dd></div>
+              @endif
+              @if(view.cacheWrite)
+                <div><dt class="text-neutral-600 dark:text-neutral-300">Cache write tokens</dt><dd class="font-medium tabular-nums">{{ view.cacheWrite }}</dd></div>
+              @endif
             </dl>
             @if(view.inputWidth || view.outputWidth)
               <div data-usage-mix role="img" aria-label="{{ view.tokenMix }}" title="{{ view.tokenMix }}">
@@ -250,7 +263,7 @@ if (limitUrl) void refreshLimits()
             @endif
           </section>
         @else
-          <p class="mt-6 text-neutral-600 text-sm dark:text-neutral-300">No completed turns in this period.</p>
+          <p class="mt-6 text-neutral-600 text-sm dark:text-neutral-300">No usage recorded in this period.</p>
         @endif
       @endif
     </div>

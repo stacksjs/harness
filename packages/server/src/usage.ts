@@ -1,5 +1,6 @@
 import type { DriverKind } from '@harness/contract'
 import type { HarnessState, SqliteStore } from '@harness/engine'
+import type { NativeUsageFeed, NativeUsageRecord } from './native-usage'
 import { workspaceReturn } from './settings-location'
 
 const HOUR = 60 * 60 * 1000
@@ -13,25 +14,32 @@ const providers = new Map<DriverKind, string>([
 
 type ProfileOptions = Pick<HarnessState, 'profiles' | 'workspaces' | 'sessions'>
 
+type UsageAmounts = Pick<NativeUsageRecord, 'input' | 'output' | 'cost'>
+  & Partial<Pick<NativeUsageRecord, 'cacheRead' | 'cacheWrite'>>
+
 interface Totals {
   tokensIn: number
   tokensOut: number
+  cacheRead: number
+  cacheWrite: number
   cost: number
   priced: number
   turns: number
 }
 
 function totals(): Totals {
-  return { tokensIn: 0, tokensOut: 0, cost: 0, priced: 0, turns: 0 }
+  return { tokensIn: 0, tokensOut: 0, cost: 0, priced: 0, turns: 0, cacheRead: 0, cacheWrite: 0 }
 }
 
 function amount(value: number | null): number {
   return value !== null && Number.isSafeInteger(value) && value >= 0 ? value : 0
 }
 
-function add(target: Totals, tokensIn: number, tokensOut: number, cost: number): void {
-  target.tokensIn += tokensIn
-  target.tokensOut += tokensOut
+function add(target: Totals, { input, output, cost, cacheRead = 0, cacheWrite = 0 }: UsageAmounts): void {
+  target.tokensIn += input
+  target.tokensOut += output
+  target.cacheRead += cacheRead
+  target.cacheWrite += cacheWrite
   target.cost += cost
   target.turns++
   if (cost > 0) target.priced++
@@ -79,7 +87,7 @@ function timeline(period: number, now: number, timeZone: string) {
   }
 }
 
-export function usageWorkspace(store: SqliteStore, state: ProfileOptions, params: URLSearchParams, now = Date.now()) {
+export function usageWorkspace(store: SqliteStore, state: ProfileOptions, params: URLSearchParams, now = Date.now(), history: NativeUsageFeed[] = []) {
   const metric = metrics.find(option => option.id === params.get('metric'))?.id ?? 'cost'
   const period = periods.find(option => option.value === Number(params.get('period')))?.value ?? 30
   const breakdown = params.get('breakdown') === 'period' ? 'period' : 'model'
@@ -117,14 +125,55 @@ export function usageWorkspace(store: SqliteStore, state: ProfileOptions, params
   const tokens = (n: number) => formattedNumber.format(n)
   const usd = (micros: number) => formattedCost.format(micros / 1_000_000)
   const all = totals()
-  const distinctSessions = new Set<number>()
-  const providerTotals = new Map<DriverKind, Totals & { sessions: Set<number> }>()
+  const distinctSessions = new Set<string>()
+  const providerTotals = new Map<DriverKind, Totals & { sessions: Set<string> }>()
   const models = new Map<string, Totals & { provider: DriverKind, model: string }>()
   const { buckets, readFrom, bucketOf } = timeline(period, now, timeZone)
+  interface Attribution {
+    workspaceId: number
+    provider: DriverKind
+    model: string
+    startedAt?: number
+    nativeId?: string
+  }
+  interface Completion {
+    startedAt: number
+    finishedAt: number
+    turn: string | null
+  }
+  const workspaceProfiles = new Map<number, number>()
+  const sessions = new Map<number, Attribution>()
+  const completed = new Map<string, Completion[]>()
+  const linkedSessions = new Map<string, { sessionId: number, profileId?: number }>()
+  const nativeKey = (driver: DriverKind, id: string) => JSON.stringify([driver, id])
+
+  function recordUsage(driver: DriverKind, model: string, session: string, at: number, amounts: UsageAmounts) {
+    if ((provider && driver !== provider) || (activeModel && model !== activeModel) || at > now) return
+    const bucket = buckets.get(bucketOf(at))
+    if (!bucket) return
+    const key = JSON.stringify([driver, model])
+    let modelTotal = models.get(key)
+    if (!modelTotal) {
+      modelTotal = { ...totals(), provider: driver, model }
+      models.set(key, modelTotal)
+    }
+    let providerTotal = providerTotals.get(driver)
+    if (!providerTotal) {
+      providerTotal = { ...totals(), sessions: new Set() }
+      providerTotals.set(driver, providerTotal)
+    }
+    let bucketProvider = bucket.providers.get(driver)
+    if (!bucketProvider) {
+      bucketProvider = totals()
+      bucket.providers.set(driver, bucketProvider)
+    }
+    distinctSessions.add(session)
+    providerTotal.sessions.add(session)
+    for (const target of [all, bucket, modelTotal, providerTotal, bucketProvider]) add(target, amounts)
+  }
+
   if (metric !== 'limits') {
-    const workspaceProfiles = new Map<number, number>()
-    const sessions = new Map<number, { workspaceId: number, provider: DriverKind, model: string }>()
-    for (const row of store.usageEvents(readFrom, now)) {
+    for (const row of store.usageEvents(readFrom - 1000, now)) {
       if (row.type === 'workspace.added') {
         if (row.workspaceId !== null && row.profileId !== null) workspaceProfiles.set(row.workspaceId, row.profileId)
         continue
@@ -137,37 +186,66 @@ export function usageWorkspace(store: SqliteStore, state: ProfileOptions, params
       }
       const session = sessions.get(row.session_id)
       if (!session) continue
+      const profileId = workspaceProfiles.get(session.workspaceId)
       if (row.type === 'session.provider-switched' && row.driverKind) {
         session.provider = row.driverKind
         session.model = row.model ?? ''
+        delete session.nativeId
       }
-      if (row.type === 'turn.started' && row.model) session.model = row.model
-      if (row.type !== 'turn.completed' || (profile && workspaceProfiles.get(session.workspaceId) !== profile)
-        || (provider && session.provider !== provider) || (activeModel && session.model !== activeModel)) continue
-      const bucket = buckets.get(bucketOf(row.at))
-      if (!bucket) continue
-      const inCount = amount(row.tokensIn)
-      const outCount = amount(row.tokensOut)
-      const cost = amount(row.cost)
-      const key = JSON.stringify([session.provider, session.model])
-      let model = models.get(key)
-      if (!model) {
-        model = { ...totals(), provider: session.provider, model: session.model }
-        models.set(key, model)
+      if ((row.type === 'session.provider-bound' || row.type === 'session.fork-finished') && row.providerSessionId) {
+        session.nativeId = row.providerSessionId
+        linkedSessions.set(nativeKey(session.provider, session.nativeId), { sessionId: row.session_id, profileId })
       }
-      let providerTotal = providerTotals.get(session.provider)
-      if (!providerTotal) {
-        providerTotal = { ...totals(), sessions: new Set() }
-        providerTotals.set(session.provider, providerTotal)
+      if (row.type === 'turn.started') {
+        if (row.model) session.model = row.model
+        session.startedAt = row.recordedAt ?? row.at
       }
-      let bucketProvider = bucket.providers.get(session.provider)
-      if (!bucketProvider) {
-        bucketProvider = totals()
-        bucket.providers.set(session.provider, bucketProvider)
+      if (row.type !== 'turn.completed') continue
+      if (session.nativeId) {
+        const finishedAt = row.recordedAt === null ? row.at : Math.max(row.at, row.recordedAt + 999)
+        const key = nativeKey(session.provider, session.nativeId)
+        const span = { startedAt: Math.min(session.startedAt ?? finishedAt, finishedAt), finishedAt, turn: row.providerTurnId }
+        const intervals = completed.get(key)
+        if (intervals) intervals.push(span)
+        else completed.set(key, [span])
       }
-      distinctSessions.add(row.session_id)
-      providerTotal.sessions.add(row.session_id)
-      for (const target of [all, bucket, model, providerTotal, bucketProvider]) add(target, inCount, outCount, cost)
+      if (row.at >= readFrom && (!profile || profileId === profile)) {
+        recordUsage(session.provider, session.model, 'app:' + row.session_id, row.at,
+          { input: amount(row.tokensIn), output: amount(row.tokensOut), cost: amount(row.cost) })
+      }
+    }
+  }
+
+  const historySessions = new Set<string>()
+  const seen = new Set<string>()
+  const trustedProjects = new Map<string, Set<number>>()
+  for (const workspace of state.workspaces.values()) {
+    if (!workspace.trusted || workspace.scratch) continue
+    const profiles = trustedProjects.get(workspace.path)
+    if (profiles) profiles.add(workspace.profileId)
+    else trustedProjects.set(workspace.path, new Set([workspace.profileId]))
+  }
+  for (const feed of history) {
+    for (const row of feed.records) {
+      if (row.at < readFrom || row.at > now) continue
+      const key = nativeKey(feed.provider, row.session)
+      const linked = linkedSessions.get(key)
+      const owners = row.cwd ? trustedProjects.get(row.cwd) : undefined
+      if (profile) {
+        if (linked?.profileId !== undefined && linked.profileId !== profile) continue
+        if (!linked && owners && !owners.has(profile)) continue
+        if (!linked && !owners && (feed.profiles.length !== 1 || feed.profiles[0] !== profile)) continue
+      }
+      if (completed.get(key)?.some(span => {
+        if (row.turn && span.turn && (feed.provider === 'codex' || row.turn === span.turn)) return row.turn === span.turn
+        return row.at >= span.startedAt && row.at <= span.finishedAt
+      })) continue
+      const identity = row.identity ?? JSON.stringify([key, row.turn, row.at, row.model, row.input, row.output, row.cost])
+      if (seen.has(identity)) continue
+      seen.add(identity)
+      if ((!provider || provider === feed.provider) && (!activeModel || activeModel === row.model) && buckets.has(bucketOf(row.at)))
+        historySessions.add(key)
+      recordUsage(feed.provider, row.model, linked ? 'app:' + linked.sessionId : key, row.at, row)
     }
   }
 
@@ -194,7 +272,9 @@ export function usageWorkspace(store: SqliteStore, state: ProfileOptions, params
     periods: periods.map(option => ({ ...option, href: href({ period: String(option.value) }) })),
     profiles: [...state.profiles.values()].map(item => ({ id: item.id, name: item.name })),
     providers: [...providers].map(([id, name]) => ({ id, name })),
-    refreshHref: href(),
+    refreshHref: href() + '&refresh=1',
+    nativeSessions: historySessions.size,
+    historyIncomplete: history.some(feed => feed.incomplete),
     breakdownModes: [{ id: 'model', name: 'Model' }, { id: 'period', name: period === 1 ? 'Hour' : 'Day' }]
       .map(mode => ({ ...mode, href: href({ breakdown: mode.id }) })),
     modelResetHref: href({ model: '' }),
@@ -212,7 +292,9 @@ export function usageWorkspace(store: SqliteStore, state: ProfileOptions, params
     periodRows: [...buckets.values()].filter(total => total.turns).reverse().map(total => ({
       label: total.description, value: showMetric(total),
     })),
-    input: tokens(all.tokensIn),
+    cacheRead: all.cacheRead ? tokens(all.cacheRead) : '',
+    cacheWrite: all.cacheWrite ? tokens(all.cacheWrite) : '',
+    input: tokens(all.tokensIn - all.cacheRead - all.cacheWrite),
     output: tokens(all.tokensOut),
     turns: all.turns,
     unpriced: all.turns - all.priced,
