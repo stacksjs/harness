@@ -323,8 +323,11 @@ try {
   await page.reload()
   await replace.waitFor()
   await page.getByRole('button', { name: 'Queue', exact: true }).waitFor()
+  const activeTool = page.locator('[data-turn]').filter({ hasText: 'Hold before image follow-up.' })
+    .getByText('Waiting fixture tool', { exact: true })
   for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const) {
     await page.setViewportSize({ width, height })
+    await activeTool.scrollIntoViewIfNeeded()
     assert.equal(await page.locator('[data-composer-toolbar]').evaluate((toolbar) => {
       const left = toolbar.getBoundingClientRect().left
       const right = toolbar.getBoundingClientRect().right
