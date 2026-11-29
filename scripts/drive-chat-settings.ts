@@ -1,0 +1,240 @@
+import type { ProviderEvent } from '../packages/drivers/src/types'
+import { strict as assert } from 'node:assert'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { release, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Database } from 'bun:sqlite'
+import { chromium, webkit } from 'playwright-core'
+import { derivedId } from '../packages/engine/src/index'
+import { serve } from '../packages/server/src/server'
+
+const dir = mkdtempSync(join(tmpdir(), 'harness-chat-settings-'))
+const databasePath = join(dir, 'fixture.sqlite')
+const projectPath = join(dir, 'Activity fixture')
+mkdirSync(projectPath)
+{
+  using db = new Database(databasePath)
+  db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+  db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+}
+const tools = Promise.withResolvers<void>()
+const approval = Promise.withResolvers<void>()
+const question = Promise.withResolvers<void>()
+const run = Promise.withResolvers<void>()
+const steered: string[] = []
+const host = await serve({
+  port: 0,
+  databasePath,
+  scratchDirectory: join(dir, 'scratch'),
+  resolveDriver: () => ({
+    kind: 'codex',
+    async probe() { return { status: 'ready' } },
+    async create() {
+      return {
+        async *startTurn({ text }): AsyncIterable<ProviderEvent> {
+          if (text === 'Review fixture changes') {
+            yield { type: 'tool-call-begin', callId: 'scan', toolName: 'Scan project', args: {} }
+            yield { type: 'tool-call-begin', callId: 'check', toolName: 'Check workspace', args: {} }
+            yield { type: 'tool-call-end', callId: 'check', ok: false }
+            yield { type: 'assistant-delta', text: 'Reviewing the fixture.\n\n' }
+            await tools.promise
+            yield { type: 'tool-call-end', callId: 'scan', ok: true }
+            yield { type: 'approval-request', requestId: 'approve-review', toolName: 'Read', args: { path: 'notes.txt' } }
+            await approval.promise
+            yield { type: 'input-request', requestId: 'review-question', questions: [{
+              id: 'review', question: 'Which fixture should I review?', kind: 'text', options: [],
+            }] }
+            await question.promise
+          }
+          if (text === 'Hold for follow-ups') {
+            yield { type: 'steering-ready' }
+            await run.promise
+          }
+          if (text === 'Fail the review') {
+            yield { type: 'error', message: 'The fixture could not complete the review.' }
+            return
+          }
+          yield { type: 'assistant-delta', text: 'Fixture review complete.' }
+          yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+        },
+        async respondApproval() { approval.resolve() },
+        async respondInput() { question.resolve() },
+        async steer(text) { steered.push(text); return 'delivered' },
+        async stop() {
+          tools.resolve()
+          approval.resolve()
+          question.resolve()
+          run.resolve()
+        },
+      }
+    },
+  }),
+})
+const engine = process.env.HARNESS_BROWSER === 'webkit' ? webkit : chromium
+const scheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
+const destination = process.env.HARNESS_SCREENSHOT_DIR
+if (destination) mkdirSync(destination, { recursive: true })
+const browser = await engine.launch()
+try {
+  const workspaceId = derivedId('activity-project')
+  const sessionId = derivedId('activity-session')
+  const at = 1770000000000
+  await host.engine.dispatch({ id: 'activity-project', at, command: { type: 'workspace.register', path: projectPath, trusted: true } })
+  await host.engine.dispatch({ id: 'activity-session', at, command: { type: 'session.create', workspaceId, driverKind: 'codex' } })
+  const base = `http://127.0.0.1:${host.server.port}`
+  const thread = `${base}/s/${sessionId}`
+  const settings = `${base}/settings/chat?from=${encodeURIComponent(`/s/${sessionId}`)}`
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: scheme, reducedMotion: 'reduce' })
+  const page = await context.newPage()
+  await page.clock.setFixedTime(at)
+  page.setDefaultTimeout(15000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', (message) => {
+    if (message.type() === 'error' && message.text().includes('hydration invariant failed')) errors.push(message.text())
+  })
+  const visibility = page.getByRole('combobox', { name: 'Tool calls in chat', exact: true })
+  const sendKey = page.getByRole('combobox', { name: 'Send shortcut', exact: true })
+  const followUp = page.getByRole('combobox', { name: 'Follow-up behavior', exact: true })
+  const conversation = page.getByRole('region', { name: 'Conversation' })
+  const prompt = page.getByRole('textbox', { name: 'Message', exact: true })
+  const tool = (name: string) => conversation.locator('[data-tool-call]').filter({ hasText: name })
+  const ready = () => page.waitForFunction(() => document.documentElement.dataset.harnessKeyboard === 'ready')
+  const capture = async (name: string) => {
+    if (destination) await page.screenshot({ path: join(destination, `${name}.png`), animations: 'disabled' })
+  }
+  async function closeSettings() {
+    await page.getByRole('button', { name: 'Close settings', exact: true }).click()
+    await page.waitForURL(thread)
+    await ready()
+  }
+  async function chooseVisibility(value: string) {
+    await page.goto(settings)
+    await visibility.selectOption(value)
+    await closeSettings()
+  }
+  async function send(text: string) {
+    await prompt.fill(text)
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+  }
+
+  await page.goto(settings)
+  await visibility.waitFor()
+  assert.deepEqual(await visibility.locator('option').allTextContents(), ['Show all', 'Hide successful', 'Hide all', 'Zen'])
+  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const) {
+    await page.setViewportSize({ width, height })
+    for (const select of [sendKey, followUp, visibility]) {
+      await select.scrollIntoViewIfNeeded()
+      const rect = await select.boundingBox()
+      assert.ok(rect && rect.x >= -1 && rect.x + rect.width <= width + 1 && rect.height >= 32, `Preference fits ${width}×${height}: ${JSON.stringify(rect)}`)
+    }
+    await capture(`chat-activity-settings-${width}x${height}`)
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await visibility.selectOption('hideSuccessful')
+  await closeSettings()
+  await send('Review fixture changes')
+  const running = tool('Scan project')
+  const failure = tool('Check workspace')
+  await running.waitFor()
+  await failure.getByText('Failed', { exact: true }).waitFor()
+  await conversation.getByText('Reviewing the fixture.', { exact: true }).waitFor()
+  await capture('chat-activity-hide-successful')
+  await chooseVisibility('hideAll')
+  await running.waitFor({ state: 'hidden' })
+  await failure.waitFor({ state: 'hidden' })
+  await conversation.getByText('Reviewing the fixture.', { exact: true }).waitFor()
+  await chooseVisibility('zen')
+  await conversation.getByText('Reviewing the fixture.', { exact: true }).waitFor({ state: 'hidden' })
+  await conversation.getByText('Working…', { exact: true }).waitFor()
+  await capture('chat-activity-zen-working')
+  await page.reload()
+  await conversation.getByText('Working…', { exact: true }).waitFor()
+  tools.resolve()
+  const allow = page.getByRole('button', { name: 'Allow', exact: true })
+  await allow.waitFor()
+  await capture('chat-activity-zen-approval')
+  await allow.click()
+  await page.getByText('Which fixture should I review?', { exact: true }).waitFor()
+  const input = page.getByRole('textbox', { name: 'Answer', exact: true })
+  await input.fill('Use the test fixture')
+  await capture('chat-activity-zen-question')
+  await page.getByRole('button', { name: 'Submit answer', exact: true }).click()
+  await conversation.getByText('Fixture review complete.', { exact: true }).waitFor()
+  await capture('chat-activity-zen-reply')
+  await chooseVisibility('hideSuccessful')
+  await failure.waitFor()
+  await running.waitFor({ state: 'hidden' })
+  await page.reload()
+  await failure.waitFor()
+  assert.equal(await running.isVisible(), false)
+  await capture('chat-activity-hide-successful-settled')
+  await page.goto(settings)
+  await page.getByRole('button', { name: 'Reset tool calls in chat', exact: true }).click()
+  assert.equal(await visibility.inputValue(), 'showAll')
+  assert.ok(await visibility.evaluate(select => select === select.ownerDocument.activeElement))
+  await closeSettings()
+  await running.waitFor()
+  await chooseVisibility('zen')
+  await send('Fail the review')
+  await page.getByRole('alert').filter({ hasText: 'The fixture could not complete the review.' }).waitFor()
+
+  await page.goto(settings)
+  await sendKey.selectOption('mod-enter-multiline')
+  await followUp.selectOption('steer')
+  await page.waitForFunction(async () => /followUpBehavior\\?["']\s*:\s*\\?["']steer/.test(await fetch('/').then(response => response.text())))
+  const touch = await browser.newContext({ viewport: { width: 360, height: 800 }, colorScheme: scheme, isMobile: true, hasTouch: true })
+  try {
+    const phone = await touch.newPage()
+    await phone.clock.setFixedTime(at)
+    await phone.goto(settings)
+    const phoneVisibility = phone.getByRole('combobox', { name: 'Tool calls in chat', exact: true })
+    await phoneVisibility.waitFor()
+    assert.equal(await phoneVisibility.inputValue(), 'showAll')
+    assert.equal(await phone.getByRole('combobox', { name: 'Follow-up behavior', exact: true }).inputValue(), 'steer')
+    const rect = await phoneVisibility.boundingBox()
+    assert.ok(rect && rect.height >= 44, 'Phone settings have a full-size touch target.')
+    assert.ok(await phone.locator('[data-settings-panel]').evaluate(panel => panel.scrollWidth <= panel.clientWidth))
+    if (destination) await phone.screenshot({ path: join(destination, 'chat-activity-touch-360x800.png'), animations: 'disabled' })
+  }
+  finally {
+    await touch.close()
+  }
+  await closeSettings()
+  await send('Hold for follow-ups')
+  await page.locator('[data-composer][data-steer-ready="true"]').waitFor()
+  await prompt.fill('Queue one line')
+  await prompt.press('Control+Enter')
+  await page.getByText('Queue one line', { exact: true }).waitFor()
+  await prompt.fill('Steer this\nmultiline text')
+  await prompt.press('Control+Enter')
+  await conversation.locator('[data-steered-message]').filter({ hasText: 'Steer this' }).waitFor()
+  await prompt.fill('Queue this\nmultiline text')
+  await prompt.press('Control+Shift+Enter')
+  await page.locator('[data-follow-up-id]').filter({ hasText: 'Queue this' }).waitFor()
+  assert.deepEqual(steered, ['Steer this\nmultiline text'])
+  run.resolve()
+
+  await page.goto(`${base}/?workspace=${workspaceId}&draft=activity-background`)
+  await ready()
+  await prompt.fill('Start in the\nbackground')
+  assert.match(await prompt.getAttribute('aria-keyshortcuts') ?? '', /Shift\+Enter/)
+  await prompt.press('Control+Shift+Enter')
+  await page.getByRole('status').filter({ hasText: 'Started in background.' }).waitFor()
+  assert.equal(new URL(page.url()).pathname, '/')
+  await prompt.fill('Start in the\nforeground')
+  await prompt.press('Control+Enter')
+  await page.waitForURL(url => /^\/s\/\d+$/u.test(url.pathname))
+  assert.deepEqual(errors, [])
+  if (destination) writeFileSync(join(destination, 'chat-settings-manifest.json'), JSON.stringify({
+    fixture: 'chat settings', fixedClock: at, platform: process.platform, os: release(), browser: engine.name(), version: browser.version(), scheme,
+  }, null, 2))
+  console.log(`CHAT SETTINGS DRIVE: PASS (${engine.name()}, ${scheme})`)
+}
+finally {
+  await browser.close()
+  host.stop()
+  rmSync(dir, { recursive: true, force: true })
+}

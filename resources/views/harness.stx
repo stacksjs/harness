@@ -494,7 +494,7 @@ defineClientPayload({
       </nav>
     @endif
     <div data-transcript-viewport :style="transcriptFindOpen() ? '--harness-transcript-top: 56px' : ''" class="relative min-h-0 min-w-0 @if(activeSession)flex-1@endif">
-    <div data-transcript ref="transcriptBox" @scroll="trackTranscriptPosition" @click="handleTranscriptControl" @keydown="handleTranscriptKeyboard" tabindex="0" role="region" aria-label="Conversation" class="overflow-y-auto min-w-0 @if(activeSession)h-full@endif">
+    <div data-transcript :data-tool-visibility="toolVisibility()" :data-transcript-state="uiState()" ref="transcriptBox" @scroll="trackTranscriptPosition" @click="handleTranscriptControl" @keydown="handleTranscriptKeyboard" tabindex="0" role="region" aria-label="Conversation" class="overflow-y-auto min-w-0 @if(activeSession)h-full@endif">
       {{--
         A blank canvas says the app is broken; an empty state says what to do.
         Typing below is the fastest path, so it is the one named first.
@@ -533,7 +533,7 @@ defineClientPayload({
         updates its own article in place. Prompts and tool names stay plain text.
       --}}
       <template :for="turn in liveTurns" :key="turn.id">
-        <article class="mb-5" :data-turn="turn.id" :id="'turn-' + turn.id">
+        <article class="mb-5" :data-turn="turn.id" :id="'turn-' + turn.id" :data-response-pending="uiBusy() && runningTurnId() === turn.id ? 'true' : null">
           <p data-provider-switch hidden :hidden="!turn.providerSwitch" :text="turn.providerSwitch" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300"></p>
           <p data-model-change :hidden="!turn.modelChange" :text="turn.modelChange ? 'Switched to ' + turn.modelChange : ''" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300"></p>
           <p data-fresh-context hidden :hidden="!turn.freshContext" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>
@@ -571,9 +571,10 @@ defineClientPayload({
           <div data-steering-history></div>
           <div data-tools>
             <template :for="call in turn.tools" :key="call.callId">
-              <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResults()[call.callId] || 'running'">
+              <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResult(turn.id, call.callId)">
                 <span class="tool-dot" aria-hidden="true"></span>
                 <span class="font-mono opacity-70" :text="call.name"></span>
+                <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
               </div>
             </template>
           </div>
@@ -582,10 +583,11 @@ defineClientPayload({
               <span :text="questionActivityLabel(request.outcome)"></span>
             </div>
           </template>
-          <div :hidden="!turn.hasResponse && (runningTurnId() !== turn.id || uiState() !== 'running' || waitingForProjectSetup())"
+          <div data-agent-label :hidden="!turn.hasResponse && (runningTurnId() !== turn.id || uiState() !== 'running' || waitingForProjectSetup())"
             class="mb-1 font-medium text-[12px] opacity-50">Agent</div>
           {{-- Until the first token: dots, not a label over blank space. --}}
           <div data-thinking class="thinking-dots" :hidden="turn.hasResponse || uiState() !== 'running' || runningTurnId() !== turn.id || waitingForProjectSetup()" aria-label="Waiting for the agent"><span></span><span></span><span></span></div>
+          <p data-zen-working class="mb-2 text-neutral-600 text-xs dark:text-neutral-300">Working…</p>
           <div class="transcript-markdown" data-response></div>
           <template :for="approval in approvalRows(turn.id)" :key="approval.approvalId">
             @include('../partials/harness-approval-activity')
@@ -1127,6 +1129,7 @@ defineClientPayload({
       </header>
       <p data-keybinding-status role="status" aria-live="polite" class="m-0 text-[12px] text-neutral-600 dark:text-neutral-300" :hidden="settingsSelection() !== 'keybindings'" :text="keybindingStatus()"></p>
       <div data-settings-panel ref="settingsPanelBox">
+      <p data-settings-error role="alert" :hidden="!settingsSaveError()" :text="settingsSaveError()" class="mb-2 text-[12px] text-red-700 dark:text-red-300"></p>
       <section :hidden="settingsSelection() !== 'chat'" data-settings-pane>
         <h3 data-settings-section="chat" tabindex="-1">Composer</h3>
         <div data-settings-fields>
@@ -1138,13 +1141,60 @@ defineClientPayload({
                   <span class="inline-block size-4 i-hugeicons-undo-02" aria-hidden="true"></span>
                 </button>
               </div>
-              <p id="settings-send-shortcut-description" class="mt-1 text-xs font-normal text-neutral-600 dark:text-neutral-300">Choose when Enter sends a prompt or adds a new line.</p>
+              <p id="settings-send-shortcut-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Choose when Enter sends a prompt or adds a new line.</p>
             </div>
-            <select id="settings-send-shortcut" ref="sendShortcutBox" aria-describedby="settings-send-shortcut-description" :value="sendShortcut()" @change="changeSendShortcut" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
-              <option value="enter">Enter</option>
-              <option value="mod-enter-multiline" :text="sendShortcutModifier + ' + Enter for multiline prompts'">Ctrl + Enter for multiline prompts</option>
-              <option value="mod-enter" :text="sendShortcutModifier + ' + Enter always'">Ctrl + Enter always</option>
-            </select>
+            <div data-chat-select>
+              <select id="settings-send-shortcut" ref="sendShortcutBox" aria-describedby="settings-send-shortcut-description" :value="sendShortcut()" @change="changeSendShortcut" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="enter">Enter</option>
+                <option value="mod-enter-multiline" :text="sendShortcutModifier + ' + Enter for multiline prompts'">Ctrl + Enter for multiline prompts</option>
+                <option value="mod-enter" :text="sendShortcutModifier + ' + Enter always'">Ctrl + Enter always</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
+          </div>
+        </div>
+        <h3 class="mb-3 mt-6 font-semibold text-base">Follow-ups</h3>
+        <div data-settings-fields>
+          <div data-settings-field>
+            <div>
+              <div class="flex gap-2 items-center">
+                <label for="settings-follow-up">Follow-up behavior</label>
+                <button type="button" data-chat-setting-reset :hidden="followUpPreference() === 'queue'" @click="resetFollowUpPreference" aria-label="Reset follow-up behavior" title="Reset follow-up behavior" class="harness-icon-button">
+                  <span class="inline-block size-4 i-hugeicons-undo-02" aria-hidden="true"></span>
+                </button>
+              </div>
+              <p id="settings-follow-up-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300" :text="followUpShortcutDescription()"></p>
+            </div>
+            <div data-chat-select>
+              <select id="settings-follow-up" ref="followUpPreferenceBox" aria-describedby="settings-follow-up-description" :value="followUpPreference()" @change="setFollowUpPreference" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="queue">Queue</option>
+                <option value="steer">Steer</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
+          </div>
+        </div>
+        <h3 class="mb-3 mt-6 font-semibold text-base">Activity</h3>
+        <div data-settings-fields>
+          <div data-settings-field>
+            <div>
+              <div class="flex gap-2 items-center">
+                <label for="settings-tool-visibility">Tool calls in chat</label>
+                <button type="button" data-chat-setting-reset :hidden="toolVisibility() === 'showAll'" @click="resetToolVisibility" aria-label="Reset tool calls in chat" title="Reset tool calls in chat" class="harness-icon-button">
+                  <span class="inline-block size-4 i-hugeicons-undo-02" aria-hidden="true"></span>
+                </button>
+              </div>
+              <p id="settings-tool-visibility-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Choose how much agent activity to show. Zen waits for the reply to finish. Approvals, questions, and turn errors stay visible.</p>
+            </div>
+            <div data-chat-select>
+              <select id="settings-tool-visibility" ref="toolVisibilityBox" aria-describedby="settings-tool-visibility-description" :value="toolVisibility()" @change="changeToolVisibility" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="showAll">Show all</option>
+                <option value="hideSuccessful">Hide successful</option>
+                <option value="hideAll">Hide all</option>
+                <option value="zen">Zen</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
           </div>
         </div>
       </section>
@@ -1243,13 +1293,6 @@ defineClientPayload({
           </select>
         </div>
         <div data-settings-field>
-          <label for="settings-follow-up">Follow-up behavior</label>
-          <select id="settings-follow-up" :value="followUpPreference()" @change="setFollowUpPreference" class="px-2 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
-            <option value="queue">Queue for the next turn</option>
-            <option value="steer">Steer the active turn</option>
-          </select>
-        </div>
-        <div data-settings-field>
           <label for="settings-terminal-shell">Terminal shell</label>
           <select id="settings-terminal-shell" :value="settings().terminalShell" @change="setTerminalShell" class="px-2 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
             <option value="system">System shell</option>
@@ -1260,7 +1303,6 @@ defineClientPayload({
       <p class="mt-2 break-words text-[12px] text-neutral-600 dark:text-neutral-300">System shell uses the host default or its <code>HARNESS_TERMINAL_SHELL</code> executable. Select Den to use the host’s Den installation.</p>
       <p data-host-settings-note class="mt-3 mb-2 text-[12px] text-neutral-600 dark:text-neutral-300">These apply to every client of this host. Appearance and keyboard shortcuts stay with this browser.</p>
       <p data-project-settings-note :hidden="!projectSettingsId" :text="projectSettingsNote()" class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-300"></p>
-      <p data-settings-error role="alert" :hidden="!settingsSaveError()" :text="settingsSaveError()" class="mb-2 text-[12px] text-red-700 dark:text-red-300"></p>
       </section>
       <section :hidden="settingsSelection() !== 'projects'" data-settings-pane>
       <h3 data-settings-section="projects" tabindex="-1">Projects</h3>
@@ -1466,10 +1508,26 @@ defineClientPayload({
   let transcriptMenuKeyboard
   let transcriptFrame = 0
   const ssrTools = state([])
-  // callId -> 'ok' | 'failed'. One map for every row — server-rendered rows
-  // read it through their own `:data-tool-state` binding, loop rows through
-  // theirs — because tools finish out of order and a row is found by id.
+  // Tool IDs belong to a turn. A resumed provider can reuse an ID later.
   const toolResults = state({})
+  function toolResult(turnId, callId, fallback = 'running') {
+    return toolResults()[turnId]?.[callId] || fallback
+  }
+  const storedToolVisibility = useLocalStorage('harness.tool-call-visibility', 'showAll')
+  const toolVisibilityOptions = ['showAll', 'hideSuccessful', 'hideAll', 'zen']
+  const toolVisibilityInput = useRef('toolVisibilityBox')
+  const toolVisibility = derived(() => toolVisibilityOptions.includes(storedToolVisibility()) ? storedToolVisibility() : 'showAll')
+
+  function changeToolVisibility(event) {
+    const value = event.currentTarget.value
+    if (toolVisibilityOptions.includes(value)) storedToolVisibility.set(value)
+  }
+
+  function resetToolVisibility() {
+    storedToolVisibility.set('showAll')
+    toolVisibilityInput.current?.focus()
+  }
+
   const draftWorktreeOptions = state(null)
   let draftWorktreeRequest
   const draftWorktreeLoad = state('')
@@ -2101,8 +2159,15 @@ defineClientPayload({
     if (canSteer()) return followUpActions()?.steerQueued(id, runningTurnId())
     return followUpActions()?.run('send', id)
   }
+  const followUpPreferenceInput = useRef('followUpPreferenceBox')
   function setFollowUpPreference(event) {
-    void updateSettings({ followUpBehavior: event.target.value === 'steer' ? 'steer' : 'queue' })
+    const value = event.currentTarget.value
+    if (value === 'queue' || value === 'steer') void updateSettings({ followUpBehavior: value })
+  }
+
+  function resetFollowUpPreference() {
+    void updateSettings({ followUpBehavior: 'queue' })
+    followUpPreferenceInput.current?.focus()
   }
 
   /**
@@ -2797,6 +2862,19 @@ defineClientPayload({
     return preference === 'mod-enter' || preference === 'mod-enter-multiline' ? preference : 'enter'
   })
 
+  function composerRequiresModifier(prompt) {
+    const mode = sendShortcut()
+    return mode === 'mod-enter' || (mode === 'mod-enter-multiline' && /[\r\n]/.test(prompt))
+  }
+
+  function followUpShortcutDescription() {
+    const mode = sendShortcut()
+    const plain = sendShortcutModifier + ' + Enter'
+    const shifted = sendShortcutModifier + ' + Shift + Enter'
+    const shortcut = mode === 'mod-enter-multiline' ? plain + ' for one line or ' + shifted + ' for multiple lines' : mode === 'mod-enter' ? shifted : plain
+    return 'Sets the default for this host. Press ' + shortcut + ' to use the other action for one message.'
+  }
+
   function changeSendShortcut(event) {
     const value = event.currentTarget.value
     if (['enter', 'mod-enter', 'mod-enter-multiline'].includes(value)) storedSendShortcut.set(value)
@@ -2847,19 +2925,29 @@ defineClientPayload({
 
   function composerShortcuts() {
     const sendAndNew = shortcutKeys('composer.sendAndNewThread')
-    return sessionId ? sendAndNew : [shortcutKeys('composer.startBackground'), sendAndNew].filter(Boolean).join(' ')
+    if (sessionId) return sendAndNew
+    const shifted = shiftedBackgroundShortcut()
+    const background = shifted ? keyboard.ariaKeyshortcuts(shifted) : shortcutKeys('composer.startBackground')
+    return [background, sendAndNew].filter(Boolean).join(' ')
   }
 
   function composerShortcutTitle() {
-    const chord = chordLabel(sessionId ? 'composer.sendAndNewThread' : 'composer.startBackground')
+    const shifted = shiftedBackgroundShortcut()
+    const chord = shifted ? keyboard.formatChordText('Mod+Shift+Enter', appleKeyboard)
+      : chordLabel(sessionId ? 'composer.sendAndNewThread' : 'composer.startBackground')
     if (!chord) return null
     return sessionId ? `Send and open a new draft with ${chord}` : `Start in background with ${chord}`
   }
 
-  function matchedCommand(event, terminalFocus = false, composerFocus = false) {
+  function shiftedBackgroundShortcut() {
+    return !sessionId && keyboard && keybindingTable()?.bindings['composer.startBackground'] === 'Mod+Enter'
+      && composerRequiresModifier(composerText()) ? keyboard.parseChord('Mod+Shift+Enter') : null
+  }
+
+  function matchedCommand(event, terminalFocus = false, composerFocus = false, requiresModifier = false) {
     const table = keybindingTable()
     return keyboard && table ? keyboard.matchCommand(table.bindings, event, {
-      terminalFocus, composerFocus, apple: appleKeyboard, craft: craftMenuReady(), modelPickerOpen: draftPickerOpen(),
+      terminalFocus, composerFocus, composerRequiresModifier: requiresModifier, apple: appleKeyboard, craft: craftMenuReady(), modelPickerOpen: draftPickerOpen(),
     }) : null
   }
 
@@ -7199,7 +7287,8 @@ defineClientPayload({
     if (fileMentionPicker?.keydown(event)) return
     const primary = event.metaKey || event.ctrlKey
     if (event.key === 'Enter' && !primary && composerSoftwareKeyboard) return
-    const matched = matchedCommand(event, false, true)
+    const requiresModifier = composerRequiresModifier(event.currentTarget.value)
+    const matched = matchedCommand(event, false, true, requiresModifier)
     const command = sessionId && matched === 'composer.startBackground' ? null : matched
     if (command === 'composer.sendAndNewThread' || (!sessionId && command === 'composer.startBackground')) {
       event.preventDefault()
@@ -7211,17 +7300,18 @@ defineClientPayload({
       clearCommandBox.current?.focus()
       return
     }
-    if (event.key === 'Enter' && !event.altKey && primary && (event.shiftKey ? canSteer() : canSteerDraft()) && !editingFollowUp()) {
-      event.preventDefault()
-      if (event.repeat) return
-      if (event.shiftKey) {
+    if (!command && event.key === 'Enter' && !event.altKey && primary && !editingFollowUp()) {
+      if (event.shiftKey === requiresModifier && canSteerDraft() && hasComposerMessage()) {
+        event.preventDefault()
+        if (!event.repeat) void sendPrompt(oppositeFollowUp())
+        return
+      }
+      if (event.shiftKey && canSteer()) {
+        event.preventDefault()
         const entry = followUps().entries[0]
-        if (entry && showQueueSend(entry) && !steeringPending()) void sendQueuedFollowUp(entry.id)
+        if (!event.repeat && entry && showQueueSend(entry) && !steeringPending()) void sendQueuedFollowUp(entry.id)
+        return
       }
-      else {
-        void sendPrompt(oppositeFollowUp())
-      }
-      return
     }
     if (event.altKey && event.key === 'ArrowUp' && !event.isComposing && event.target.selectionStart === 0
       && event.target.selectionEnd === 0 && !editingFollowUp()) {
@@ -7243,8 +7333,7 @@ defineClientPayload({
       return
     }
     if (command || event.key !== 'Enter' || event.altKey || event.shiftKey) return
-    const mode = sendShortcut()
-    if (!primary && (mode === 'mod-enter' || (mode === 'mod-enter-multiline' && /[\r\n]/.test(event.currentTarget.value)))) return
+    if (!primary && requiresModifier) return
     event.preventDefault()
     if (!event.repeat) event.currentTarget.form?.requestSubmit()
   }
@@ -8644,7 +8733,7 @@ defineClientPayload({
         // "the last row" could never mark the wrong one failed.
         toolResults.update(results => ({
           ...results,
-          [payload.callId]: payload.ok ? 'ok' : 'failed',
+          [payload.turnId]: { ...results[payload.turnId], [payload.callId]: payload.ok ? 'ok' : 'failed' },
         }))
       }
       else if (payload.type === 'assistant.delta') {

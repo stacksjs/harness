@@ -1465,9 +1465,12 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 }
 [data-settings-field] + [data-settings-field] { border-block-start: 1px solid var(--workspace-line); }
 [data-settings-field] select { min-inline-size: min(13rem, 100%); max-inline-size: 100%; }
+[data-chat-select] { position: relative; min-inline-size: min(13rem, 100%); max-inline-size: 100%; }
+[data-chat-select] select { appearance: none; padding-inline-end: 28px; inline-size: 100%; }
+[data-chat-select] > span { position: absolute; inset-inline-end: 8px; inset-block-start: 50%; transform: translateY(-50%); pointer-events: none; }
 @media (pointer: coarse) {
-  [data-settings-panel] :is(#settings-send-shortcut, [data-reset-send-shortcut]) { min-height: 44px; }
-  [data-reset-send-shortcut] { min-width: 44px; }
+  :is([data-chat-select] select, [data-reset-send-shortcut], [data-chat-setting-reset]) { min-height: 44px; }
+  :is([data-reset-send-shortcut], [data-chat-setting-reset]) { min-width: 44px; }
 }
 [data-snooze-row] { min-inline-size: 0; padding: 9px 12px; border-block-end: 1px solid var(--workspace-line); }
 [data-snooze-row-controls] {
@@ -1639,6 +1642,13 @@ const TOOL_DOT = `
 [data-tool-state="failed"] .tool-dot { background: rgb(239 68 68); opacity: 1; }
 /* A failed tool is the one row worth reading twice. */
 [data-tool-state="failed"] .font-mono { opacity: 1; }
+[data-tool-state]:not([data-tool-state="failed"]) [data-tool-failure] { display: none; }
+[data-tool-visibility="hideSuccessful"] [data-tool-state="ok"] { display: none !important; }
+[data-tool-visibility="hideAll"] [data-tools],
+[data-tool-visibility="zen"] [data-tools],
+[data-tool-visibility="zen"] [data-response-pending] > :is([data-agent-label], [data-response], [data-thinking]),
+[data-zen-working] { display: none; }
+[data-tool-visibility="zen"][data-transcript-state="running"] [data-response-pending] > [data-zen-working] { display: block; }
 @keyframes tool-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 /* Respect the setting rather than animating regardless - this dot sits in a
   transcript people watch for minutes at a time. */

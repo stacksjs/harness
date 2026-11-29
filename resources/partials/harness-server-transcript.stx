@@ -63,6 +63,7 @@
       <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" data-tool-state="{{ call.state }}">
         <span class="tool-dot" aria-hidden="true"></span>
         <span class="font-mono opacity-70">{{ call.name }}</span>
+        <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
       </div>
     @endforeach
     </div>
@@ -129,7 +130,8 @@
 @endforeach
 
 @if(liveTurn)
-  <article class="mb-5" data-turn="{{ liveTurn.id }}" id="turn-{{ liveTurn.id }}" data-live>
+  <article class="mb-5" data-turn="{{ liveTurn.id }}" id="turn-{{ liveTurn.id }}" data-live
+    :data-response-pending="uiBusy() && runningTurnId() === {{ liveTurn.id }} ? 'true' : null">
     @if(liveTurn.switchedProvider)<p data-provider-switch class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Continued with {{ providerDisplayName(liveTurn.switchedProvider) }}</p>@endif
     @if(liveTurn.modelChange)<p data-model-change class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Switched to {{ liveTurn.modelChange }}</p>@endif
     @if(liveTurn.freshContext)<p data-fresh-context class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>@endif
@@ -190,16 +192,18 @@
       every row reads the result map by its own id.
     --}}
     @foreach(liveTurn.toolCalls as call)
-      <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" data-tool-state="{{ call.state }}" :data-tool-state="toolResults()['{{ call.callId }}'] || '{{ call.state }}'">
+      <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" data-tool-state="{{ call.state }}" :data-tool-state="toolResult({{ liveTurn.id }}, {{ JSON.stringify(call.callId) }}, '{{ call.state }}')">
         <span class="tool-dot" aria-hidden="true"></span>
         <span class="font-mono opacity-70">{{ call.name }}</span>
+        <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
       </div>
     @endforeach
     {{-- Tools this turn starts after page load render here, after the server-drawn rows. --}}
     <template :for="call in ssrTools" :key="call.callId">
-      <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResults()[call.callId] || 'running'">
+      <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResult({{ liveTurn.id }}, call.callId)">
         <span class="tool-dot" aria-hidden="true"></span>
         <span class="font-mono opacity-70" :text="call.name"></span>
+        <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
       </div>
     </template>
     </div>
@@ -208,16 +212,11 @@
         <span :text="questionActivityLabel(request.outcome)"></span>
       </div>
     </template>
-    <div @if(!liveTurn.response && sessionState !== 'running')hidden@endif
-      :hidden="!ssrHasResponse() && (runningTurnId() !== initialResponseTurn || uiState() !== 'running' || waitingForProjectSetup())"
+    <div data-agent-label @if(!liveTurn.response && sessionState !== 'running')hidden@endif
+      :hidden="!ssrHasResponse() && (runningTurnId() !== {{ liveTurn.id }} || uiState() !== 'running' || waitingForProjectSetup())"
       class="mb-1 font-medium text-[12px] opacity-50">Agent</div>
-    {{--
-      A page can load mid-turn before any token exists; the dots hold
-      that gap too, and the first streamed byte hides them.
-    --}}
-    @if(!liveTurn.response)
-      <div data-thinking class="thinking-dots" @if(sessionState !== 'running')hidden@endif :hidden="ssrHasResponse() || uiState() !== 'running' || runningTurnId() !== initialResponseTurn || waitingForProjectSetup()" aria-label="Waiting for the agent"><span></span><span></span><span></span></div>
-    @endif
+    <div data-thinking class="thinking-dots" @if(sessionState !== 'running' || initialHasResponse)hidden@endif :hidden="ssrHasResponse() || uiState() !== 'running' || runningTurnId() !== {{ liveTurn.id }} || waitingForProjectSetup()" aria-label="Waiting for the agent"><span></span><span></span><span></span></div>
+    <p data-zen-working class="mb-2 text-neutral-600 text-xs dark:text-neutral-300">Working…</p>
     <div class="transcript-markdown" data-response data-live-response data-ssr-response="{{ liveTurn.id }}"></div>
     @if(liveTurn.approvals?.length)
       <noscript>

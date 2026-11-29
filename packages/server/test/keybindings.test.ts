@@ -138,6 +138,18 @@ describe('the keyboard registry', () => {
     expect(matchCommand(rebound, press({ key: 'Enter', meta: true, shift: true }), { composerFocus: true })).toBe('composer.sendAndNewThread')
     expect(matchCommand(rebound, enter, { composerFocus: true })).toBe('composer.startBackground')
   })
+
+  it('gives modifier-required drafts a separate background shortcut', () => {
+    const context = { composerFocus: true, composerRequiresModifier: true }
+    const enter = press({ key: 'Enter', ctrl: true })
+    const shifted = press({ key: 'Enter', meta: true, shift: true })
+    expect(matchCommand(defaultKeybindings(), enter, context)).toBeNull()
+    expect(matchCommand(defaultKeybindings(), shifted, context)).toBe('composer.startBackground')
+    const rebound = resolveKeybindings({ 'composer.sendAndNewThread': 'Mod+Shift+Enter' }).bindings
+    expect(matchCommand(rebound, shifted, context)).toBe('composer.sendAndNewThread')
+    const unassigned = resolveKeybindings({ 'composer.startBackground': '' }).bindings
+    expect(matchCommand(unassigned, shifted, context)).toBeNull()
+  })
 })
 
 describe('stored overrides', () => {

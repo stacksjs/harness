@@ -50,6 +50,7 @@ export interface KeybindingPlatform {
 export interface KeybindingContext extends KeybindingPlatform {
   terminalFocus?: boolean
   composerFocus?: boolean
+  composerRequiresModifier?: boolean
   modelPickerOpen?: boolean
 }
 
@@ -542,11 +543,14 @@ export function matchCommand(bindings: Keybindings, event: KeyboardEvent, contex
   if (event.isComposing || event.keyCode === 229) return null
   const pressed = chordFromEvent(event)
   if (!pressed) return null
+  let shiftedBackground = false
   for (const command of keybindingCommands) {
     if ((command.scope === 'model-picker') !== Boolean(context.modelPickerOpen)) continue
     if (command.scope !== 'global' && (command.scope === 'terminal') !== Boolean(context.terminalFocus)) continue
     if (command.scope === 'composer' && !context.composerFocus) continue
-    const chord = parseChord(bindings[command.id] ?? defaultChord(command, context))
+    const binding = bindings[command.id] ?? defaultChord(command, context)
+    const movedBackground = command.id === 'composer.startBackground' && context.composerRequiresModifier && binding === 'Mod+Enter'
+    const chord = parseChord(movedBackground ? 'Mod+Shift+Enter' : binding)
     if (!chord || chord.key !== pressed.key) continue
     if (chord.alt !== pressed.alt || chord.shift !== pressed.shift) continue
     if (command.scope === 'terminal' && context.apple) {
@@ -557,7 +561,9 @@ export function matchCommand(bindings: Keybindings, event: KeyboardEvent, contex
     if (!chord.ctrl && chord.mod && event.ctrlKey && event.metaKey) continue
     if (!chord.mod && !chord.ctrl && (event.metaKey || event.ctrlKey)) continue
     if (chord.mod && !pressed.mod) continue
-    return command.id
+    // An explicitly configured chord wins over the contextual default.
+    if (movedBackground) shiftedBackground = true
+    else return command.id
   }
-  return null
+  return shiftedBackground ? 'composer.startBackground' : null
 }
