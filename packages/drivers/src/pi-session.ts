@@ -1,8 +1,12 @@
+import type { ApprovalSelection, InputAnswer, InputQuestion } from '@harness/contract'
 import type { PiRecord } from './pi-rpc'
 import type { DriverConfig, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
+import { validInputAnswers } from '@harness/contract'
+import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { EventQueue } from './event-queue'
+import { isPiDialog, piConfirmationChoices, readPiDialog } from './pi-dialog'
 import { piBinary, piEnvironment } from './pi-discovery'
 import { PiConnection, piRecord } from './pi-rpc'
 import { createPiToolPolicy } from './pi-tool-policy'
@@ -12,17 +16,25 @@ interface PiProcess {
   connection: PiConnection
   policy: Awaited<ReturnType<typeof createPiToolPolicy>>
   sessionFile: string
+  confirmed: Set<string>
   baselineModel?: string
   baselineThinking?: string
   appliedModel?: string
   appliedThinking?: string
 }
 
+type PendingDialog = (
+  { kind: 'approval', confirmationKey?: string }
+  | { kind: 'input', question: InputQuestion }
+) & { expiresAt?: number, timer?: ReturnType<typeof setTimeout> }
+
 interface PiTurn {
   events: EventQueue
-  approvals: Set<string>
+  dialogs: Map<string, PendingDialog>
   interrupted: boolean
   prompting: boolean
+  agentStarted: boolean
+  hadDialog: boolean
   finalizing: boolean
   modelFailed: boolean
   tokensIn: number
@@ -60,9 +72,11 @@ export class PiSession implements ProviderInstance {
     }
     const turn: PiTurn = {
       events: new EventQueue(),
-      approvals: new Set(),
+      dialogs: new Map(),
       interrupted: false,
       prompting: false,
+      agentStarted: false,
+      hadDialog: false,
       finalizing: false,
       modelFailed: false,
       tokensIn: 0,
@@ -89,13 +103,13 @@ export class PiSession implements ProviderInstance {
     if (!turn || turn.events.closed || turn.interrupted) return
     turn.interrupted = true
     const child = this.child
-    if (!child || !turn.prompting) {
+    if (!child || (!turn.prompting && !turn.dialogs.size)) {
       this.finish(turn)
       return
     }
     let deadline: ReturnType<typeof setTimeout> | undefined
     try {
-      for (const id of turn.approvals) {
+      for (const id of turn.dialogs.keys()) {
         await child.connection.send({ type: 'extension_ui_response', id, cancelled: true })
       }
       await child.connection.request('abort', {}, 2000)
@@ -116,11 +130,37 @@ export class PiSession implements ProviderInstance {
     }
   }
 
-  async respondApproval(requestId: string, allow: boolean): Promise<void> {
+  async respondApproval(requestId: string, allow: boolean, _reason?: string, choice?: ApprovalSelection): Promise<void> {
     const turn = this.turn
     const child = this.child
-    if (!child || !turn || turn.interrupted || !turn.approvals.delete(requestId)) return
-    await child.connection.send({ type: 'extension_ui_response', id: requestId, confirmed: allow })
+    const pending = turn?.dialogs.get(requestId)
+    if (!child || !turn || turn.interrupted || pending?.kind !== 'approval') return
+    if (this.expireIfLate(turn, child, requestId, pending)) return
+    this.removeDialog(turn, requestId)
+    const granted = allow && choice?.scope === 'session' ? pending.confirmationKey : undefined
+    if (granted) child.confirmed.add(granted)
+    try {
+      await child.connection.send({ type: 'extension_ui_response', id: requestId, confirmed: allow })
+    }
+    catch (error) {
+      if (granted) child.confirmed.delete(granted)
+      throw error
+    }
+  }
+
+  async respondInput(requestId: string, answers: InputAnswer[] | null): Promise<void> {
+    const turn = this.turn
+    const child = this.child
+    const pending = turn?.dialogs.get(requestId)
+    if (!child || !turn || turn.interrupted || pending?.kind !== 'input') return
+    if (answers !== null && !validInputAnswers([pending.question], answers)) return
+    if (this.expireIfLate(turn, child, requestId, pending)) return
+    this.removeDialog(turn, requestId)
+    const value = answers?.[0]?.values[0]
+    await child.connection.send({
+      type: 'extension_ui_response', id: requestId,
+      ...(value === undefined ? { cancelled: true } : { value }),
+    })
   }
 
   async stop(): Promise<void> {
@@ -149,8 +189,15 @@ export class PiSession implements ProviderInstance {
       await this.applySelection(child, input)
       if (turn.interrupted || this.disposed) return
       turn.prompting = true
-      const response = piRecord(await child.connection.request('prompt', { message: input.text }))
-      if (response?.disposition === 'handled' && !turn.finalizing) this.settle(turn)
+      const response = piRecord(await child.connection.request('prompt', { message: input.text }, undefined, true))
+      if (response?.disposition === 'handled') this.settle(turn)
+      else if (!turn.finalizing && !turn.agentStarted && (turn.hadDialog || input.text.startsWith('/'))) {
+        // Older Pi versions return an empty acknowledgement for extension
+        // commands. They do not emit agent_settled when no model request ran.
+        const state = piRecord(await child.connection.request('get_state'))
+        if (!turn.agentStarted && !turn.dialogs.size && state?.isStreaming === false
+          && state.isCompacting === false && state.pendingMessageCount === 0) this.settle(turn)
+      }
     }
     catch (error) {
       this.finish(turn, turn.interrupted ? undefined : {
@@ -174,7 +221,7 @@ export class PiSession implements ProviderInstance {
     if (target && (modelId(state) !== target || (!level && child.appliedThinking))) {
       const separator = target.indexOf('/')
       if (separator <= 0 || separator === target.length - 1) throw new Error('Choose a Pi model with its provider.')
-      await child.connection.request('set_model', { provider: target.slice(0, separator), modelId: target.slice(separator + 1) })
+      await child.connection.request('set_model', { provider: target.slice(0, separator), modelId: target.slice(separator + 1) }, undefined, true)
     }
     // set_model chooses its own thinking default before an explicit override.
     if (level) await child.connection.request('set_thinking_level', { level })
@@ -214,7 +261,7 @@ export class PiSession implements ProviderInstance {
       if (!loaded || !path || (requestedId && requestedId !== path) || this.disposed || turn.interrupted)
         throw new Error('Pi did not reopen the expected session with the Harness tool policy.')
       this.child = {
-        connection, policy, sessionFile: path, baselineModel: modelId(state),
+        connection, policy, sessionFile: path, baselineModel: modelId(state), confirmed: new Set(),
         baselineThinking: typeof state?.thinkingLevel === 'string' ? state.thinkingLevel : undefined,
       }
       return this.child
@@ -228,8 +275,16 @@ export class PiSession implements ProviderInstance {
 
   private receive(event: PiRecord, child: PiProcess): void {
     const turn = this.turn
+    if (event.type === 'extension_ui_request') {
+      if (turn && !turn.events.closed) this.receiveDialog(event, child, turn)
+      else if (isPiDialog(event)) this.cancelDialog(child, event.id)
+      return
+    }
     if (!turn?.prompting || turn.events.closed) return
     switch (event.type) {
+      case 'agent_start':
+        turn.agentStarted = true
+        break
       case 'message_update': {
         const update = piRecord(event.assistantMessageEvent)
         if (!turn.interrupted && update?.type === 'text_delta' && typeof update.delta === 'string')
@@ -254,21 +309,80 @@ export class PiSession implements ProviderInstance {
         if (!turn.interrupted && typeof event.toolCallId === 'string')
           turn.events.push({ type: 'tool-call-end', callId: event.toolCallId, ok: event.isError !== true })
         break
-      case 'extension_ui_request': {
-        const request = child.policy.approval(event)
-        if (request && !turn.interrupted) {
-          turn.approvals.add(request.requestId)
-          turn.events.push({ type: 'approval-request', ...request })
-        }
-        else if (typeof event.id === 'string' && ['confirm', 'editor', 'input', 'select'].includes(String(event.method))) {
-          void child.connection.send({ type: 'extension_ui_response', id: event.id, cancelled: true }).catch(() => {})
-        }
-        break
-      }
       case 'agent_settled':
         this.settle(turn, event.aborted === true)
         break
     }
+  }
+
+  private receiveDialog(event: PiRecord, child: PiProcess, turn: PiTurn): void {
+    if (!isPiDialog(event) || turn.dialogs.has(event.id)) return
+    if (turn.interrupted) {
+      this.cancelDialog(child, event.id)
+      return
+    }
+    const policyRequest = child.policy.approval(event)
+    if (policyRequest) {
+      this.trackDialog(turn, child, event.id, { kind: 'approval' }, event.timeout)
+      turn.events.push({ type: 'approval-request', ...policyRequest })
+      return
+    }
+    const dialog = readPiDialog(event)
+    if (!dialog || (typeof event.timeout === 'number' && event.timeout < 0)) {
+      this.cancelDialog(child, event.id)
+      return
+    }
+    turn.hadDialog = true
+    if (dialog.kind === 'input') {
+      this.trackDialog(turn, child, event.id, { kind: 'input', question: dialog.question }, event.timeout)
+      turn.events.push({ type: 'input-request', requestId: event.id, questions: [dialog.question] })
+      return
+    }
+    const confirmationKey = createHash('sha256').update(JSON.stringify([event.title, event.message])).digest('hex')
+    if (child.confirmed.has(confirmationKey)) {
+      void child.connection.send({ type: 'extension_ui_response', id: event.id, confirmed: true }).catch(() => {})
+      return
+    }
+    this.trackDialog(turn, child, event.id, { kind: 'approval', confirmationKey }, event.timeout)
+    turn.events.push({ type: 'approval-request', requestId: event.id, toolName: dialog.title,
+      args: {}, detail: dialog.detail, choices: piConfirmationChoices })
+  }
+
+  private trackDialog(turn: PiTurn, child: PiProcess, id: string, pending: PendingDialog, timeout: unknown): void {
+    if (typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0) {
+      const delay = Math.min(timeout, 2_147_483_647)
+      pending.expiresAt = Date.now() + delay
+      pending.timer = setTimeout(() => this.expireDialog(turn, child, id), delay)
+    }
+    turn.dialogs.set(id, pending)
+    child.connection.waitForInput(true)
+  }
+
+  private removeDialog(turn: PiTurn, id: string): PendingDialog | undefined {
+    const pending = turn.dialogs.get(id)
+    if (pending) {
+      clearTimeout(pending.timer)
+      turn.dialogs.delete(id)
+      if (!turn.dialogs.size) this.child?.connection.waitForInput(false)
+    }
+    return pending
+  }
+
+  private expireIfLate(turn: PiTurn, child: PiProcess, id: string, pending: PendingDialog): boolean {
+    if (pending.expiresAt === undefined || pending.expiresAt > Date.now()) return false
+    this.expireDialog(turn, child, id)
+    return true
+  }
+
+  private expireDialog(turn: PiTurn, child: PiProcess, id: string): void {
+    const pending = this.removeDialog(turn, id)
+    if (!pending) return
+    this.cancelDialog(child, id)
+    turn.events.push({ type: pending.kind === 'approval' ? 'approval-cancelled' : 'input-cancelled', requestId: id })
+  }
+
+  private cancelDialog(child: PiProcess, id: string): void {
+    void child.connection.send({ type: 'extension_ui_response', id, cancelled: true }).catch(() => {})
   }
 
   private settle(turn: PiTurn, aborted = false): void {
@@ -280,8 +394,10 @@ export class PiSession implements ProviderInstance {
   }
 
   private finish(turn: PiTurn, event?: ProviderEvent): void {
-    for (const requestId of turn.approvals) turn.events.push({ type: 'approval-cancelled', requestId })
-    turn.approvals.clear()
+    for (const requestId of turn.dialogs.keys()) {
+      const pending = this.removeDialog(turn, requestId)
+      turn.events.push({ type: pending?.kind === 'input' ? 'input-cancelled' : 'approval-cancelled', requestId })
+    }
     turn.events.finish(event)
     turn.completion.resolve()
   }

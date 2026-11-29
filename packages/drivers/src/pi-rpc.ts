@@ -17,7 +17,9 @@ interface PendingRequest {
   type: string
   resolve: (data: unknown) => void
   reject: (error: Error) => void
-  timer: ReturnType<typeof setTimeout>
+  timer?: ReturnType<typeof setTimeout>
+  timeoutMs: number
+  interactive: boolean
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -41,6 +43,7 @@ export class PiConnection {
   private partial = ''
   private closed?: Error
   private shutdown?: Promise<void>
+  private waitingForInput = false
 
   constructor(private readonly options: PiConnectionOptions) {
     this.child = spawn(options.binary, options.args, {
@@ -64,20 +67,36 @@ export class PiConnection {
     })
   }
 
-  request(type: string, fields: PiRecord = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
+  request(type: string, fields: PiRecord = {}, timeoutMs = DEFAULT_TIMEOUT_MS, interactive = false): Promise<unknown> {
     if (this.closed) return Promise.reject(this.closed)
     const id = String(++this.nextId)
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`Pi did not answer ${type} in time.`))
-      }, timeoutMs)
-      this.pending.set(id, { type, resolve, reject, timer })
+      const request = { type, resolve, reject, timeoutMs, interactive }
+      this.pending.set(id, request)
+      this.armTimeout(id, request)
       this.send({ ...fields, type, id }).catch((error: Error) => {
         const pending = this.take(id)
         pending?.reject(error)
       })
     })
+  }
+
+  /** Pi can wait for an extension dialog before acknowledging a command. */
+  waitForInput(waiting: boolean): void {
+    if (this.waitingForInput === waiting) return
+    this.waitingForInput = waiting
+    for (const [id, request] of this.pending) {
+      if (!request.interactive) continue
+      clearTimeout(request.timer)
+      this.armTimeout(id, request)
+    }
+  }
+
+  private armTimeout(id: string, request: PendingRequest): void {
+    if (request.interactive && this.waitingForInput) return
+    request.timer = setTimeout(() => {
+      this.take(id)?.reject(new Error(`Pi did not answer ${request.type} in time.`))
+    }, request.timeoutMs)
   }
 
   send(record: PiRecord): Promise<void> {
