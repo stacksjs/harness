@@ -12,6 +12,7 @@ export interface QueuedFollowUp {
   terminalExcerpts?: TerminalExcerpt[]
   codexSelection?: CodexTurnSelection
   modelSelection?: ModelTurnSelection
+  modelName?: string
   freshContext?: true
   steering?: { requestId: string, turnId: number }
   steeringIssue?: Exclude<SteeringOutcome, 'delivered'>

@@ -37,7 +37,6 @@ export class ProviderModelNames {
 
   name(workspace: CatalogWorkspace, kind: DriverKind, account: number | undefined, launch: SavedProviderLaunch | null, model: string | undefined): string | undefined {
     if (!model || !launch) return
-    const name = this.catalogs.get(catalogKey(workspace, kind, account, launch))?.get(model)
-    if (name !== model) return name
+    return this.catalogs.get(catalogKey(workspace, kind, account, launch))?.get(model)
   }
 }

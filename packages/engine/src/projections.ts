@@ -43,6 +43,7 @@ export interface SessionState {
   providerInstanceId?: number
   /** Model override for this session. Empty means the provider's own default. */
   model: string
+  modelName?: string
   codexTurnOptions?: CodexTurnOptions
   reasoningEffort?: string
   kiroAgent?: string
@@ -169,6 +170,7 @@ export interface TurnState {
   contextCompaction?: ProviderCompaction
   liveContextUsage?: ProviderContextUsage
   modelChanged?: boolean
+  modelName?: string
   switchedProvider?: DriverKind
   providerHandoff?: ProviderHandoff
   /** What the user asked. Set once, at `turn.started`. */
@@ -614,6 +616,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         driverKind: p.driverKind,
         ...(p.providerInstanceId !== undefined ? { providerInstanceId: p.providerInstanceId } : {}),
         model: p.model ?? '',
+        ...(p.modelName ? { modelName: p.modelName } : {}),
         ...(p.codexTurnOptions ? { codexTurnOptions: p.codexTurnOptions } : {}),
         ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
         ...(p.kiroAgent ? { kiroAgent: p.kiroAgent } : {}),
@@ -750,6 +753,8 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       if (p.providerInstanceId === undefined) delete session.providerInstanceId
       else session.providerInstanceId = p.providerInstanceId
       session.model = p.model ?? ''
+      if (p.modelName) session.modelName = p.modelName
+      else delete session.modelName
       if (p.codexTurnOptions === undefined) delete session.codexTurnOptions
       else session.codexTurnOptions = p.codexTurnOptions
       if (p.reasoningEffort === undefined) delete session.reasoningEffort
@@ -827,6 +832,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       }
       session.state = 'running'
       delete session.lastError
+      const previousModel = session.model
       if (p.codexSelection) {
         const { model, ...options } = p.codexSelection
         session.model = model
@@ -838,6 +844,10 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         else session.reasoningEffort = p.modelSelection.effort
         if (p.modelSelection.agent !== undefined) session.kiroAgent = p.modelSelection.agent
       }
+      const destination = p.providerHandoff?.to
+      const modelName = p.modelName ?? (destination?.driverKind === session.driverKind && destination.model === session.model ? destination.modelName : undefined)
+      if (modelName) session.modelName = modelName
+      else if (session.model !== previousModel) delete session.modelName
       if (session.navigation?.settledAt || session.navigation?.snoozedUntil) {
         session.navigation.settledAt = null
         session.navigation.snoozedUntil = null
@@ -861,6 +871,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.codexSelection ? { codexSelection: p.codexSelection } : {}),
         ...(p.modelSelection ? { modelSelection: p.modelSelection } : {}),
         ...(p.modelChanged ? { modelChanged: true } : {}),
+        ...(modelName ? { modelName } : {}),
         ...(p.switchedProvider ? { switchedProvider: p.switchedProvider } : {}),
         ...(p.providerHandoff ? { providerHandoff: p.providerHandoff } : {}),
         response: '',

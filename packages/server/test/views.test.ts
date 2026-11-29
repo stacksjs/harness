@@ -1,7 +1,7 @@
 import type { HarnessState, ProfileState, SessionState, TurnState } from '@harness/engine'
 import { describe, expect, it } from 'bun:test'
 import { join } from 'node:path'
-import { emptyState } from '@harness/engine'
+import { apply, emptyState } from '@harness/engine'
 import { searchThreads } from '../src/thread-search'
 import { renderHarnessView, viewProps } from '../src/views'
 
@@ -116,6 +116,29 @@ it('renders both handoff endpoints as text and retains the divider for old turns
     expect(html).not.toContain('<i data-handoff-markup>')
     expect(html).not.toContain('<model>')
     expect(html).not.toContain('alternate-engine-id')
+  }
+  finally { process.chdir(previousCwd) }
+})
+
+it('server-renders a legacy handoff model label as literal text', async () => {
+  const state = stateWith()
+  const modelName = 'Friendly <model> {{ model }}'
+  const created = apply(state, { seq: 1, sessionId: 100, at: 1, commandId: 'legacy-create',
+    payload: { type: 'session.created', workspaceId: 10, driverKind: 'codex' } })
+  const switched = apply(created, { seq: 2, sessionId: 100, at: 2, commandId: 'legacy-switch',
+    payload: { type: 'session.provider-switched', afterTurnId: 0, driverKind: 'pi', model: 'fixture/raw-model', reasoningEffort: 'high' } })
+  const replayed = apply(switched, { seq: 3, sessionId: 100, at: 2, commandId: 'legacy-switch',
+    payload: {
+      type: 'turn.started', turnId: 1, role: 'user', text: 'Continue here.', switchedProvider: 'pi',
+      providerHandoff: { from: { driverKind: 'codex' }, to: { driverKind: 'pi', model: 'fixture/raw-model', modelName } },
+    } })
+  const previousCwd = process.cwd()
+  try {
+    process.chdir(join(import.meta.dir, '../../..'))
+    const html = await renderHarnessView(viewProps(replayed, { sessionId: 100, serverUrl: 'ws://localhost/ws' }))
+    const label = html?.match(/<span[^>]*data-model-picker-label[^>]*>(.*?)<\/span>/su)?.[1]
+    expect(label).toBe('Friendly &lt;model&gt; {<!---->{ model }} · High')
+    expect(html?.match(/<button[^>]*data-model-picker-trigger[^>]*>/su)?.[0]).toContain('aria-describedby="draft-model-label"')
   }
   finally { process.chdir(previousCwd) }
 })

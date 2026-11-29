@@ -100,7 +100,7 @@ function requestedCodexSelection(session: SessionState, selection: CodexTurnSele
   return { model, ...codexTurnOptions }
 }
 
-type TurnSelections = { codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection }
+type TurnSelections = { codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, modelName?: string }
 
 function requestedTurnSelections(session: SessionState, input: TurnSelections): TurnSelections {
   const codexSelection = requestedCodexSelection(session, input.codexSelection)
@@ -131,6 +131,8 @@ function turnStarted(session: SessionState, text: string, selections?: TurnSelec
     ? { model: session.model, ...(session.reasoningEffort === undefined ? {} : { effort: session.reasoningEffort }) } : undefined)
   const modelSelection = requestedModel && requestedModel.agent === undefined && session.kiroAgent !== undefined
     ? { ...requestedModel, agent: session.kiroAgent } : requestedModel
+  const selectedId = codexSelection?.model ?? modelSelection?.model ?? session.model
+  const modelName = selections?.modelName ?? (selectedId === session.model ? session.modelName : undefined)
   const modelChanged = session.turns.length > 0 && (codexSelection
     ? codexSelection.model !== session.model || codexSelection.effort !== session.codexTurnOptions?.effort
       || codexSelection.serviceTier !== session.codexTurnOptions?.serviceTier
@@ -145,6 +147,7 @@ function turnStarted(session: SessionState, text: string, selections?: TurnSelec
     ...(codexSelection ? { codexSelection } : {}),
     ...(modelSelection ? { modelSelection } : {}),
     ...(modelChanged ? { modelChanged: true } : {}),
+    ...(!compaction && modelName && (modelChanged || selectedId !== session.model || modelName !== session.modelName) ? { modelName } : {}),
   }
 }
 
@@ -366,7 +369,7 @@ function approvalDetail(args: unknown): string | undefined {
 }
 
 export function reduce(state: HarnessState, command: Command, envelope: CommandEnvelope, submission?: Extract<InternalCommand, { type: 'thread.composer.submit' }>): AppendableEvent[] {
-  const { attachments, resumeCodexSession, handoffLabels } = submission ?? {}
+  const { attachments, resumeCodexSession, handoffLabels, modelName } = submission ?? {}
   if (command.type === 'thread.composer.submit') {
     return reduce(state, command.intent, envelope, command)
   }
@@ -725,6 +728,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
             driverKind: command.driverKind,
             ...(command.providerInstanceId === undefined ? {} : { providerInstanceId: command.providerInstanceId }),
             ...sessionModel(command),
+            ...(command.model && command.modelName ? { modelName: command.modelName } : {}),
           },
         },
       )
@@ -806,6 +810,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           driverKind: command.driverKind,
           ...(command.providerInstanceId !== undefined ? { providerInstanceId: command.providerInstanceId } : {}),
           ...sessionModel(command),
+          ...(command.model && modelName ? { modelName } : {}),
           ...(command.isolate ? { isolate: true } : {}),
           ...(selection && { worktree: selection }),
           ...(issue && { issue }),
@@ -838,6 +843,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           driverKind: source.driverKind,
           ...(source.providerInstanceId !== undefined ? { providerInstanceId: source.providerInstanceId } : {}),
           ...sessionModel(source),
+          ...(source.modelName ? { modelName: source.modelName } : {}),
           ...(source.isolate ? { isolate: true } : {}),
           forkFrom: { sessionId: source.id, turnId: turn.id, ...(providerSessionId ? { providerSessionId } : {}) },
         },
@@ -1104,9 +1110,10 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           ...(command.providerInstanceId === undefined ? {} : { providerInstanceId: command.providerInstanceId }),
           ...(resumeNative ? { resumeNative: true as const } : {}),
           ...model,
+          ...(handoffLabels?.to.modelName ? { modelName: handoffLabels.to.modelName } : {}),
         } },
         { ...event, payload: {
-          ...turnStarted({ ...session, driverKind: command.driverKind, model: model.model ?? '', codexTurnOptions: model.codexTurnOptions, reasoningEffort: model.reasoningEffort, kiroAgent: model.kiroAgent }, command.text, undefined, undefined, command.freshContext === true, attachments, terminalExcerpts),
+          ...turnStarted({ ...session, driverKind: command.driverKind, model: model.model ?? '', modelName: handoffLabels?.to.modelName, codexTurnOptions: model.codexTurnOptions, reasoningEffort: model.reasoningEffort, kiroAgent: model.kiroAgent }, command.text, undefined, undefined, command.freshContext === true, attachments, terminalExcerpts),
           switchedProvider: command.driverKind,
           providerHandoff: {
             from: { driverKind: session.driverKind, ...handoffLabels?.from, ...(session.model ? { model: session.model } : {}) },
@@ -1137,7 +1144,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const freshContext = command.freshContext === true
       if (freshContext && session.followUps.entries.length)
         throw new InvalidCommand('Queue this message after the existing follow-ups.')
-      const turn = turnStarted(session, command.text, requestedTurnSelections(session, command), undefined, freshContext, attachments, terminalExcerpts)
+      const turn = turnStarted(session, command.text, { ...requestedTurnSelections(session, command), modelName }, undefined, freshContext, attachments, terminalExcerpts)
       const base = { sessionId: session.id, commandId, at }
       if (command.replacesTurnId !== undefined) {
         const active = session.turns.at(-1)
@@ -1200,7 +1207,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         if (isClearCommand(text) || (freshContext && isCompactCommand(text, session.driverKind)))
           throw new InvalidCommand('Write a message to start the fresh provider session.')
         return emit({ type: 'queue.added', entry: {
-          id: commandId, text, ...(attachments?.length ? { attachments } : {}), ...excerptPayload, ...selections, ...(freshContext ? { freshContext: true } : {}),
+          id: commandId, text, ...(attachments?.length ? { attachments } : {}), ...excerptPayload, ...selections, ...(modelName ? { modelName } : {}), ...(freshContext ? { freshContext: true } : {}),
         } })
       }
 

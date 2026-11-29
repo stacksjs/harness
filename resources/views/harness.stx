@@ -108,6 +108,8 @@ export const sessionProviderInstanceId = activeSession?.providerInstanceId ?? nu
 export const promptPlaceholder = 'Message the agent…'
 export const activeSessionId = activeSession ? activeSession.id : 0
 export const initialSessionModel = activeSession?.model || ''
+export const initialSessionModelName = activeSession?.modelName || ''
+export const initialModelPickerLabelHtml = activeSession?.modelPickerLabelHtml || ''
 export const activeCodex = Boolean(activeSessionId && sessionDriver === 'codex')
 export const initialFork = activeSession?.fork || null
 export const sessionPullRequest = activeSession?.pullRequest || null
@@ -220,6 +222,7 @@ defineClientPayload({
   initialIdleCompaction,
   initialSessionError,
   initialSessionModel,
+  initialSessionModelName,
   initialWorktreeSetup,
   initialNavigation,
   initialLinkedIssues,
@@ -4312,6 +4315,8 @@ defineClientPayload({
   const currentDriver = derived(() => activeDriverValue().split(':')[0])
   const appliedModelSelection = state(initialModelSelection)
   const activeModel = state(initialSessionModel)
+  const activeModelName = state(initialSessionModelName)
+  const restoredDraftModelName = state(null)
   const draftProvider = state(activeSessionId ? activeDriverValue() : defaultDriver())
   const draftModel = state(initialSessionModel)
   const draftEffort = state(initialModelSelection?.effort || '')
@@ -4369,16 +4374,22 @@ defineClientPayload({
   }
   const selectedDraftAccount = derived(() => composerProviders().find(account => account.value === draftProvider()))
   const selectedDraftModel = derived(() => selectedDraftAccount()?.models?.find(model => model.id === draftModel()))
+  const namedDraftModel = derived(() => {
+    if (selectedDraftModel()?.name) return selectedDraftModel().name
+    if (draftProvider() === activeDriverValue() && draftModel() === activeModel() && activeModelName()) return activeModelName()
+    const saved = restoredDraftModelName()
+    return saved?.account === draftProvider() && saved?.model === draftModel() ? saved.name : ''
+  })
   const draftPickerLabel = derived(() => {
     if (comparingModels()) return draftModelChoices().map(modelBatchTargetName).join(', ')
     const model = selectedDraftModel()
     const agent = draftIsKiro() && draftAgent() ? selectedDraftAccount()?.agents?.find(row => row.id === draftAgent())?.label || draftAgent() : ''
     const effort = draftEffort()
-    const speed = model?.speedTiers.find(tier => tier.id === draftSpeed())?.name
+    const speed = model?.speedTiers.find(tier => tier.id === draftSpeed())?.name || (draftSpeed() ? pickerEffortLabel(draftSpeed()) : '')
     const modelId = draftModel()
-    const fallbackName = modelId === 'default' && (draftIsKiro() || draftIsPi()) ? DRIVER_LABELS[draftProvider().split(':')[0]] + ' default' : modelId
+    const fallbackName = namedDraftModel() || (modelId === 'default' && (draftIsKiro() || draftIsPi()) ? DRIVER_LABELS[draftProvider().split(':')[0]] + ' default' : modelId)
     return model ? [model.name, agent, effort ? pickerEffortLabel(effort) : '', speed].filter(Boolean).join(' · ')
-      : fallbackName ? [fallbackName, agent, effort ? pickerEffortLabel(effort) : '', draftSpeed()].filter(Boolean).join(' · ')
+      : fallbackName ? [fallbackName, agent, effort ? pickerEffortLabel(effort) : '', speed].filter(Boolean).join(' · ')
         : selectedDraftAccount()?.name || DRIVER_LABELS[draftProvider().split(':')[0]]
   })
 
@@ -6875,6 +6886,9 @@ defineClientPayload({
     const modelSelection = draftModelSelection()
     const provider = !sessionId || pendingProviderSwitch() ? draftProvider() : undefined
     const model = provider ? draftModel() : undefined
+    const displayModel = draftModel() && namedDraftModel()
+      ? { account: draftProvider(), model: draftModel(), name: namedDraftModel() }
+      : undefined
     const worktree = !sessionId && draftWorktreeOptions()
       ? { isolated: draftIsolated(), selection: draftWorktreeSelection() }
       : previous?.worktree
@@ -6882,7 +6896,9 @@ defineClientPayload({
       && JSON.stringify(previous?.worktree) === JSON.stringify(worktree)
     const linkNotice = sharedPromptNotice() || undefined
     if (previous?.text === text && previous.start === start && previous.end === end && previous.direction === direction
-      && sameSelection && previous.linkNotice === linkNotice) return
+      && sameSelection && previous.linkNotice === linkNotice
+      && previous.displayModel?.name === displayModel?.name && previous.displayModel?.account === displayModel?.account
+      && previous.displayModel?.model === displayModel?.model) return
     composerDraft.set({
       text, start, end, direction, createdAt: previous?.createdAt ?? Date.now(),
       ...(previous?.files?.length ? { files: previous.files, upload: previous.upload } : {}),
@@ -6891,6 +6907,7 @@ defineClientPayload({
       ...(codexSelection ? { codexSelection } : {}),
       ...(modelSelection ? { modelSelection } : {}),
       ...(provider ? { provider, model } : {}),
+      ...(displayModel ? { displayModel } : {}),
       ...(worktree ? { worktree } : {}),
       ...(linkNotice ? { linkNotice } : {}),
       ...(previous?.issue ? { issue: previous.issue } : {}),
@@ -7248,6 +7265,9 @@ defineClientPayload({
     }
     if (draftIsCodex() && typeof current.codexSelection?.model === 'string') showDraftModelSelection(current.codexSelection)
     if ((draftIsKiro() || draftIsPi()) && typeof current.modelSelection?.model === 'string') showDraftModelSelection(current.modelSelection)
+    const savedModel = current.displayModel
+    restoredDraftModelName.set(savedModel?.account === draftProvider() && savedModel?.model === draftModel()
+      && typeof savedModel.name === 'string' && savedModel.name.trim() && savedModel.name.length <= 200 ? savedModel : null)
     if (!sessionId && current.worktree && draftProject?.trusted) {
       const selection = current.worktree.selection
       draftIsolated.set(current.worktree.isolated === true)
@@ -8991,6 +9011,7 @@ defineClientPayload({
         const followsActive = draftProvider() === previous && !pendingProviderSwitch()
         activeDriverValue.set(target)
         activeModel.set(payload.model || '')
+        activeModelName.set(payload.modelName || '')
         const selection = { model: payload.model || '', ...(payload.driverKind === 'codex' ? payload.codexTurnOptions : { effort: payload.reasoningEffort, agent: payload.kiroAgent }) }
         if (followsActive || draftProvider() === target) {
           draftProvider.set(target)
@@ -9005,6 +9026,10 @@ defineClientPayload({
           idleCompactionCandidate.set(null)
         }
         const selection = payload.modelSelection || payload.codexSelection
+        const destination = payload.providerHandoff?.to
+        const selectedModel = selection?.model || activeModel()
+        const modelName = payload.modelName || (destination?.driverKind === currentDriver() && destination?.model === selectedModel ? destination.modelName : '')
+        if (modelName || selectedModel !== activeModel()) activeModelName.set(modelName)
         if (selection) {
           const previous = appliedModelSelection()
           if (previous?.model !== selection.model || previous?.serviceTier !== selection.serviceTier)
@@ -9034,7 +9059,7 @@ defineClientPayload({
             automaticCompaction: payload.automaticCompaction === true,
             freshContext: payload.freshContext === true,
             providerSwitch: payload.switchedProvider ? handoffDivider(payload.switchedProvider, payload.providerHandoff, payload.freshContext) : null,
-            modelChange: payload.modelChanged && selection ? modelSelectionLabel(selection) : '',
+            modelChange: payload.modelChanged && selection ? modelSelectionLabel({ ...selection, model: modelName || selection.model }) : '',
             tools: [],
             inputRequests: [],
             hasResponse: false,

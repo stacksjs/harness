@@ -201,7 +201,7 @@ export type InternalCommand =
   | { type: 'thread.queue.advance', sessionId: number }
   | { type: 'thread.compact.idle', sessionId: number, afterTurnId: number }
   | { type: 'thread.queue.hold', sessionId: number }
-  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, path: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
+  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, path: string, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
   | { type: 'thread.message.assistant.delta', sessionId: number, turnId: number, text: string }
   | { type: 'thread.message.assistant.complete', sessionId: number, turnId: number }
   | { type: 'thread.tool.call.begin', sessionId: number, turnId: number, callId: string, toolName: string, args: unknown }
@@ -210,7 +210,7 @@ export type InternalCommand =
   | { type: 'thread.approval.cancel', sessionId: number, approvalId: number }
   | { type: 'thread.input.request', sessionId: number, turnId: number, questions: InputQuestion[] }
   | { type: 'thread.input.cancel', sessionId: number, requestId: string }
-  | { type: 'thread.composer.submit', intent: Extract<ClientCommand, { type: 'session.turn.start' | 'session.queue.add' | 'session.handoff' }>, attachments?: ComposerAttachment[], resumeCodexSession?: true, handoffLabels?: { from: Pick<ProviderHandoff['from'], 'account' | 'modelName'>, to: Pick<ProviderHandoff['to'], 'account' | 'modelName'> } }
+  | { type: 'thread.composer.submit', intent: Extract<ClientCommand, { type: 'session.create' | 'session.turn.start' | 'session.queue.add' | 'session.handoff' }>, modelName?: string, attachments?: ComposerAttachment[], resumeCodexSession?: true, handoffLabels?: { from: Pick<ProviderHandoff['from'], 'account' | 'modelName'>, to: Pick<ProviderHandoff['to'], 'account' | 'modelName'> } }
   | ({ type: 'thread.input.answer', sessionId: number, requestId: string, attachments: QuestionAttachment[] } & InputResponse)
   | { type: 'thread.turn.context-usage', sessionId: number, turnId: number, usage: ProviderContextUsage }
   | { type: 'thread.turn.complete', finalResponse?: string, sessionId: number, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage, handoffDeferredThroughTurnId?: number }

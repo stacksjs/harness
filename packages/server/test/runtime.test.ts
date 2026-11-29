@@ -1182,6 +1182,7 @@ describe('provider handoff', () => {
       harness = await start()
       const expectedId = native ? 'original-native' : 'replacement-native'
       expect(harness.engine.current.sessions.get(sessionId)).toMatchObject({ providerInstanceId: 2, providerSessionId: expectedId, turns: [expect.anything(), expect.objectContaining({ providerHandoff: handoff })] })
+      expect(harness.engine.current.sessions.get(sessionId)?.modelName).toBe(mode === 'shared' ? 'Alternate Catalog Model' : undefined)
       client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
       client.send({ t: 'subscribe', sessionId })
       tell('after-restart', { type: 'session.turn.start', sessionId, text: 'After restart.' })
@@ -1191,6 +1192,59 @@ describe('provider handoff', () => {
     finally {
       client.close()
     }
+  })
+
+  it('replays the accepted Pi labels for creation and a queued selection without a catalog', async () => {
+    const databasePath = join(dir, 'test.sqlite')
+    const workspaceId = derivedId('label-workspace')
+    const sessionId = derivedId('label-session')
+    const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])
+    let catalogReads = 0
+    const resolveDriver = (kind: Driver['kind']): Driver => ({
+      ...driver, kind,
+      async probe(_config, options) {
+        if (kind !== 'pi' || !options?.includeModels) return { status: 'ready' }
+        catalogReads++
+        return { status: 'ready', models: [
+          { id: 'fixture/one', name: 'First display name', isDefault: false, reasoningEfforts: [], speedTiers: [] },
+          { id: 'fixture/two', name: 'Second display name', isDefault: false, reasoningEfforts: [], speedTiers: [] },
+        ] }
+      },
+    })
+    const options = { port, databasePath, resolveDriver }
+    harness = await serve(options)
+    const dispatch = (id: string, command: Command) => harness.engine.dispatch({ id, at: 2, command })
+    await dispatch('label-workspace', { type: 'workspace.register', path: dir, trusted: true })
+    expect((await fetch(`http://127.0.0.1:${port}/drivers?workspace=${workspaceId}&models=1`)).ok).toBe(true)
+    await dispatch('label-session', { type: 'session.create', workspaceId, driverKind: 'pi', model: 'fixture/one' })
+    expect(harness.engine.current.sessions.get(sessionId)?.modelName).toBe('First display name')
+    await dispatch('label-queued', { type: 'session.queue.add', sessionId, text: 'Use the next model.', modelSelection: { model: 'fixture/two', effort: 'high' } })
+    expect(harness.engine.current.sessions.get(sessionId)?.followUps.entries[0]?.modelName).toBe('Second display name')
+
+    harness.stop()
+    harness = await serve(options)
+    expect(harness.engine.current.sessions.get(sessionId)?.modelName).toBe('First display name')
+    const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    const send = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: 10, command } })
+    try {
+      client.send({ t: 'subscribe', sessionId })
+      send('label-dequeue', { type: 'session.queue.send', sessionId, id: 'label-queued' })
+      expect(await client.waitFor('turn.started')).toMatchObject({ modelName: 'Second display name' })
+      expect(await client.waitFor('turn.completed')).toBeTruthy()
+      expect(harness.engine.current.sessions.get(sessionId)?.modelName).toBe('Second display name')
+
+      send('label-unknown', { type: 'session.turn.start', sessionId, text: 'Try an unknown model.', modelSelection: { model: 'fixture/unknown' } })
+      expect(await client.waitFor('turn.started', 3000, event => event.turnId === 2)).toMatchObject({ modelSelection: { model: 'fixture/unknown' } })
+      expect(harness.engine.current.sessions.get(sessionId)?.modelName).toBeUndefined()
+      expect(catalogReads).toBe(1)
+
+      const profileId = harness.engine.current.workspaces.get(workspaceId)!.profileId
+      const scratchCatalog = await fetch(`http://127.0.0.1:${port}/drivers?workspace=0&profile=${profileId}&scope=scratch&models=1`)
+      expect(scratchCatalog.ok).toBe(true)
+      await dispatch('label-scratch', { type: 'session.scratch.create', profileId, label: 'Model label', driverKind: 'pi', model: 'fixture/one' })
+      expect(harness.engine.current.sessions.get(derivedId('label-scratch'))?.modelName).toBe('First display name')
+    }
+    finally { client.close() }
   })
 
   it.each(['resumed', 'missing', 'ambiguous', 'over-capacity', 'changed-model', 'small-window', 'text-window', 'image-window'] as const)('continues a saved account after host restart when the return is %s', async (outcome) => {

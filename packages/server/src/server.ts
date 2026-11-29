@@ -287,6 +287,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (command.providerInstanceId !== undefined && (command.profileId === undefined
           || !savedProviders.find(command.providerInstanceId, command.profileId, command.driverKind)))
           throw new Error('Choose a saved account in this profile with paths that work without a project.')
+        const profileId = command.profileId ?? engine.current.profiles.keys().next().value ?? 0
+        const launch = command.providerInstanceId === undefined ? {} : savedProviders.find(command.providerInstanceId, profileId, command.driverKind)
+        const modelName = providerModelNames.name({ id: 0, profileId, path: tmpdir() }, command.driverKind, command.providerInstanceId, launch, command.model)
         return {
           type: 'thread.scratch.create',
           profileId: command.profileId,
@@ -294,6 +297,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           path: scratchWorkspacePath(scratchDirectory, envelope.id, command.label),
           ...(command.providerInstanceId === undefined ? {} : { providerInstanceId: command.providerInstanceId }),
           ...(command.model ? { model: command.model } : {}),
+          ...(modelName ? { modelName } : {}),
           ...(command.codexTurnOptions === undefined ? {} : { codexTurnOptions: command.codexTurnOptions }),
           ...(command.reasoningEffort === undefined ? {} : { reasoningEffort: command.reasoningEffort }),
           ...(command.kiroAgent === undefined ? {} : { kiroAgent: command.kiroAgent }),
@@ -307,17 +311,24 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (!workspace || !savedProviders.find(command.providerInstanceId, workspace.profileId, command.driverKind, workspace.path))
           throw new Error('The selected provider account is unavailable for this project.')
       }
-      if (command.type === 'session.create' && command.issue !== undefined) {
-        const issue = issueReference(command.issue)
+      if (command.type === 'session.create') {
         const workspace = engine.current.workspaces.get(command.workspaceId)
-        if (!issue || !workspace?.trusted || workspace.scratch)
-          throw new Error('This issue needs a matching trusted project. Remove the issue link to continue without it.')
-        const signal = AbortSignal.timeout(10_000)
-        const repositories = issue.tracker === 'github' ? await trustedGitHubRepositories([workspace], workspace.profileId, signal)
-          : await trustedIssueRepositories([workspace], workspace.profileId, signal)
-        if (!repositories.has(issueRepositoryKey(issue)))
-          throw new Error('This issue belongs to a different repository. Remove the issue link to continue without it.')
-        return { ...command, issue }
+        let intent = command
+        if (command.issue !== undefined) {
+          const issue = issueReference(command.issue)
+          if (!issue || !workspace?.trusted || workspace.scratch)
+            throw new Error('This issue needs a matching trusted project. Remove the issue link to continue without it.')
+          const signal = AbortSignal.timeout(10_000)
+          const repositories = issue.tracker === 'github' ? await trustedGitHubRepositories([workspace], workspace.profileId, signal)
+            : await trustedIssueRepositories([workspace], workspace.profileId, signal)
+          if (!repositories.has(issueRepositoryKey(issue)))
+            throw new Error('This issue belongs to a different repository. Remove the issue link to continue without it.')
+          intent = { ...command, issue }
+        }
+        const launch = workspace && command.providerInstanceId !== undefined
+          ? savedProviders.find(command.providerInstanceId, workspace.profileId, command.driverKind, workspace.path) : {}
+        const modelName = workspace?.trusted && providerModelNames.name(workspace, command.driverKind, command.providerInstanceId, launch, command.model)
+        return modelName ? { type: 'thread.composer.submit', intent, modelName } : intent
       }
       if (command.type === 'session.fork') {
         const source = engine.current.sessions.get(command.sessionId)
@@ -333,10 +344,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       }
       if (command.type === 'session.turn.start' || command.type === 'session.queue.add' || command.type === 'session.handoff') {
         let resumeCodexSession = false
+        let modelName: string | undefined
         let handoffLabels: Extract<InternalCommand, { type: 'thread.composer.submit' }>['handoffLabels']
+        const session = engine.current.sessions.get(command.sessionId)
+        const workspace = session && engine.current.workspaces.get(session.workspaceId)
         if (command.type === 'session.handoff') {
-          const session = engine.current.sessions.get(command.sessionId)
-          const workspace = session && engine.current.workspaces.get(session.workspaceId)
           if (session && workspace?.trusted) {
             const launch = (kind: DriverKind, id?: number) => id === undefined ? {} : savedProviders.find(id, workspace.profileId, kind, workspace.path)
             const source = launch(session.driverKind, session.providerInstanceId)
@@ -347,19 +359,28 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               return { ...(account ? { account } : {}), ...(modelName ? { modelName } : {}) }
             }
             const from = labels(session.driverKind, session.providerInstanceId, session.model, source)
+            if (!from.modelName && session.modelName) from.modelName = session.modelName
             const to = labels(command.driverKind, command.providerInstanceId, command.model, target)
             if (from.account || from.modelName || to.account || to.modelName) handoffLabels = { from, to }
             if (command.driverKind === 'codex' && session.driverKind === 'codex' && session.providerSessionId && !command.freshContext && source && target)
               resumeCodexSession = await sameCodexSessionHome(source, target, workspace.path)
           }
         }
-        if (command.uploads !== undefined || resumeCodexSession || handoffLabels) {
+        else if (session && workspace?.trusted) {
+          const { driverKind, providerInstanceId } = session
+          const launch = providerInstanceId === undefined ? {} : savedProviders.find(providerInstanceId, workspace.profileId, driverKind, workspace.path)
+          const model = command.codexSelection?.model ?? command.modelSelection?.model
+            ?? (command.type === 'session.turn.start' ? session.model : undefined)
+          modelName = providerModelNames.name(workspace, driverKind, providerInstanceId, launch, model)
+        }
+        if (command.uploads !== undefined || resumeCodexSession || handoffLabels || modelName) {
           const files = command.uploads === undefined ? undefined
             : await composerAttachments.resolve(command.uploads, command.sessionId, attachmentOwners.get(envelope) ?? 'local')
           return {
             type: 'thread.composer.submit', intent: command, attachments: files,
             ...(resumeCodexSession ? { resumeCodexSession: true } : {}),
             ...(handoffLabels ? { handoffLabels } : {}),
+            ...(modelName ? { modelName } : {}),
           }
         }
       }
@@ -2534,8 +2555,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const accountProjectPath = workspace?.trusted ? workspace.path : undefined
         const workspacePath = workspace?.trusted && !workspace.scratch ? workspace.path : tmpdir()
         const includeModels = url.searchParams.get('models') === '1'
-        const catalogWorkspace = includeModels && workspace?.trusted
-          ? { id: workspace.id, profileId: workspace.profileId, path: workspace.path } : undefined
+        const catalogWorkspace = includeModels
+          ? workspace?.trusted ? workspace : scratchDraft ? { id: 0, profileId: profile?.id ?? 0, path: workspacePath } : undefined
+          : undefined
         const refresh = includeModels && url.searchParams.get('refresh') === 'kiro'
         const includeUsage = url.searchParams.get('usage') === '1'
         const hostPrivileges = canUseHostPrivileges(request, url)

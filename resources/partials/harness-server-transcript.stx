@@ -14,7 +14,7 @@
         @endif
       </p>
     @endif
-    @if(turn.modelChange)<p data-model-change class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Switched to {{ turn.modelChange }}</p>@endif
+    @if(turn.modelChangeHtml)<p data-model-change class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Switched to {!! turn.modelChangeHtml !!}</p>@endif
     @if(turn.freshContext)<p data-fresh-context class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>@endif
     @if(!turn.automaticCompaction)<div class="sr-only">You</div>@endif
     @if(turn.automaticCompaction)<p data-automatic-compaction class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>@endif
@@ -176,7 +176,7 @@
         @endif
       </p>
     @endif
-    @if(liveTurn.modelChange)<p data-model-change class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Switched to {{ liveTurn.modelChange }}</p>@endif
+    @if(liveTurn.modelChangeHtml)<p data-model-change class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">Switched to {!! liveTurn.modelChangeHtml !!}</p>@endif
     @if(liveTurn.freshContext)<p data-fresh-context class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>@endif
     @if(!liveTurn.automaticCompaction)<div class="sr-only">You</div>@endif
     @if(liveTurn.automaticCompaction)<p data-automatic-compaction class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>@endif

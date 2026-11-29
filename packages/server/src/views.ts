@@ -287,6 +287,11 @@ export function viewProps(state: HarnessState, options: {
           // in the composer's picker, so switching has a visible ground truth.
           driverKind: active.driverKind,
           model: active.model,
+          modelName: active.modelName,
+          modelPickerLabelHtml: active.modelName ? escapeTranscriptText(modelSelectionLabel({
+            model: active.modelName,
+            ...(active.driverKind === 'codex' ? active.codexTurnOptions : { effort: active.reasoningEffort, agent: active.kiroAgent }),
+          })) : undefined,
           codexTurnOptions: active.codexTurnOptions,
           reasoningEffort: active.reasoningEffort,
           kiroAgent: active.kiroAgent,
@@ -329,7 +334,8 @@ export function viewProps(state: HarnessState, options: {
               ...(handoff ? { providerSwitch: {
                 title: handoff.title, fromHtml: escapeTranscriptText(handoff.from), toHtml: escapeTranscriptText(handoff.to),
               } } : {}),
-              modelChange: turn.modelChanged && selection ? modelSelectionLabel(selection) : undefined,
+              modelChangeHtml: turn.modelChanged && selection
+                ? escapeTranscriptText(modelSelectionLabel({ ...selection, model: turn.modelName ?? selection.model })) : undefined,
               steerable: turn.steerable === true,
               canReplaceWithImage: turn.canReplaceWithImage === true,
               steered: (turn.steered ?? []).map(message => ({ ...message, terminalExcerpts: (message.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })) })),
