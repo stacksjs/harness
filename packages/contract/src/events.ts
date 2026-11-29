@@ -1,3 +1,4 @@
+import type { ProviderHandoff } from './provider-handoff'
 /**
  * The event surface — what actually happened, in order.
  *
@@ -118,7 +119,7 @@ export type EventPayload =
   | { type: 'turn.rewind-requested', turnId: number, operation: string, point: ConversationRewindPoint, checkpointId?: number }
   | { type: 'turn.rewind-provider-confirmed', operation: string }
   | { type: 'turn.rewind-settled', operation: string, outcome: 'rewound' | 'unchanged' | 'uncertain', message?: string }
-  | { type: 'turn.started', turnId: number, role: 'user' | 'assistant', text?: string, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[], queuedId?: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, modelChanged?: boolean, switchedProvider?: DriverKind, compaction?: true, automaticCompaction?: true, freshContext?: true, replacesTurnId?: number }
+  | { type: 'turn.started', turnId: number, role: 'user' | 'assistant', text?: string, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[], queuedId?: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, modelChanged?: boolean, switchedProvider?: DriverKind, providerHandoff?: ProviderHandoff, compaction?: true, automaticCompaction?: true, freshContext?: true, replacesTurnId?: number }
   | { type: 'queue.added', entry: QueuedFollowUp }
   | { type: 'queue.edited', id: string, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'queue.removed', id: string }

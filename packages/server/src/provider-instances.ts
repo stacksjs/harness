@@ -68,7 +68,7 @@ function launchConfig(row: ProviderRow, workspacePath?: string): SavedProviderLa
   }
 }
 
-function providerSettings(row: ProviderRow): { name?: unknown, chatGptClientId?: unknown, codexSharedHome?: unknown, kiroCredentialId?: unknown } {
+function providerSettings(row: Pick<ProviderRow, 'config'>): { name?: unknown, chatGptClientId?: unknown, codexSharedHome?: unknown, kiroCredentialId?: unknown } {
   try {
     const parsed = JSON.parse(row.config ?? '{}')
     return parsed && typeof parsed === 'object' ? parsed : {}
@@ -78,7 +78,7 @@ function providerSettings(row: ProviderRow): { name?: unknown, chatGptClientId?:
   }
 }
 
-function accountName(row: ListedProviderRow): string {
+function accountName(row: Pick<ListedProviderRow, 'config' | 'id'>): string {
   const { name } = providerSettings(row)
   if (typeof name === 'string' && name.trim()) return name.trim().slice(0, 80)
   return `Account ${row.id}`
@@ -125,6 +125,14 @@ export class SavedProviderInstances {
        WHERE id = ? AND profile_id = ? AND driver_kind = ?`,
     ).get(instanceId, profileId, driver)
     return row ? launchConfig(row, workspacePath) : null
+  }
+
+  name(instanceId: number | undefined, profileId: number, driver: DriverKind): string | undefined {
+    if (instanceId === undefined) return
+    const row = this.table()?.query<Pick<ListedProviderRow, 'config' | 'id'>, [number, number, DriverKind]>(
+      'SELECT id, config FROM provider_instances WHERE id = ? AND profile_id = ? AND driver_kind = ?',
+    ).get(instanceId, profileId, driver)
+    return row ? accountName(row) : undefined
   }
 
   list(profileId: number, workspacePath?: string): Array<{ id: number, kind: DriverKind, name: string, launch: SavedProviderLaunch }> {

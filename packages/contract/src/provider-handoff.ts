@@ -1,0 +1,32 @@
+import type { DriverKind } from './commands'
+
+interface HandoffEndpoint {
+  driverKind: DriverKind
+  account?: string
+  model?: string
+}
+
+/** The provider selections recorded when this exchange started. */
+export interface ProviderHandoff {
+  from: HandoffEndpoint
+  to: HandoffEndpoint
+}
+
+const providerNames: Record<DriverKind, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  cursor: 'Cursor',
+  grok: 'Grok',
+  kiro: 'Kiro',
+  opencode: 'OpenCode',
+  pi: 'Pi',
+}
+
+function endpointLabel({ driverKind, account, model }: HandoffEndpoint): string {
+  return [providerNames[driverKind] ?? driverKind, account, model === 'default' ? undefined : model].filter(Boolean).join(' · ')
+}
+
+export function handoffDivider(driverKind: DriverKind, handoff?: ProviderHandoff, freshContext = false) {
+  if (!handoff) return { title: 'Continued with ' + (providerNames[driverKind] ?? driverKind), from: '', to: '' }
+  return { title: freshContext ? 'Provider switch' : 'Context handoff', from: endpointLabel(handoff.from), to: endpointLabel(handoff.to) }
+}

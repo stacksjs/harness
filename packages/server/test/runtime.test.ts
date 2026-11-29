@@ -1002,8 +1002,8 @@ describe('provider handoff', () => {
       using db = new Database(databasePath)
       db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT)')
       const add = db.query("INSERT INTO provider_instances VALUES (?, ?, 'codex', NULL, ?, ?)")
-      add.run(1, profileId, './first', JSON.stringify({ codexSharedHome: shared }))
-      add.run(2, profileId, './second', JSON.stringify({ codexSharedHome: mode === 'separate' ? separate : shared }))
+      add.run(1, profileId, './first', JSON.stringify({ name: 'Original <account>', codexSharedHome: shared }))
+      add.run(2, profileId, './second', JSON.stringify({ name: 'Alternate & team', codexSharedHome: mode === 'separate' ? separate : shared }))
     }
     const calls: Array<{ home?: string, input: StartTurnInput }> = []
     const { driver } = fakeDriver([])
@@ -1028,23 +1028,28 @@ describe('provider handoff', () => {
     await send('switch-profile', { type: 'profile.create', name: 'Accounts' })
     await send('switch-workspace', { type: 'workspace.add', profileId, path: dir })
     await send('switch-trust', { type: 'workspace.trust', workspaceId, trusted: true })
-    await send('switch-session', { type: 'session.create', workspaceId, driverKind: 'codex', providerInstanceId: 1 })
+    await send('switch-session', { type: 'session.create', workspaceId, driverKind: 'codex', providerInstanceId: 1, model: 'source-model' })
     let client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
     const tell = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: 10, command } })
     const completed = (turnId: number) => client.waitFor('turn.completed', 3000, event => event.turnId === turnId)
-    const forgedMode = { resumeCodexSession: true }
+    const forgedMode = { resumeCodexSession: true, handoffAccounts: { from: 'Forged origin', to: 'Forged destination' } }
+    const handoff = {
+      from: { driverKind: 'codex', account: 'Original <account>', model: 'source-model' },
+      to: { driverKind: 'codex', account: 'Alternate & team', model: 'target-model' },
+    }
     try {
       client.send({ t: 'subscribe', sessionId })
       tell('before-switch', { type: 'session.turn.start', sessionId, text: 'Original prompt.' })
       expect(await completed(1)).toBeTruthy()
       tell('switch-account', {
-        type: 'session.handoff', sessionId, driverKind: 'codex', providerInstanceId: 2, afterTurnId: 1, text: 'Switch accounts.',
+        type: 'session.handoff', sessionId, driverKind: 'codex', providerInstanceId: 2, model: 'target-model', afterTurnId: 1, text: 'Switch accounts.',
         ...(mode === 'fresh' ? { freshContext: true } : {}),
         ...forgedMode,
       })
       const switched = await client.waitFor('session.provider-switched')
       expect(switched).toMatchObject({ providerInstanceId: 2 })
       expect(switched?.resumeNative).toBe(native ? true : undefined)
+      expect(await client.waitFor('turn.started', 3000, event => event.turnId === 2)).toMatchObject({ providerHandoff: handoff })
       expect(await completed(2)).toBeTruthy()
       expect(calls[1]?.home).toBe(join(dir, 'second'))
       expect(calls[1]?.input.providerSessionId).toBe(native ? 'original-native' : undefined)
@@ -1053,9 +1058,13 @@ describe('provider handoff', () => {
 
       client.close()
       harness.stop()
+      {
+        using db = new Database(databasePath)
+        db.query("UPDATE provider_instances SET config = json_set(config, '$.name', ?) WHERE id = 2").run('Renamed account')
+      }
       harness = await start()
       const expectedId = native ? 'original-native' : 'replacement-native'
-      expect(harness.engine.current.sessions.get(sessionId)).toMatchObject({ providerInstanceId: 2, providerSessionId: expectedId })
+      expect(harness.engine.current.sessions.get(sessionId)).toMatchObject({ providerInstanceId: 2, providerSessionId: expectedId, turns: [expect.anything(), expect.objectContaining({ providerHandoff: handoff })] })
       client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
       client.send({ t: 'subscribe', sessionId })
       tell('after-restart', { type: 'session.turn.start', sessionId, text: 'After restart.' })

@@ -6,7 +6,7 @@
  * identical state rather than a similar one.
  */
 
-import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, ModelTurnSelection, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
+import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, InternalCommand, ModelTurnSelection, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
 import { acceptedClaudeAccountCompaction, acceptedSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isCompactCommand, maximumThreadSnooze, offeredToolApproval, projectSettingsDelta, sameIssue, settingsDelta, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
 import { activeThreadOrder, checkpointReviewRepositories, conversationRewindPoint, forkResponsePoint, inactivityDeadline, isTurnActive, isolatedRewindScope, isVisiblePin, modelFavoriteIndex, profilePinnedThreads, providerConversation, sharesCheckout, threadShelf, workspaceSettings } from './projections'
 import { claudeIdleCompaction, effectiveClaudeCompaction } from './idle-compaction'
@@ -365,9 +365,10 @@ function approvalDetail(args: unknown): string | undefined {
   return detail
 }
 
-export function reduce(state: HarnessState, command: Command, envelope: CommandEnvelope, attachments?: ComposerAttachment[], resumeCodexSession?: true): AppendableEvent[] {
+export function reduce(state: HarnessState, command: Command, envelope: CommandEnvelope, submission?: Extract<InternalCommand, { type: 'thread.composer.submit' }>): AppendableEvent[] {
+  const { attachments, resumeCodexSession, handoffAccounts } = submission ?? {}
   if (command.type === 'thread.composer.submit') {
-    return reduce(state, command.intent, envelope, command.attachments, command.resumeCodexSession)
+    return reduce(state, command.intent, envelope, command)
   }
   if ('text' in command && (attachments !== undefined || ('terminalExcerpts' in command && command.terminalExcerpts?.length))) {
     const driverKind = 'driverKind' in command ? command.driverKind : 'sessionId' in command ? state.sessions.get(command.sessionId)?.driverKind : undefined
@@ -1107,6 +1108,10 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         { ...event, payload: {
           ...turnStarted({ ...session, driverKind: command.driverKind, model: model.model ?? '', codexTurnOptions: model.codexTurnOptions, reasoningEffort: model.reasoningEffort, kiroAgent: model.kiroAgent }, command.text, undefined, undefined, command.freshContext === true, attachments, terminalExcerpts),
           switchedProvider: command.driverKind,
+          providerHandoff: {
+            from: { driverKind: session.driverKind, ...(handoffAccounts?.from ? { account: handoffAccounts.from } : {}), ...(session.model ? { model: session.model } : {}) },
+            to: { driverKind: command.driverKind, ...(handoffAccounts?.to ? { account: handoffAccounts.to } : {}), ...(model.model ? { model: model.model } : {}) },
+          },
         } },
       ]
     }

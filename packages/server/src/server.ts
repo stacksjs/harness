@@ -331,20 +331,30 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       }
       if (command.type === 'session.turn.start' || command.type === 'session.queue.add' || command.type === 'session.handoff') {
         let resumeCodexSession = false
-        if (command.type === 'session.handoff' && command.driverKind === 'codex' && !command.freshContext) {
+        let handoffAccounts: { from?: string, to?: string } | undefined
+        if (command.type === 'session.handoff') {
           const session = engine.current.sessions.get(command.sessionId)
           const workspace = session && engine.current.workspaces.get(session.workspaceId)
-          if (workspace?.trusted && session?.driverKind === 'codex' && session.providerSessionId) {
-            const launch = (id: number | undefined) => id === undefined ? {} : savedProviders.find(id, workspace.profileId, 'codex', workspace.path)
-            const source = launch(session.providerInstanceId)
-            const target = launch(command.providerInstanceId)
-            if (source && target) resumeCodexSession = await sameCodexSessionHome(source, target, workspace.path)
+          if (session && workspace?.trusted) {
+            const from = savedProviders.name(session.providerInstanceId, workspace.profileId, session.driverKind)
+            const to = savedProviders.name(command.providerInstanceId, workspace.profileId, command.driverKind)
+            if (from || to) handoffAccounts = { from, to }
+            if (command.driverKind === 'codex' && session.driverKind === 'codex' && session.providerSessionId && !command.freshContext) {
+              const launch = (id: number | undefined) => id === undefined ? {} : savedProviders.find(id, workspace.profileId, 'codex', workspace.path)
+              const source = launch(session.providerInstanceId)
+              const target = launch(command.providerInstanceId)
+              if (source && target) resumeCodexSession = await sameCodexSessionHome(source, target, workspace.path)
+            }
           }
         }
-        if (command.uploads !== undefined || resumeCodexSession) {
+        if (command.uploads !== undefined || resumeCodexSession || handoffAccounts) {
           const files = command.uploads === undefined ? undefined
             : await composerAttachments.resolve(command.uploads, command.sessionId, attachmentOwners.get(envelope) ?? 'local')
-          return { type: 'thread.composer.submit', intent: command, attachments: files, ...(resumeCodexSession ? { resumeCodexSession: true } : {}) }
+          return {
+            type: 'thread.composer.submit', intent: command, attachments: files,
+            ...(resumeCodexSession ? { resumeCodexSession: true } : {}),
+            ...(handoffAccounts ? { handoffAccounts } : {}),
+          }
         }
       }
       if (command.type !== 'workspace.register') return command

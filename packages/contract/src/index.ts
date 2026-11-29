@@ -50,3 +50,6 @@ export { githubIssueReference, githubIssueUrl, gitLabProject, issueReference, is
 
 export { MAX_TERMINAL_EXCERPT_CHARS, terminalExcerptLabel, textWithTerminalExcerpts, validTerminalExcerpts } from './terminal-excerpts'
 export type { TerminalExcerpt } from './terminal-excerpts'
+
+export type { ProviderHandoff } from './provider-handoff'
+export { handoffDivider } from './provider-handoff'

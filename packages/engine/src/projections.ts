@@ -6,7 +6,7 @@
  * states, and the whole reason for keeping a log evaporates.
  */
 
-import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderCompaction, ProviderContextUsage, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
+import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
 import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
@@ -170,6 +170,7 @@ export interface TurnState {
   liveContextUsage?: ProviderContextUsage
   modelChanged?: boolean
   switchedProvider?: DriverKind
+  providerHandoff?: ProviderHandoff
   /** What the user asked. Set once, at `turn.started`. */
   prompt: string
   attachments?: ComposerAttachment[]
@@ -861,6 +862,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.modelSelection ? { modelSelection: p.modelSelection } : {}),
         ...(p.modelChanged ? { modelChanged: true } : {}),
         ...(p.switchedProvider ? { switchedProvider: p.switchedProvider } : {}),
+        ...(p.providerHandoff ? { providerHandoff: p.providerHandoff } : {}),
         response: '',
         toolCalls: [],
         tokensIn: 0,
