@@ -1674,6 +1674,19 @@ defineClientPayload({
       @endif
 
       </section>
+      <section :hidden="settingsSelection() !== 'about'" data-settings-pane>
+        <h3 data-workspace-focus-target data-settings-section="about" tabindex="-1">About</h3>
+        <div class="max-w-prose">
+          <h4 class="mb-2 font-medium text-sm">Legal</h4>
+          <div class="flex flex-wrap gap-3 items-center justify-between py-2">
+            <div>
+              <p class="m-0 font-medium text-sm">Open source licenses</p>
+              <p class="mt-1 mb-0 text-xs text-neutral-600 dark:text-neutral-300">License and attribution notices for installed dependencies.</p>
+            </div>
+            <a href="/settings/about/licenses" @click="prepareLicenseLink" class="inline-flex items-center px-3 min-h-11 font-medium text-xs whitespace-nowrap hover:bg-black/5 dark:hover:bg-white/10 border border-black/15 rounded-lg dark:border-white/20">View licenses</a>
+          </div>
+        </div>
+      </section>
       <section :hidden="settingsSelection() !== 'archived'" data-settings-pane>
       <h3 data-workspace-focus-target data-settings-section="archived" tabindex="-1">Archived threads</h3>
       @if(archivedThreads.length)
@@ -5387,6 +5400,14 @@ defineClientPayload({
       : page.pathname + page.search + page.hash
     const query = new URLSearchParams({ from, tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
     link.href = '/usage?' + query
+  }
+
+  function prepareLicenseLink(event) {
+    const link = event.currentTarget
+    const page = new URL(link.ownerDocument.URL)
+    const from = page.pathname.startsWith('/settings/') ? page.searchParams.get('from') || '/'
+      : page.pathname + page.search + page.hash
+    link.href = '/settings/about/licenses?' + new URLSearchParams({ from })
   }
 
   function settingsLocation() {

@@ -62,6 +62,7 @@ import { ProviderModelNames } from './provider-model-names'
 import { kiroCredentialDirectory, KiroCredentialStore, respondKiroAccounts } from './kiro-accounts'
 import { ProviderRuntime, releaseWorktrees, sessionWorkspacePath, worktreesOfProfile } from './runtime'
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
+import { licenseCatalogView, readLicenseCatalog } from './open-source-licenses'
 import { settingsSection, workspaceReturn } from './settings-location'
 import { usageWorkspace } from './usage'
 import type { HistoryProvider, NativeUsageFeed } from './native-usage'
@@ -1546,6 +1547,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
    * requests, but neither they nor their output belong to the next revision.
    */
   let stateRev = 0
+  let licenseCatalog: ReturnType<typeof readLicenseCatalog> | undefined
   const renderCache = new Map<string, string>()
   const pendingRenders = new Map<string, Promise<string | null>>()
   const RENDER_CACHE_CAP = 16
@@ -3107,6 +3109,23 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           .then(view => renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-usage.stx'), view))
           .then(html => new Response(html, { headers }))
           .catch(() => new Response('Could not load usage.', { status: 503, headers }))
+      }
+
+      if (url.pathname === '/settings/about/licenses') {
+        const headers = { 'cache-control': 'private, no-store', 'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' }
+        if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403, headers })
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+        srv.timeout(request, 30)
+        try {
+          licenseCatalog ??= readLicenseCatalog(process.cwd())
+          const view = await licenseCatalogView(await licenseCatalog, url.searchParams)
+          const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-licenses.stx'), view)
+          return new Response(html, { status: view.missing ? 404 : 200, headers })
+        }
+        catch {
+          return new Response('Could not load open source licenses.', { status: 503, headers })
+        }
       }
 
       const settings = settingsSection(url.pathname)

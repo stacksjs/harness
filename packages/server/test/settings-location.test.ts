@@ -9,6 +9,7 @@ describe('workspace settings routes', () => {
     expect(settingsSection('/settings/chat')).toBe('chat')
     expect(settingsSection('/settings/projects')).toBe('projects')
     expect(settingsSection('/settings/archived')).toBe('archived')
+    expect(settingsSection('/settings/about')).toBe('about')
     expect(settingsSection('/settings/not-a-section')).toBeNull()
   })
 
