@@ -12,7 +12,9 @@ test('terminal toolbar modifiers encode control bytes and modified arrows', () =
   expect(encodeTerminalModifier('\x1b[C', 'meta', false)).toBe('\x1b[1;3C')
   expect(encodeTerminalModifier('f', 'meta', false)).toBe('\x1bf')
   expect(encodeTerminalModifier('é終', 'meta', true)).toBe('é終')
-  expect(encodeTerminalModifier('\r', 'meta', false)).toBe('\r')
+  for (const key of ['\r', '\t', '\x1b', '\x7f']) {
+    expect(encodeTerminalModifier(key, 'meta', false)).toBe('\x1b' + key)
+  }
 })
 
 test('terminal paste uses Cmd+V on a Mac host and Ctrl+V on other hosts', () => {

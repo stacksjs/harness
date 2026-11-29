@@ -70,7 +70,7 @@ type TerminalInputModifier = 'ctrl' | 'meta'
 export function encodeTerminalModifier(data: string, modifier: TerminalInputModifier, hostIsMac: boolean): string | null {
   if (data.toLowerCase() === 'v' && modifier === (hostIsMac ? 'meta' : 'ctrl')) return null
   if (/^\x1B\[[A-D]$/.test(data)) return '\x1B[1;' + (modifier === 'ctrl' ? '5' : '3') + data[2]
-  if (modifier === 'meta' && [...data].length === 1 && data >= ' ' && data !== '\x7f') return '\x1B' + data
+  if (modifier === 'meta' && [...data].length === 1) return '\x1B' + data
   if (modifier === 'ctrl' && /^[a-z@[-_]$/i.test(data)) return String.fromCharCode(data.toUpperCase().charCodeAt(0) & 31)
   if (modifier === 'ctrl' && data === '?') return '\x7f'
   return data
