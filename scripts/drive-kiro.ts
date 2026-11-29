@@ -6,7 +6,7 @@
  */
 import { Database } from 'bun:sqlite'
 import { strict as assert } from 'node:assert'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, webkit } from 'playwright-core'
@@ -22,6 +22,7 @@ const workspacePath = join(root, 'fixture-project')
 const defaultHome = join(root, 'default-home')
 const readyHome = join(root, 'work-home')
 const scratchDirectory = join(realpathSync(root), 'scratch')
+const credentialDirectory = join(root, 'kiro-credentials')
 const dbPath = join(root, 'test.sqlite')
 process.once('exit', () => rmSync(root, { force: true, recursive: true }))
 {
@@ -30,7 +31,8 @@ process.once('exit', () => rmSync(root, { force: true, recursive: true }))
   db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
   db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
   db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
-  db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT)')
+  db.exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, name TEXT)')
+  db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT, status TEXT)')
 }
 for (const folder of [workspacePath, defaultHome, readyHome]) mkdirSync(folder)
 writeFileSync(join(defaultHome, 'account.json'), JSON.stringify('signed-out'))
@@ -50,14 +52,22 @@ const readyAccount = {
 }
 writeFileSync(join(readyHome, 'account.json'), JSON.stringify(readyAccount))
 const binary = join(root, 'kiro-cli')
-writeFileSync(binary, '#!' + process.execPath + '\n' + kiroCliFixture, { mode: 0o755 })
+const alphaKey = 'fixture-kiro-secret-alpha'
+const betaKey = 'fixture-kiro-secret-beta'
+const rotatedKey = 'fixture-kiro-secret-rotated'
+const kiroKeyFixtures = Object.fromEntries([[alphaKey, 'Alpha'], [betaKey, 'Beta'], [rotatedKey, 'Rotated']].map(([key, label]) => [
+  key, { label, default_model: 'auto', models: [{ model_id: 'auto', model_name: label + ' model' }] },
+]))
+writeFileSync(binary, '#!' + process.execPath + '\nconst kiroKeyFixtures = ' + JSON.stringify(kiroKeyFixtures) + '\n' + kiroCliFixture, { mode: 0o755 })
 const driver: Driver = {
   ...KiroDriver,
   probe: (config, options) => KiroDriver.probe({ ...config, binaryPath: config.binaryPath ?? binary, home: config.home ?? defaultHome }, options),
+  create: config => KiroDriver.create({ ...config, binaryPath: config.binaryPath ?? binary, home: config.home ?? defaultHome }),
 }
 const hostOptions: ServeOptions = {
   databasePath: dbPath,
   scratchDirectory,
+  kiroCredentialDirectory: credentialDirectory,
   resolveDriver: kind => kind === 'kiro' ? driver : null,
 }
 let host = await serve({ port: 0, ...hostOptions })
@@ -448,8 +458,134 @@ try {
   await picker.getByRole('button', { name: 'Refresh Kiro agents', exact: true }).click()
   await agent.locator('option[value="plan"]').waitFor({ state: 'detached' })
   assert.equal(await agent.locator('option:checked').textContent(), 'Agent unavailable')
+  const keyOrigin = 'http://127.0.0.1:' + host.server.port
+  const providerSettings = new URL('/settings/providers', keyOrigin)
+  providerSettings.searchParams.set('from', '/s/' + sessionId)
+  const endpoint = new URL('/providers/kiro-key', keyOrigin)
+  endpoint.searchParams.set('profile', String(profile))
+  const keyRequest = (method: string, target: URL, body?: object, origin = keyOrigin) =>
+    fetch(target, { method, headers: { origin, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
+  await page.goto(providerSettings.href)
+  const newKeyAccount = page.getByRole('button', { name: 'Add API key account', exact: true })
+  const keyField = page.getByLabel('Kiro API key', { exact: true })
+  await newKeyAccount.click()
+  await page.getByLabel('Account name', { exact: true }).fill('Review')
+  await shot('kiro-key-form-phone')
+  await keyField.fill(alphaKey)
+  await page.getByRole('button', { name: 'Save key', exact: true }).click()
+  const replaceKey = page.getByRole('button', { name: 'Replace key for Kiro · Review', exact: true })
+  await replaceKey.waitFor()
+  await shot('kiro-key-connected-phone')
+  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const) {
+    await page.setViewportSize({ width, height })
+    await replaceKey.scrollIntoViewIfNeeded()
+    assert.ok(await replaceKey.evaluate(button => {
+      const bounds = button.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight
+        && document.documentElement.scrollWidth <= innerWidth
+    }))
+    await shot(`kiro-key-connected-${width}x${height}`)
+  }
+  const touchKeyPage = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true,
+    colorScheme: process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light' })
+  await touchKeyPage.goto(providerSettings.href)
+  const touchReplace = touchKeyPage.getByRole('button', { name: 'Replace key for Kiro · Review', exact: true })
+  await touchReplace.waitFor()
+  assert.ok((await touchReplace.boundingBox())!.height >= 44)
+  await touchReplace.tap()
+  assert.ok((await touchKeyPage.getByLabel('Kiro API key', { exact: true }).boundingBox())!.height >= 44)
+  assert.equal(await touchKeyPage.getByLabel('Kiro API key', { exact: true }).inputValue(), '')
+  if (captureDirectory) await touchKeyPage.screenshot({ path: join(captureDirectory, 'kiro-key-replace-touch-360.png'), animations: 'disabled' })
+  await touchKeyPage.close()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const replay = await keyRequest('POST', endpoint, { name: 'Review', apiKey: alphaKey })
+  assert.equal(replay.status, 200)
+  const { id: reviewAccount } = await replay.json()
+  assert.equal((await keyRequest('POST', endpoint, { name: 'Review', apiKey: betaKey })).status, 409)
+  assert.equal((await keyRequest('POST', endpoint, { name: 'Cross-site', apiKey: betaKey }, 'https://other.example.invalid')).status, 403)
+  const second = await keyRequest('POST', endpoint, { name: 'Design', apiKey: betaKey })
+  assert.equal(second.status, 201)
+  const { id: designAccount } = await second.json()
+  const catalogue = async (): Promise<Array<{ id: number, authentication?: string, models: Array<{ name: string }> }>> => {
+    const response = await fetch(keyOrigin + '/drivers?workspace=' + workspace + '&models=1')
+    const body = await response.text()
+    assert.ok(![alphaKey, betaKey, rotatedKey].some(key => body.includes(key)))
+    return JSON.parse(body).accounts
+  }
+  let accounts = await catalogue()
+  assert.equal(accounts.find(row => row.id === reviewAccount)?.authentication, 'api-key')
+  assert.equal(accounts.find(row => row.id === reviewAccount)?.models[0]?.name, 'Alpha model')
+  assert.equal(accounts.find(row => row.id === designAccount)?.models[0]?.name, 'Beta model')
+  assert.equal(accounts.find(row => row.id === accountId)?.authentication, 'native-login')
+  const reviewCredential = (() => {
+    using db = new Database(dbPath)
+    const config = db.query<{ config: string }, [number]>('SELECT config FROM provider_instances WHERE id = ?').get(reviewAccount)!.config
+    assert.ok(!config.includes(alphaKey))
+    return JSON.parse(config).kiroCredentialId as string
+  })()
+  const storedKey = join(credentialDirectory, reviewCredential + '.json')
+  if (process.platform !== 'win32') assert.equal(statSync(storedKey).mode & 0o077, 0)
+  const alternate = derivedId('other-kiro-profile')
+  await host.engine.dispatch({ id: 'other-kiro-profile', at, command: { type: 'profile.create', name: 'Other profile' } })
+  const otherAccount = new URL(endpoint)
+  otherAccount.searchParams.set('profile', String(alternate))
+  otherAccount.searchParams.set('account', String(reviewAccount))
+  assert.equal((await keyRequest('PUT', otherAccount, { apiKey: rotatedKey })).status, 404)
+  await page.goto(keyOrigin + route)
+  await trigger.click()
+  await picker.getByRole('button', { name: 'Kiro · Review', exact: true }).click()
+  await model('Alpha model').click()
+  if (await picker.isVisible()) await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  await draft.fill('Check the API key account.')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await page.getByText('Fixture key account Alpha. [redacted]', { exact: true }).waitFor()
+  const reviewSession = Number(new URL(page.url()).pathname.slice(3))
+  assert.equal(host.engine.current.sessions.get(reviewSession)?.providerInstanceId, reviewAccount)
+  const nativeReview = host.engine.current.sessions.get(reviewSession)?.providerSessionId
+  assert.ok(nativeReview)
+  providerSettings.searchParams.set('from', '/s/' + reviewSession)
+  await page.goto(providerSettings.href)
+  await replaceKey.click()
+  assert.equal(await keyField.inputValue(), '')
+  await keyField.fill(rotatedKey)
+  await page.getByRole('button', { name: 'Save key', exact: true }).click()
+  await page.getByText('API key saved.', { exact: true }).waitFor()
+  accounts = await catalogue()
+  assert.equal(accounts.find(row => row.id === reviewAccount)?.models[0]?.name, 'Rotated model')
+  assert.equal(accounts.find(row => row.id === designAccount)?.models[0]?.name, 'Beta model')
+  await page.goto(keyOrigin + '/s/' + reviewSession)
+  await draft.fill('Continue with the replaced key.')
+  await send.click()
+  await page.getByText('Fixture key account Rotated. [redacted]', { exact: true }).waitFor()
+  assert.equal(host.engine.current.sessions.get(reviewSession)?.providerSessionId, nativeReview)
+  const reviewWire = readFileSync(join(credentialDirectory, reviewCredential + '.home', 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(reviewWire.filter(event => event.method === 'session/new').length, 1)
+  assert.equal(reviewWire.filter(event => event.method === 'session/load').length, 1)
+  await page.goto(providerSettings.href)
+  const removeKey = page.getByRole('button', { name: 'Remove key for Kiro · Review', exact: true })
+  await removeKey.click()
+  const keepKey = page.getByRole('button', { name: 'Keep key', exact: true })
+  await keepKey.waitFor()
+  assert.equal(await keepKey.evaluate(button => button === button.ownerDocument.activeElement), true)
+  await keepKey.click()
+  assert.equal(existsSync(storedKey), true)
+  await removeKey.click()
+  await page.getByRole('button', { name: 'Remove key', exact: true }).last().click()
+  await page.getByText('API key removed.', { exact: true }).waitFor()
+  assert.equal(existsSync(storedKey), false)
+  await page.goto(keyOrigin + '/s/' + reviewSession)
+  await draft.fill('Check that the connection was removed.')
+  await send.click()
+  await page.getByText('Update the Kiro API key for this account on the Harness host.', { exact: true }).waitFor()
+  const transcript = await page.locator('body').innerText()
+  assert.ok(![alphaKey, betaKey, rotatedKey].some(key => transcript.includes(key)))
+  const eventPayloads = (() => {
+    using db = new Database(dbPath)
+    return JSON.stringify(db.query('SELECT payload FROM events').all())
+  })()
+  assert.ok(![alphaKey, betaKey, rotatedKey].some(key => eventPayloads.includes(key)))
   assert.deepEqual(errors, [])
-  console.log('KIRO PARITY PASS', browserName, 'reasoning, native fork, projectless account, active steering, early Stop, images and account agents')
+  console.log('KIRO PARITY PASS', browserName, 'reasoning, native fork, projectless account, steering, images, account agents and API keys')
 }
 finally {
   await browser.close()

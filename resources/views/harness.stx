@@ -1436,10 +1436,49 @@ defineClientPayload({
           </details>
           <div :if="account.kind !== 'claude' || account.status === 'deleted'" class="flex gap-2 items-center">
             <span class="flex-1 truncate" :text="account.name"></span>
+            <span :if="account.auth === 'kiro-key'" class="text-xs">API key</span>
             <span class="text-[11px] opacity-60" :text="account.stateText"></span>
+          </div>
+          <div :if="account.auth === 'kiro-key' && canEditProviderAccounts()" class="flex flex-wrap gap-2 mt-1">
+            <button type="button" :disabled="kiroKeyBusy()" @click="openKiroKeyForm(account)" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15"
+              :aria-label="(account.keyConfigured ? 'Replace key for ' : 'Set key for ') + account.name" :text="account.keyConfigured ? 'Replace key' : 'Set key'"></button>
+            <button type="button" :if="account.keyConfigured" :disabled="kiroKeyBusy()" @click="openKiroKeyRemoval(account)" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15"
+              :aria-label="'Remove key for ' + account.name">Remove key</button>
           </div>
         </li>
       </ul>
+      @if(providerProfileId)
+      <section :if="canEditProviderAccounts()" data-kiro-key-settings aria-labelledby="kiro-key-heading" class="mt-4 pt-3 border-black/10 border-t dark:border-white/10">
+        <div class="flex flex-wrap gap-2 items-center justify-between">
+          <h3 id="kiro-key-heading" class="font-medium text-[13px]">Kiro API keys</h3>
+          <button type="button" :hidden="Boolean(kiroKeyEditor())" :disabled="kiroKeyBusy()" @click="openKiroKeyForm()" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15">Add API key account</button>
+        </div>
+        <form :if="kiroKeyEditor() && !kiroKeyEditor()?.remove" @submit.prevent="saveKiroKey" autocomplete="off" class="grid gap-2 mt-2">
+          <p :if="kiroKeyEditor()?.id" class="text-[13px]" :text="kiroKeyEditor()?.name"></p>
+          <label :if="!kiroKeyEditor()?.id" class="grid gap-1 text-[13px]">
+            Account name
+            <input name="accountName" ref="kiroKeyNameBox" required maxlength="80" :disabled="kiroKeyBusy()" class="px-2 min-h-11 w-full bg-transparent border border-black/15 rounded-md dark:border-white/20" />
+          </label>
+          <label class="grid gap-1 text-[13px]">
+            Kiro API key
+            <input name="apiKey" ref="kiroKeyValueBox" type="password" required maxlength="2048" autocomplete="new-password" :disabled="kiroKeyBusy()" class="px-2 min-h-11 w-full bg-transparent border border-black/15 rounded-md dark:border-white/20" />
+          </label>
+          <div class="flex flex-wrap gap-2">
+            <button type="submit" :disabled="kiroKeyBusy()" class="px-2 py-1 min-h-11 font-medium text-xs border border-black/10 rounded-md dark:border-white/15">Save key</button>
+            <button type="button" :disabled="kiroKeyBusy()" @click="closeKiroKeyForm" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15">Cancel</button>
+          </div>
+        </form>
+        <div :if="kiroKeyEditor()?.remove" class="grid gap-2 mt-2">
+          <p class="text-[13px]" :text="'Remove the saved API key for ' + kiroKeyEditor()?.name + '?'"></p>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" :disabled="kiroKeyBusy()" @click="writeKiroKey('DELETE', kiroKeyEditor()?.id)" class="px-2 py-1 min-h-11 text-red-700 text-xs dark:text-red-300 border border-black/10 rounded-md dark:border-white/15">Remove key</button>
+            <button type="button" ref="kiroKeepKeyButton" :disabled="kiroKeyBusy()" @click="closeKiroKeyForm" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15">Keep key</button>
+          </div>
+        </div>
+        <p :if="kiroKeyFeedback()?.error" role="alert" class="mt-2 text-red-700 text-xs dark:text-red-300" :text="kiroKeyFeedback()?.message"></p>
+        <p :if="kiroKeyFeedback() && !kiroKeyFeedback()?.error" role="status" class="mt-2 text-xs" :text="kiroKeyFeedback()?.message"></p>
+      </section>
+      @endif
       <section :if="canEditProviderAccounts()" aria-labelledby="codex-usage-heading" class="mt-4 pt-3 border-black/10 border-t dark:border-white/10">
         <div class="flex flex-wrap gap-x-3 gap-y-1 items-center justify-between">
           <h4 id="codex-usage-heading" class="font-semibold text-[13px]">Codex usage</h4>
@@ -1789,6 +1828,12 @@ defineClientPayload({
   const accountCompaction = state(initialAccountCompaction)
   const accountCompactionError = state(null)
   const canEditProviderAccounts = state(false)
+  const kiroKeyEditor = state(null)
+  const kiroKeyBusy = state(false)
+  const kiroKeyFeedback = state(null)
+  const kiroKeyName = useRef('kiroKeyNameBox')
+  const kiroKeyValue = useRef('kiroKeyValueBox')
+  const kiroKeepKey = useRef('kiroKeepKeyButton')
   const followUpPreference = derived(() => settings().followUpBehavior)
   const oppositeFollowUp = derived(() => followUpPreference() === 'steer' ? 'queue' : 'steer')
   const steeringPending = derived(() => followUps().entries.some(entry => entry.steering))
@@ -4624,8 +4669,8 @@ defineClientPayload({
     if (workspaceStatusPaused) return
     const workspace = Number(activeWorkspaceId) || draftProject?.id || 0
     const modelsQuery = canCompose && (!activeSessionId || draftPickerOpen()) ? '&models=1' : ''
-    const scratchQuery = !workspace && draftWithoutProject ? '&scope=scratch' : ''
-    const url = `/drivers?workspace=${workspace}&profile=${Number(activeProfile) || 0}${modelsQuery}${scratchQuery}${refresh === true ? '&refresh=kiro' : ''}`
+    const scratchQuery = !workspace && (draftWithoutProject || settingsSelection() === 'providers') ? '&scope=scratch' : ''
+    const url = `/drivers?workspace=${workspace}&profile=${Number(providerProfileId) || Number(activeProfile) || 0}${modelsQuery}${scratchQuery}${refresh === true ? '&refresh=kiro' : ''}`
     if (providerCatalogRequest?.url === url && !providerCatalogRequest.controller.signal.aborted) return
     providerCatalogRequest?.controller.abort()
     const controller = new AbortController()
@@ -4657,7 +4702,7 @@ defineClientPayload({
     })))
     providerAccounts.set(accounts.map(account => {
       const managed = account.auth === 'chatgpt'
-      const stateText = managed && account.status === 'unauthenticated'
+      const stateText = (managed || account.auth === 'kiro-key') && account.status === 'unauthenticated'
         ? 'Reconnect on host'
         : driverStateLabel(account.status, account.version)
       const provider = managed ? 'ChatGPT plan' : DRIVER_LABELS[account.kind] ?? account.kind
@@ -4678,11 +4723,63 @@ defineClientPayload({
       // Use the CLI's login action only when the default account is signed out.
       const row = document.querySelector(`[data-agent-row="${info.kind}"]`)
       if (row) {
-        row.querySelector('[data-agent-state]').textContent = stateText
+        row.querySelector('[data-agent-state]').textContent = info.authentication === 'api-key' ? stateText + ' · API key' : stateText
         const login = row.querySelector('[data-agent-login]')
         login.hidden = info.status !== 'unauthenticated'
       }
     }
+  }
+
+  function openKiroKeyForm(account) {
+    if (kiroKeyBusy()) return
+    closeKiroKeyForm()
+    kiroKeyEditor.set(account ? { id: account.id, name: account.name } : {})
+    void nextTick(() => (account ? kiroKeyValue : kiroKeyName).current?.focus())
+  }
+
+  function closeKiroKeyForm() {
+    if (kiroKeyValue.current) kiroKeyValue.current.value = ''
+    if (kiroKeyName.current) kiroKeyName.current.value = ''
+    kiroKeyEditor.set(null)
+    kiroKeyFeedback.set(null)
+  }
+
+  async function saveKiroKey(event) {
+    const account = kiroKeyEditor()
+    if (!account || kiroKeyBusy()) return
+    const fields = new FormData(event.currentTarget)
+    await writeKiroKey(account.id ? 'PUT' : 'POST', account.id, { name: fields.get('accountName'), apiKey: fields.get('apiKey') })
+  }
+
+  function openKiroKeyRemoval(account) {
+    if (kiroKeyBusy()) return
+    closeKiroKeyForm()
+    kiroKeyEditor.set({ id: account.id, name: account.name, remove: true })
+    void nextTick(() => kiroKeepKey.current?.focus())
+  }
+
+  async function writeKiroKey(method, accountId, fields) {
+    if (kiroKeyBusy()) return
+    kiroKeyBusy.set(true)
+    kiroKeyFeedback.set(null)
+    if (kiroKeyValue.current) kiroKeyValue.current.value = ''
+    try {
+      const query = new URLSearchParams({ profile: String(providerProfileId) })
+      if (accountId) query.set('account', String(accountId))
+      const response = await fetch('/providers/kiro-key?' + query, {
+        method, mode: 'same-origin',
+        ...(fields ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(fields) } : {}),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(result?.error || 'Could not update the Kiro key on this host.')
+      closeKiroKeyForm()
+      kiroKeyFeedback.set({ message: method === 'DELETE' ? 'API key removed.' : 'API key saved.' })
+      await annotateDriverPickers(true)
+    }
+    catch (error) {
+      kiroKeyFeedback.set({ error: true, message: error.message || 'Could not update the Kiro key on this host.' })
+    }
+    finally { kiroKeyBusy.set(false) }
   }
 
   function clearCodexUsage() {
@@ -4799,6 +4896,8 @@ defineClientPayload({
 
   function focusSettingsHeading() {
     if (settingsSelection() !== 'providers' && codexUsageState() !== 'idle') clearCodexUsage()
+    if (settingsSelection() === 'providers') void annotateDriverPickers()
+    else closeKiroKeyForm()
     if (settingsSelection() === 'threads') {
       snoozePreviewTime.set(new Date())
       snoozePreviewTimer.resume()
@@ -4870,6 +4969,7 @@ defineClientPayload({
     keybindingStatus.set('')
     snoozePreviewTimer.pause()
     if (settingsSelection() === 'providers') clearCodexUsage()
+    closeKiroKeyForm()
     settingsQuery.set('')
     settingsDialogRef.current?.close()
     settingsTrigger?.focus()
