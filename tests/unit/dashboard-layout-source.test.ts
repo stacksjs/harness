@@ -63,12 +63,13 @@ describe('dashboard layout client architecture', () => {
   })
 
   test('uses STX lifecycle and component events for sidebar navigation', () => {
-    expect(layoutSource).toContain('useRef(\'dashboardSidebarHost\')')
+    expect(layoutSource).toContain('const { home, drawer } = dashboardSidebarHosts()')
     expect(layoutSource).toContain('useEventListener(\'stx:navigate\'')
     expect(layoutSource).toContain('onMount(() =>')
     expect(layoutSource).toContain('@itemClick="handleSidebarItemClick($event)"')
     expect(layoutSource).toContain('ensureCraftNativeSidebarMarker()')
     expect(layoutSource).toContain('data-dashboard-web-sidebar')
+    expect(layoutSource).toContain('data-dashboard-mobile-sidebar')
   })
 
   test('gives every native select the shared chevron, clear of the border', () => {

@@ -306,6 +306,10 @@ The managed ChatGPT preview opens account consent in the system browser on a mac
 
 ## Stacks upgrade
 
+After publication, Buddy previewed and applied Stacks and Buddy 0.75.720 from clean source at `813de8a97b`. The application, Harness host, and framework server resolve those versions with stx, Components, and bun-plugin-stx 0.2.962. Both lockfiles stayed byte-identical through frozen installs. The dashboard layout test now checks the live sidebar host lookup introduced in this Stacks version. [Stacks release](https://github.com/stacksjs/stacks/releases/tag/v0.75.720)
+
+The fresh database applied 71 migrations. A copy of the populated v0.0.1 database applied five migrations, retained all eight events, and passed integrity and foreign-key checks. Chromium and WebKit reopened the original session URL in both appearances. All eight database captures matched the prior build. The foreground macOS Craft drive opened Den 0.2.3 and wrote its expected marker using native keyboard input.
+
 Buddy previewed and applied a dependency upgrade from a clean Stacks main checkout at [`813de8a97b`](https://github.com/stacksjs/stacks/commit/813de8a97b47c4f14ee03c3bce57447a5db2db43). The source declares 0.75.720. The configured registry had Stacks and Buddy 0.75.719, so the host and app both kept 0.75.719 and now resolve stx, Components, and bun-plugin-stx 0.2.962. Bun 1.3.14 and Pantry 0.11.211 passed frozen installs with the generated locks.
 
 The fresh database applied 71 migrations, and a copy of the synthetic v0.0.1 database applied five and kept all eight events in sequence. Both passed SQLite integrity and foreign-key checks. Chromium and WebKit loaded the welcome page and original session URL in both appearances. Fifty Usage and narrow sidebar captures were byte-identical to the corresponding 0.2.961 captures. Foreground macOS Craft 0.0.499 refreshed fixture CLI usage from 100 to 300 tokens using the keyboard.
