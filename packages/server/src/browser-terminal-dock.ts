@@ -48,7 +48,7 @@ interface TerminalDockOptions {
   online: () => boolean
   send: (frame: Record<string, unknown>) => boolean
   started: (key: string) => void
-  closed: (key: string, action: CloseAction) => void
+  closed: (key: string, action: CloseAction, restartInput?: string) => void
   updateStatus: (key: string, status: PaneStatus | null) => void
   clearFailed: (key: string) => void
   openPreview?: (url: string) => void
@@ -263,6 +263,12 @@ export function createTerminalDock(options: TerminalDockOptions) {
       const metric = viewport?.querySelector('[data-term-metric]')
       if (viewport) observer?.observe(viewport)
       if (metric) observer?.observe(metric)
+      if (!pane.model && viewport) {
+        // A restarted PTY takes over the same focused viewport.
+        viewport.querySelector('[data-terminal-screen]')?.replaceChildren()
+        const cursor = viewport.querySelector<HTMLElement>('[data-terminal-cursor]')
+        if (cursor) cursor.hidden = true
+      }
       resize(pane)
       paint(pane)
     }
@@ -270,7 +276,14 @@ export function createTerminalDock(options: TerminalDockOptions) {
   }
 
   function sendInput(pane: Pane, data: string): void {
-    if (!data || !options.online() || pane.status.reconnecting || pane.status.exited || pane.status.error || pane.closing) return
+    if (!data || !options.online() || pane.status.reconnecting || pane.status.error) return
+    // Restart keeps the old viewport focused until the replacement mounts.
+    // Hold its keystrokes for the new PTY, never the process being closed.
+    if (pane.closing === 'restart') {
+      pane.pendingInput += data
+      return
+    }
+    if (pane.status.exited || pane.closing) return
     const screen = output(pane.tab.key)
     if (screen) selection(screen)?.removeAllRanges()
     if (pane.id === null) pane.pendingInput += data
@@ -299,6 +312,7 @@ export function createTerminalDock(options: TerminalDockOptions) {
     if (frame.t === 'term-error' && frame.termId !== undefined) {
       const pane = [...panes.values()].find(pane => pane.id === frame.termId)
       if (pane) {
+        if (pane.closing === 'restart') pane.pendingInput = ''
         pane.closing = undefined
         status(pane, { busy: false, error: frame.message })
       }
@@ -352,7 +366,7 @@ export function createTerminalDock(options: TerminalDockOptions) {
       detachedClosingPanes.delete(frame.termId)
       panes.delete(pane.tab.key)
       options.updateStatus(pane.tab.key, null)
-      options.closed(pane.tab.key, pane.closing ?? 'end')
+      options.closed(pane.tab.key, pane.closing ?? 'end', pane.closing === 'restart' ? pane.pendingInput : undefined)
     }
     else if (frame.t === 'term-exit') exit(pane, frame.code)
     else if (frame.t === 'term-clear-error') options.clearFailed(pane.tab.key)
@@ -399,7 +413,8 @@ export function createTerminalDock(options: TerminalDockOptions) {
     }
     else if (options.send({ t: 'term-close', termId: pane.id })) {
       pane.closing = action
-      status(pane, { busy: true })
+      if (action === 'restart') host(key)?.focus({ preventScroll: true })
+      status(pane, { busy: true, error: '' })
     }
   }
 
@@ -423,7 +438,7 @@ export function createTerminalDock(options: TerminalDockOptions) {
         return
       }
     }
-    if (pane.status.exited || pane.status.error || (event.metaKey && !(pane.model?.onAltScreen && navigation))) return
+    if ((pane.status.exited && pane.closing !== 'restart') || pane.status.error || (event.metaKey && !(pane.model?.onAltScreen && navigation))) return
     let data = keys[event.key]
     const modifiers = 1 + Number(event.shiftKey) + 2 * Number(event.altKey) + 4 * Number(event.ctrlKey) + 8 * Number(event.metaKey)
     if (navigation && modifiers > 1) data = `\x1B[${navigation[0]};${modifiers}${navigation[1]}`

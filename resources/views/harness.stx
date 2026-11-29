@@ -922,7 +922,8 @@ defineClientPayload({
       </div>
       <div id="harness-terminal-output" data-terminal-output ref="termSurface" role="tabpanel"
         :aria-labelledby="activeTerminalGroup() ? 'terminal-tab-' + activeTerminalGroup() : null" :data-direction="terminalDirection()">
-        <div :for="pane in visibleTerminalTabs()" :key="pane.key" data-terminal-pane :data-active="pane.key === terminalTabs().activeKey ? 'true' : 'false'">
+        {{-- Restart replaces the PTY key while keeping the pane and its keyboard focus. --}}
+        <div :for="pane in visibleTerminalTabs()" :key="pane.number ?? pane.key" data-terminal-pane :data-active="pane.key === terminalTabs().activeKey ? 'true' : 'false'">
           <p data-terminal-error role="alert" hidden :hidden="!terminalStates()[pane.key]?.error" :text="terminalStates()[pane.key]?.error || ''" class="px-3 py-2 text-red-300 text-sm"></p>
           <div :data-workspace-focus-target="terminalTabs().activeKey === pane.key ? 'true' : null" role="group" :data-terminal-host="pane.key" :aria-label="(terminalStates()[pane.key]?.shell || 'Terminal') + ' ' + pane.number + ' input and output'"
             :data-cursor-paused="(!sessionOnline() || terminalStates()[pane.key]?.reconnecting || terminalStates()[pane.key]?.exited || terminalStates()[pane.key]?.error) ? 'true' : 'false'"
@@ -9022,7 +9023,7 @@ defineClientPayload({
     target.focus()
   }
 
-  function finishTerminalClose(key, action) {
+  function finishTerminalClose(key, action, restartInput = '') {
     const { tabs, activeKey, directions } = terminalTabs()
     const tab = tabs.find(item => item.key === key)
     if (!tab) return
@@ -9030,6 +9031,7 @@ defineClientPayload({
     if (action === 'restart') {
       const replacement = { ...tab, key: crypto.randomUUID(), group, name: undefined, started: false }
       const updated = tabs.map(item => item.key === key ? replacement : item)
+      if (restartInput) terminalController()?.input(replacement, restartInput)
       if (activeKey === key) showSelectedTerminal(updated, replacement.key)
       else {
         saveTerminalTabs(updated, activeKey)
