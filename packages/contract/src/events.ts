@@ -6,7 +6,7 @@
  * be wrong is corrected by a later fact. That is what makes replay meaningful.
  */
 
-import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ConnectorApproval, DriverKind, ModelFavorite, ToolApprovalChoice } from './commands'
+import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ConnectorApproval, DriverKind, ModelFavorite, ToolApprovalChoice } from './commands'
 import type { ComposerAttachment } from './composer-attachments'
 import type { TerminalExcerpt } from './terminal-excerpts'
 import type { QueuedFollowUp, SteeringOutcome } from './follow-ups'
@@ -100,7 +100,7 @@ export interface ForkSource {
 }
 
 export type EventPayload =
-  | { type: 'session.created', workspaceId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, isolate?: boolean, worktree?: WorktreeSelection, forkFrom?: ForkSource, pullRequest?: PullRequestCheckout, issue?: IssueReference }
+  | { type: 'session.created', workspaceId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, isolate?: boolean, worktree?: WorktreeSelection, forkFrom?: ForkSource, pullRequest?: PullRequestCheckout, issue?: IssueReference }
   | { type: 'session.stopped' }
   | { type: 'session.navigation-changed', changes: Partial<ThreadNavigation>, undo?: ThreadUndoRecord, undoScope?: ThreadUndoScopeUpdate }
   | { type: 'session.failed', message: string }
@@ -108,11 +108,11 @@ export type EventPayload =
   | { type: 'session.fork-finished', providerSessionId: string, copiedProviderTurnIds?: Record<string, string> }
   | { type: 'session.fork-portable' }
   | { type: 'session.fork-failed', message: string }
-  | { type: 'session.provider-switched', afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, resumeNative?: true }
+  | { type: 'session.provider-switched', afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, resumeNative?: true }
   | { type: 'turn.rewind-requested', turnId: number, operation: string, point: ConversationRewindPoint, checkpointId?: number }
   | { type: 'turn.rewind-provider-confirmed', operation: string }
   | { type: 'turn.rewind-settled', operation: string, outcome: 'rewound' | 'unchanged' | 'uncertain', message?: string }
-  | { type: 'turn.started', turnId: number, role: 'user' | 'assistant', text?: string, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[], queuedId?: string, codexSelection?: CodexTurnSelection, modelChanged?: boolean, switchedProvider?: DriverKind, compaction?: true, automaticCompaction?: true, freshContext?: true }
+  | { type: 'turn.started', turnId: number, role: 'user' | 'assistant', text?: string, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[], queuedId?: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, modelChanged?: boolean, switchedProvider?: DriverKind, compaction?: true, automaticCompaction?: true, freshContext?: true }
   | { type: 'queue.added', entry: QueuedFollowUp }
   | { type: 'queue.edited', id: string, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'queue.removed', id: string }

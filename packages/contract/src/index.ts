@@ -23,8 +23,9 @@ export type {
   DriverKind,
   InternalCommand,
   ModelFavorite,
+  ModelTurnSelection,
 } from './commands'
-export { approvalOutcomeLabel, codexSelectionLabel, isClearCommand, isClientCommand, isCompactCommand, offeredToolApproval } from './commands'
+export { approvalOutcomeLabel, codexSelectionLabel, isClearCommand, isClientCommand, isCompactCommand, modelSelectionLabel, offeredToolApproval } from './commands'
 export type { CheckoutIntent, CombinedWorktreeIntent, ConversationRewindPoint, EventBase, EventPayload, EventType, ForkSource, GitBranchAttempt, HarnessEvent, ProviderContextUsage, PullRequestCheckout, RepositoryCheckpoint, RepositoryPullRequest, WorktreeIntent, WorktreeSelection } from './events'
 export { GLOBAL_SESSION_ID, isGlobalEvent } from './events'
 export type { InputAnswer, InputOption, InputQuestion, InputResponse } from './input'

@@ -10,7 +10,7 @@
  * `driverKind: 'harness'` beside `'claude'`, with nothing above it changing.
  */
 
-import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
+import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
 
 /**
  * What a driver emits while a turn runs.
@@ -89,6 +89,7 @@ export interface StartTurnInput {
   /** Host-resolved raster images for the Codex app-server. */
   localImages?: string[]
   codexSelection?: CodexTurnSelection
+  modelSelection?: ModelTurnSelection
   /** Attributed history for a native conversation. */
   historicalContext?: HistoricalContext
   /** Provider's own session id, when resuming rather than starting fresh. */
@@ -174,6 +175,7 @@ export interface DriverConfig {
   codexSharedHome?: string
   binaryPath?: string
   model?: string
+  reasoningEffort?: string
   claudeAutoCompactAfter?: number
   codexTurnOptions?: CodexTurnOptions
   /** Host-only credentials for a managed Codex connection. */

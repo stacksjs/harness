@@ -1,4 +1,4 @@
-import type { CodexTurnSelection } from './commands'
+import type { CodexTurnSelection, ModelTurnSelection } from './commands'
 import type { ComposerAttachment } from './composer-attachments'
 import type { TerminalExcerpt } from './terminal-excerpts'
 import type { EventPayload } from './events'
@@ -11,6 +11,7 @@ export interface QueuedFollowUp {
   attachments?: ComposerAttachment[]
   terminalExcerpts?: TerminalExcerpt[]
   codexSelection?: CodexTurnSelection
+  modelSelection?: ModelTurnSelection
   freshContext?: true
   steering?: { requestId: string, turnId: number }
   steeringIssue?: Exclude<SteeringOutcome, 'delivered'>
@@ -43,6 +44,7 @@ export function applyFollowUpEvent(queue: FollowUpQueue, event: EventPayload): F
         ...queue,
         entries: queue.entries.map(entry => entry.id === event.id
           ? { id: entry.id, text: entry.text, ...(entry.codexSelection ? { codexSelection: entry.codexSelection } : {}),
+              ...(entry.modelSelection ? { modelSelection: entry.modelSelection } : {}),
               ...(entry.terminalExcerpts?.length ? { terminalExcerpts: entry.terminalExcerpts } : {}),
               steering: { requestId: event.requestId, turnId: event.turnId } }
           : entry),
@@ -54,6 +56,7 @@ export function applyFollowUpEvent(queue: FollowUpQueue, event: EventPayload): F
         held: true,
         entries: queue.entries.map(entry => entry.id === id
           ? { id, text: entry.text, ...(entry.codexSelection ? { codexSelection: entry.codexSelection } : {}),
+              ...(entry.modelSelection ? { modelSelection: entry.modelSelection } : {}),
               ...(entry.terminalExcerpts?.length ? { terminalExcerpts: entry.terminalExcerpts } : {}), steeringIssue: outcome }
           : entry),
       }

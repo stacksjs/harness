@@ -231,6 +231,7 @@ export class ProviderRuntime {
       model: session?.model || undefined,
       ...(claudeAutoCompactAfter === undefined ? {} : { claudeAutoCompactAfter }),
       ...(session?.codexTurnOptions ? { codexTurnOptions: session.codexTurnOptions } : {}),
+      ...(session?.reasoningEffort ? { reasoningEffort: session.reasoningEffort } : {}),
     }
     const probe = await driver.probe(launch)
     if (probe.status !== 'ready') {
@@ -400,7 +401,8 @@ export class ProviderRuntime {
         text: [prompt, attachmentNote].filter(Boolean).join('\n\n'),
         ...(nativeImages.length ? { localImages: nativeImages } : {}),
         ...(nativeHistory ? { historicalContext: nativeHistory } : {}),
-        codexSelection: session.turns.at(-1)?.codexSelection,
+        codexSelection: turn.codexSelection,
+        ...(turn.modelSelection ? { modelSelection: turn.modelSelection } : {}),
         // The projection stores '' for "not bound yet"; the driver wants
         // undefined, so an empty string must not be passed through as a resume
         // target.

@@ -199,7 +199,7 @@ export class SqliteStore implements EngineStore {
         json_extract(payload, '$.workspaceId') AS workspaceId,
         json_extract(payload, '$.profileId') AS profileId,
         json_extract(payload, '$.driverKind') AS driverKind,
-        CASE type WHEN 'turn.started' THEN json_extract(payload, '$.codexSelection.model')
+        CASE type WHEN 'turn.started' THEN COALESCE(json_extract(payload, '$.modelSelection.model'), json_extract(payload, '$.codexSelection.model'))
           ELSE json_extract(payload, '$.model') END AS model,
         json_extract(payload, '$.tokensIn') AS tokensIn,
         json_extract(payload, '$.tokensOut') AS tokensOut,

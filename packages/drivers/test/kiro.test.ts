@@ -41,6 +41,18 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
   } } })
   const success = id => send({ id, result: { stopReason: 'end_turn' } })
   let promptId
+  let activeModel = 'auto'
+  let activeEffort = 'medium'
+  const configOptions = () => [
+    { id: 'model', type: 'select', currentValue: activeModel },
+    { id: 'effortLevel', type: 'select', currentValue: activeEffort, options: [
+      { value: 'medium' },
+      { group: 'More', options: [{ value: 'high' }, { value: 'xhigh' }] },
+    ] },
+  ]
+  const advertise = () => send({ method: 'session/update', params: { sessionId, update: {
+    sessionUpdate: 'config_option_update', configOptions: configOptions(),
+  } } })
   createInterface({ input: process.stdin }).on('line', (line) => {
     const frame = JSON.parse(line)
     const { id, method, params, result } = frame
@@ -57,14 +69,31 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
           rawInput: { private: 'fixture account configuration' },
         } } })
       }
-      send({ id, result: { sessionId } })
+      send({ id, result: { sessionId, ...(account.reasoning ? { configOptions: configOptions() } : {}) } })
     }
     else if (method === 'session/load' && params.sessionId === sessionId) {
       chunk('history already shown')
       send({ id, result: {} })
     }
     else if (method === 'session/load') send({ id, error: { code: -32602, message: 'Unknown conversation' } })
-    else if (method === 'session/set_config_option') send({ id, result: {} })
+    else if (method === 'session/set_config_option') {
+      if (account.reasoning && params.configId === 'model') {
+        send({ id, result: {} })
+        setTimeout(() => {
+          activeModel = params.value
+          activeEffort = 'medium'
+          advertise()
+        }, 70)
+      }
+      else if (account.reasoning && params.configId === 'effortLevel') {
+        if (account.reasoning === 'reject') send({ id, error: { code: -32602, message: 'Effort unavailable' } })
+        else {
+          activeEffort = params.value
+          send({ id, result: { configOptions: configOptions() } })
+        }
+      }
+      else send({ id, result: {} })
+    }
     else if (method === '_kiro/session/compact' && params.sessionId === sessionId) {
       chunk('private compaction summary')
       if (account.compaction !== 'wait') send({ id, result: { success: account.compaction === 'confirmed' } })
@@ -163,6 +192,58 @@ it('keeps Identity Center account setup out of the transcript and preserves ordi
       { type: 'assistant-delta', text: 'ok' },
       { type: 'turn-complete', tokensIn: 0, tokensOut: 0, costMicros: 0 },
     ])
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
+it('lists reasoning for known non-default models only', async () => {
+  const cli = testCli()
+  try {
+    const config = cli.home('account', {
+      ...available,
+      default_model: 'claude-sonnet-4.6',
+      models: [
+        { model_id: 'claude-sonnet-4.6' },
+        { model_id: 'claude-opus-5.5' },
+        { model_id: 'future-model' },
+      ],
+    })
+    expect((await KiroDriver.probe(config, { includeModels: true })).models).toMatchObject([
+      { id: 'default', isDefault: true, reasoningEfforts: [] },
+      { id: 'claude-opus-5.5', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultReasoningEffort: 'medium' },
+      { id: 'future-model', reasoningEfforts: [] },
+    ])
+  }
+  finally { cli.cleanup() }
+})
+
+it.each(['accept', 'reject'])('honors Kiro model advertisements when they %s reasoning changes', async (reasoning) => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, default_model: 'account-default', reasoning })
+  const instance = await KiroDriver.create(config)
+  try {
+    const providerSessionId = 'kiro-native-fixture'
+    const selections = [
+      { model: 'claude-opus-5.5', effort: 'high' },
+      { model: 'claude-sonnet-4.6', effort: 'low' },
+      { model: 'default' },
+    ]
+    for (const modelSelection of selections) {
+      const events = await collect(instance.startTurn({ text: 'Continue', modelSelection, providerSessionId }))
+      expect(events.at(-1)?.type).toBe('turn-complete')
+    }
+    const frames = calls(config.home)
+    expect(frames.filter(entry => entry.method === 'session/set_config_option' || entry.method === 'session/prompt')
+      .map(entry => entry.method === 'session/prompt' ? entry.params.sessionId : [entry.params.configId, entry.params.value])).toEqual([
+      ['autopilot', 'off'], ['model', 'claude-opus-5.5'], ['effortLevel', 'high'], providerSessionId,
+      ['model', 'claude-sonnet-4.6'], providerSessionId,
+      ['model', 'account-default'], providerSessionId,
+    ])
+    expect(frames.filter(entry => entry.method === 'session/load')).toHaveLength(1)
+    expect(frames.filter(entry => entry.method === 'session/new')).toHaveLength(0)
   }
   finally {
     await instance.stop()

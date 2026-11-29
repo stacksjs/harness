@@ -237,6 +237,10 @@ interface PendingPermission {
 
 interface AcpSessionBehavior {
   configure?: (config: DriverConfig) => ReadonlyArray<{ configId: string, value: string }>
+  modelConfiguration?: {
+    defaultModel: (config: DriverConfig) => Promise<string>
+    effortOption: string
+  }
   oneTimeAutoApproval?: boolean
   createUpdateFilter?: () => AcpUpdateFilter
   compaction?: {
@@ -250,6 +254,14 @@ type AcpUpdateFilter = (params?: {
   update?: { sessionUpdate?: string, toolCallId?: string, status?: string, _meta?: unknown }
 }) => boolean
 
+interface AcpSelectOption {
+  id: string
+  category?: string
+  type: 'select'
+  currentValue: string
+  options?: Array<{ value?: string, options?: Array<{ value?: string }> }>
+}
+
 class AcpInstance implements ProviderInstance {
   readonly compact?: ProviderInstance['compact']
   private child: ChildProcessWithoutNullStreams | null = null
@@ -259,6 +271,11 @@ class AcpInstance implements ProviderInstance {
   private readonly inputs = new Map<string, { rpcId: number | string, form: NonNullable<ReturnType<typeof acpInputForm>> }>()
   private sessionId: string | null = null
   private sessionConfigured = false
+  private configuringModel = false
+  private configOptions: AcpSelectOption[] = []
+  private configRevision = 0
+  private selectedModel: string | undefined
+  private defaultModel: Promise<string> | undefined
   private compactionSupported = false
   private compacting = false
   private queue: EventQueue | null = null
@@ -297,6 +314,9 @@ class AcpInstance implements ProviderInstance {
       },
     }) as ChildProcessWithoutNullStreams
     this.child = child
+    this.configOptions = []
+    this.selectedModel = undefined
+    this.defaultModel = undefined
 
     const shouldIgnoreUpdate = this.behavior.createUpdateFilter?.()
     const read = createLineReader((line) => {
@@ -423,10 +443,26 @@ class AcpInstance implements ProviderInstance {
   private onNotification(frame: Frame, shouldIgnoreUpdate?: AcpUpdateFilter): void {
     if (frame.method !== 'session/update') return
     if (this.sessionId && frame.params?.sessionId && frame.params.sessionId !== this.sessionId) return
+    const update = frame.params?.update
+    if (update?.sessionUpdate === 'config_option_update') this.updateConfigOptions(update.configOptions)
     // Internal tool calls can start during replay and finish during a new turn.
     if (shouldIgnoreUpdate?.(frame.params)) return
     if (this.replaying || this.compacting) return
-    for (const event of translateUpdate(frame.params?.update)) this.queue?.push(event)
+    for (const event of translateUpdate(update)) this.queue?.push(event)
+  }
+
+  private updateConfigOptions(options: unknown): void {
+    if (!this.behavior.modelConfiguration || !Array.isArray(options)) return
+    this.configOptions = options.filter(option => option?.type === 'select'
+      && typeof option?.id === 'string' && typeof option?.currentValue === 'string')
+    this.configRevision++
+  }
+
+  private async setConfigOption(configId: string, value: string): Promise<Frame> {
+    const revision = this.configRevision
+    const result = await this.request('session/set_config_option', { sessionId: this.sessionId, configId, value })
+    if (!result.error && revision === this.configRevision) this.updateConfigOptions(result.result?.configOptions)
+    return result
   }
 
   private send(frame: Record<string, unknown>): void {
@@ -468,16 +504,57 @@ class AcpInstance implements ProviderInstance {
 
   private async loadSession(providerSessionId: string, queue: EventQueue): Promise<void> {
     this.replaying = true
+    const revision = this.configRevision
     try {
       const loaded = await this.request('session/load', {
         sessionId: providerSessionId,
         cwd: this.config.workspacePath,
         mcpServers: mcpServersParam(this.config.mcpServers),
       })
-      if (!loaded.error && !queue.closed && this.queue === queue) this.sessionId = providerSessionId
+      if (!loaded.error && !queue.closed && this.queue === queue) {
+        this.sessionId = providerSessionId
+        if (revision === this.configRevision) this.updateConfigOptions(loaded.result?.configOptions)
+      }
     }
     finally {
       this.replaying = false
+    }
+  }
+
+  private modelOption(): AcpSelectOption | undefined {
+    return this.configOptions.find(option => option.id === 'model' || option.category === 'model')
+  }
+
+  private async applyModelSelection(input: StartTurnInput, queue: EventQueue, config: NonNullable<AcpSessionBehavior['modelConfiguration']>): Promise<void> {
+    const selection = input.modelSelection ?? { model: this.config.model ?? 'default', effort: this.config.reasoningEffort }
+    const option = this.modelOption()
+    const currentModel = this.selectedModel ?? option?.currentValue
+    const useDefault = selection.model === 'default'
+    if (useDefault && currentModel === undefined) return
+    const model = useDefault ? await (this.defaultModel ??= config.defaultModel(this.config)) : selection.model
+    if (queue.closed || this.queue !== queue) return
+    if (model !== currentModel) {
+      const result = await this.setConfigOption(option?.id ?? 'model', model)
+      if (queue.closed || this.queue !== queue) return
+      if (result.error) throw new Error(readableAcpError(result.error))
+      this.selectedModel = model
+    }
+    if (useDefault || selection.effort === undefined) return
+
+    // Kiro publishes the selected model and its effort choices after acknowledging
+    // the write. A previous model's choices do not apply to the new model.
+    const deadline = Date.now() + 2000
+    while (!queue.closed && this.queue === queue) {
+      const option = this.configOptions.find(option => option.id === config.effortOption)
+      if (this.modelOption()?.currentValue === model && option) {
+        const supportsEffort = Array.isArray(option.options) && option.options.some(choice =>
+          choice?.value === selection.effort || (Array.isArray(choice?.options) && choice.options.some(item => item?.value === selection.effort)))
+        if (supportsEffort && option.currentValue !== selection.effort)
+          await this.setConfigOption(config.effortOption, selection.effort)
+        return
+      }
+      if (Date.now() >= deadline) return
+      await Bun.sleep(25)
     }
   }
 
@@ -520,6 +597,7 @@ class AcpInstance implements ProviderInstance {
     }
 
     if (!this.sessionId) {
+      const revision = this.configRevision
       const created = await this.request('session/new', {
         cwd: this.config.workspacePath,
         mcpServers: mcpServersParam(this.config.mcpServers),
@@ -534,12 +612,13 @@ class AcpInstance implements ProviderInstance {
         queue.finish({ type: 'error', message: 'the agent created a session with no id' })
         return
       }
+      if (revision === this.configRevision) this.updateConfigOptions(created.result?.configOptions)
       queue.push({ type: 'session-bound', providerSessionId: this.sessionId })
     }
 
     if (!this.sessionConfigured) {
       for (const option of this.behavior.configure?.(this.config) ?? []) {
-        const result = await this.request('session/set_config_option', { sessionId: this.sessionId, ...option })
+        const result = await this.setConfigOption(option.configId, option.value)
         if (queue.closed || this.queue !== queue) return
         if (result.error) {
           queue.finish({ type: 'error', message: readableAcpError(result.error) })
@@ -547,6 +626,17 @@ class AcpInstance implements ProviderInstance {
         }
       }
       this.sessionConfigured = true
+    }
+    const modelConfiguration = this.behavior.modelConfiguration
+    if (modelConfiguration) {
+      this.configuringModel = true
+      try {
+        await this.applyModelSelection(input, queue, modelConfiguration)
+      }
+      finally {
+        if (this.queue === queue) this.configuringModel = false
+      }
+      if (queue.closed || this.queue !== queue) return
     }
     const done = await this.request('session/prompt', {
       sessionId: this.sessionId,
@@ -561,7 +651,7 @@ class AcpInstance implements ProviderInstance {
   }
 
   async interrupt(): Promise<void> {
-    if (this.compacting) {
+    if (this.compacting || this.configuringModel) {
       if (this.queue && !this.queue.closed) await this.stop()
       return
     }
@@ -616,6 +706,7 @@ class AcpInstance implements ProviderInstance {
     this.sessionConfigured = false
     this.compactionSupported = false
     this.compacting = false
+    this.configuringModel = false
     for (const resolve of this.pending.values()) resolve({ error: { message: 'The agent stopped.' } })
     this.pending.clear()
     child?.kill()

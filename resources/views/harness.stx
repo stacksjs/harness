@@ -116,8 +116,8 @@ export const sessionPullRequest = activeSession?.pullRequest || null
 export const initialLinkedPullRequests = activeSession?.linkedPullRequests || []
 export const initialLinkedIssues = activeSession?.linkedIssues || []
 export const promptLinkProfile = $props.promptLinkProfile || 0
-export const initialCodexSelection = activeCodex && activeSession.model
-  ? { model: activeSession.model, ...activeSession.codexTurnOptions } : null
+export const initialModelSelection = activeSession?.model && (activeCodex || sessionDriver === 'kiro')
+  ? { model: activeSession.model, ...(activeCodex ? activeSession.codexTurnOptions : { effort: activeSession.reasoningEffort }) } : null
 export const activeWorkspaceId = activeSession ? (activeSession.workspaceId || 0) : 0
 export const activeScratchSession = activeSession?.scratch === true
 export const usageDefaultHref = '/usage?' + new URLSearchParams({
@@ -215,7 +215,7 @@ defineClientPayload({
   sessionTitle,
   providerProfileId,
   initialAccountCompaction,
-  initialCodexSelection,
+  initialModelSelection,
   initialContextUsage,
   initialIdleCompaction,
   initialSessionError,
@@ -2203,7 +2203,7 @@ defineClientPayload({
   })
   function showQueueSend(entry) {
     return !entry.local && !entry.steering && entry.steeringIssue !== 'uncertain'
-      && editingFollowUp()?.id !== entry.id && (!uiBusy() || (!entry.freshContext && !entry.attachments?.length && entry.text.trim() !== '/compact' && canSteer() && matchesActiveCodexSelection(entry.codexSelection)))
+      && editingFollowUp()?.id !== entry.id && (!uiBusy() || (!entry.freshContext && !entry.attachments?.length && entry.text.trim() !== '/compact' && canSteer() && matchesActiveModelSelection(entry.modelSelection || entry.codexSelection)))
   }
   function sendQueuedFollowUp(id) {
     if (canSteer()) return followUpActions()?.steerQueued(id, runningTurnId())
@@ -4227,15 +4227,15 @@ defineClientPayload({
   const codexUsageAccounts = state([])
   const activeDriverValue = state(sessionProviderInstanceId === null ? sessionDriver : `${sessionDriver}:${sessionProviderInstanceId}`)
   const currentDriver = derived(() => activeDriverValue().split(':')[0])
-  const appliedCodexSelection = state(initialCodexSelection)
+  const appliedModelSelection = state(initialModelSelection)
   const activeModel = state(initialSessionModel)
   const draftProvider = state(activeSessionId ? activeDriverValue() : defaultDriver())
   const draftModel = state(initialSessionModel)
-  const draftEffort = state(initialCodexSelection?.effort || '')
-  const draftSpeed = state(initialCodexSelection?.serviceTier || '')
+  const draftEffort = state(initialModelSelection?.effort || '')
+  const draftSpeed = state(initialModelSelection?.serviceTier || '')
   const composerProviders = derived(() => [...defaultProviders(), ...providerAccounts()])
   const pendingProviderSwitch = derived(() => Boolean(sessionId && (draftProvider() !== activeDriverValue()
-    || (currentDriver() !== 'codex' && draftModel() !== activeModel()))))
+    || (!['codex', 'kiro'].includes(currentDriver()) && draftModel() !== activeModel()))))
   const handoffBlocked = derived(() => pendingProviderSwitch() && !editingFollowUp() && (uiBusy() || !sessionOnline() || Boolean(followUps().entries.length) || Boolean(localFollowUps()?.length)))
   const handoffHint = derived(() => {
     if (!pendingProviderSwitch()) return ''
@@ -4244,6 +4244,7 @@ defineClientPayload({
     return 'Continue with ' + draftPickerLabel() + ' using recent context.'
   })
   const draftIsCodex = derived(() => draftProvider().split(':')[0] === 'codex')
+  const draftIsKiro = derived(() => draftProvider().split(':')[0] === 'kiro')
   function draftCodexSelection() {
     if (!draftIsCodex() || !draftModel()) return undefined
     return {
@@ -4252,19 +4253,23 @@ defineClientPayload({
       ...(draftSpeed() ? { serviceTier: draftSpeed() } : {}),
     }
   }
-  function sameCodexSelection(left, right) {
+  function draftModelSelection() {
+    if (!draftIsKiro() || !draftModel()) return undefined
+    return { model: draftModel(), ...(draftEffort() ? { effort: draftEffort() } : {}) }
+  }
+  function sameModelSelection(left, right) {
     return left?.model === right?.model && left?.effort === right?.effort && left?.serviceTier === right?.serviceTier
   }
-  function matchesActiveCodexSelection(selection) {
-    return !selection || sameCodexSelection(selection, appliedCodexSelection())
+  function matchesActiveModelSelection(selection) {
+    return !selection || sameModelSelection(selection, appliedModelSelection())
   }
-  function showDraftCodexSelection(selection) {
+  function showDraftModelSelection(selection) {
     draftModel.set(selection.model)
     draftEffort.set(typeof selection.effort === 'string' ? selection.effort : '')
     draftSpeed.set(typeof selection.serviceTier === 'string' ? selection.serviceTier : '')
   }
   function canSteerDraft() {
-    return !composerFiles().length && !freshSessionArmed() && composerText().trim() !== '/compact' && !pendingProviderSwitch() && canSteer() && matchesActiveCodexSelection(draftCodexSelection())
+    return !composerFiles().length && !freshSessionArmed() && composerText().trim() !== '/compact' && !pendingProviderSwitch() && canSteer() && matchesActiveModelSelection(draftModelSelection() || draftCodexSelection())
   }
   const selectedDraftAccount = derived(() => composerProviders().find(account => account.value === draftProvider()))
   const selectedDraftModel = derived(() => selectedDraftAccount()?.models?.find(model => model.id === draftModel()))
@@ -4295,7 +4300,7 @@ defineClientPayload({
   })))
   const pickerOptionModel = derived(() => {
     const model = selectedDraftModel()
-    return (pickerAccount() === draftProvider() || pickerAccount() === 'favorites') && draftProvider().split(':')[0] === 'codex'
+    return (pickerAccount() === draftProvider() || pickerAccount() === 'favorites') && (draftIsCodex() || draftIsKiro())
       && (model?.reasoningEfforts.length || model?.speedTiers.length) ? model : undefined
   })
   const pickerResults = derived(() => {
@@ -4304,7 +4309,7 @@ defineClientPayload({
     const favoriteKeys = pickerFavoriteKeys()
     const accounts = composerProviders().filter(account => account.status === 'ready' && (favoritesOnly || search.length || account.value === pickerAccount()))
     return accounts.flatMap(account => {
-      const rows = favoritesOnly || (sessionId && currentDriver() === 'codex' && account.value === activeDriverValue()) ? account.models || [] : [{ id: '', name: 'Provider default' }, ...(account.models || [])]
+      const rows = favoritesOnly || account.kind === 'kiro' || (sessionId && currentDriver() === 'codex' && account.value === activeDriverValue()) ? account.models || [] : [{ id: '', name: 'Provider default' }, ...(account.models || [])]
       return rows.filter(model => {
         if (favoritesOnly && !favoriteKeys.has(`${account.value}/${model.id}`)) return false
         const text = `${model.name} ${model.id} ${account.name}`.toLowerCase()
@@ -4323,7 +4328,7 @@ defineClientPayload({
 
   const pickerEfforts = derived(() => {
     const model = pickerOptionModel()
-    return (model?.reasoningEfforts || []).filter(effort => !sessionId || effort !== model?.defaultReasoningEffort)
+    return (model?.reasoningEfforts || []).filter(effort => (!sessionId && !draftIsKiro()) || effort !== model?.defaultReasoningEffort)
   })
 
   function pickerUsesDefaultEffort() {
@@ -6691,12 +6696,13 @@ defineClientPayload({
     const { value: text, selectionStart: start, selectionEnd: end, selectionDirection: direction } = box
     if (previous?.text === text && composerDraftTools?.wasComposerDraftDiscarded(localStorage, promptDraftKey)) return
     const codexSelection = draftCodexSelection()
+    const modelSelection = draftModelSelection()
     const provider = !sessionId || pendingProviderSwitch() ? draftProvider() : undefined
     const model = provider ? draftModel() : undefined
     const worktree = !sessionId && draftWorktreeOptions()
       ? { isolated: draftIsolated(), selection: draftWorktreeSelection() }
       : previous?.worktree
-    const sameSelection = previous?.provider === provider && previous?.model === model && sameCodexSelection(previous?.codexSelection, codexSelection)
+    const sameSelection = previous?.provider === provider && previous?.model === model && sameModelSelection(previous?.modelSelection || previous?.codexSelection, modelSelection || codexSelection)
       && JSON.stringify(previous?.worktree) === JSON.stringify(worktree)
     const linkNotice = sharedPromptNotice() || undefined
     if (previous?.text === text && previous.start === start && previous.end === end && previous.direction === direction
@@ -6707,6 +6713,7 @@ defineClientPayload({
       ...(previous?.terminalExcerpts?.length ? { terminalExcerpts: previous.terminalExcerpts } : {}),
       ...(previous?.rewoundOperation ? { rewoundOperation: previous.rewoundOperation } : {}),
       ...(codexSelection ? { codexSelection } : {}),
+      ...(modelSelection ? { modelSelection } : {}),
       ...(provider ? { provider, model } : {}),
       ...(worktree ? { worktree } : {}),
       ...(linkNotice ? { linkNotice } : {}),
@@ -7058,7 +7065,8 @@ defineClientPayload({
       draftProvider.set(current.provider)
       draftModel.set(typeof current.model === 'string' ? current.model : '')
     }
-    if (draftIsCodex() && typeof current.codexSelection?.model === 'string') showDraftCodexSelection(current.codexSelection)
+    if (draftIsCodex() && typeof current.codexSelection?.model === 'string') showDraftModelSelection(current.codexSelection)
+    if (draftIsKiro() && typeof current.modelSelection?.model === 'string') showDraftModelSelection(current.modelSelection)
     if (!sessionId && current.worktree && draftProject?.trusted) {
       const selection = current.worktree.selection
       draftIsolated.set(current.worktree.isolated === true)
@@ -7154,6 +7162,7 @@ defineClientPayload({
       ...(choice.driverKind === 'codex' && (effort || serviceTier)
         ? { codexTurnOptions: { ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) } }
         : {}),
+      ...(choice.driverKind === 'kiro' && effort ? { reasoningEffort: effort } : {}),
     }
   }
 
@@ -7289,6 +7298,7 @@ defineClientPayload({
     }
 
     const codexSelection = draftCodexSelection()
+    const modelSelection = draftModelSelection()
     if (pendingProviderSwitch()) {
       startPending.set(true)
       try {
@@ -7296,7 +7306,7 @@ defineClientPayload({
         const model = draftModel() ? { model: draftModel() } : {}
         const { model: _model, ...options } = codexSelection ?? {}
         await sendCommand({ type: 'session.handoff', sessionId, afterTurnId: runningTurnId(), text, ...attachmentInput, ...choice, ...model,
-          ...(codexSelection ? { codexTurnOptions: options } : {}), ...freshContext }, commandId)
+          ...(codexSelection ? { codexTurnOptions: options } : {}), ...(modelSelection?.effort ? { reasoningEffort: modelSelection.effort } : {}), ...freshContext }, commandId)
         finishSend()
       }
       catch (error) {
@@ -7328,7 +7338,7 @@ defineClientPayload({
       || (freshContext.freshContext && followUps().entries.length))) {
       const actions = followUpActions()
       if (!actions) return
-      const accepted = actions.stage({ id: commandId, text, ...attachmentInput, ...(uploads ? { fileNames: files.map(file => file.name) } : {}), ...(codexSelection ? { codexSelection } : {}), ...freshContext })
+      const accepted = actions.stage({ id: commandId, text, ...attachmentInput, ...(uploads ? { fileNames: files.map(file => file.name) } : {}), ...(codexSelection ? { codexSelection } : {}), ...(modelSelection ? { modelSelection } : {}), ...freshContext })
       if (freshArm && storedFreshSession() === freshArm) storedFreshSession.set('')
       box.value = ''
       composerText.set('')
@@ -7406,7 +7416,7 @@ defineClientPayload({
     startPending.set(true)
     try {
       const compactAfterTurnId = compactNextPrompt() ? idleCompactionOffer()?.afterTurnId : undefined
-      await sendCommand({ type: 'session.turn.start', sessionId, text, ...attachmentInput, ...(codexSelection ? { codexSelection } : {}),
+      await sendCommand({ type: 'session.turn.start', sessionId, text, ...attachmentInput, ...(codexSelection ? { codexSelection } : {}), ...(modelSelection ? { modelSelection } : {}),
         ...(compactAfterTurnId === undefined ? {} : { compactAfterTurnId }), ...freshContext }, commandId)
       finishSend()
     }
@@ -8518,7 +8528,7 @@ defineClientPayload({
   // plain function wrapper, where `await` only exists behind `async`.
   async function connectLiveSession() {
     const codec = await import(codecUrl)
-    const { applyFollowUpEvent, approvalOutcomeLabel, claudeCompactionReturnAt, codexSelectionLabel, threadDisplayTitle, createFollowUpActions, createSessionSocket, createThreadSidebar, createTerminalDock, updateTranscriptMarkdown, createQuestionForm, paintQuestionFiles, useTranscriptControl, closeTranscriptMenu, createTranscriptHighlighter, watchWorkspaceChanges, loadWorkspaceReviewOptions, loadRepositoryStatus } = codec
+    const { applyFollowUpEvent, approvalOutcomeLabel, claudeCompactionReturnAt, modelSelectionLabel, threadDisplayTitle, createFollowUpActions, createSessionSocket, createThreadSidebar, createTerminalDock, updateTranscriptMarkdown, createQuestionForm, paintQuestionFiles, useTranscriptControl, closeTranscriptMenu, createTranscriptHighlighter, watchWorkspaceChanges, loadWorkspaceReviewOptions, loadRepositoryStatus } = codec
     const attention = workflowThreadPane ? null : codec.createThreadAttention({
       sessionId,
       mode: threadNotificationMode,
@@ -8789,12 +8799,12 @@ defineClientPayload({
         const followsActive = draftProvider() === previous && !pendingProviderSwitch()
         activeDriverValue.set(target)
         activeModel.set(payload.model || '')
+        const selection = { model: payload.model || '', ...(payload.driverKind === 'codex' ? payload.codexTurnOptions : { effort: payload.reasoningEffort }) }
         if (followsActive || draftProvider() === target) {
           draftProvider.set(target)
-          showDraftCodexSelection({ model: payload.model || '', ...payload.codexTurnOptions })
+          showDraftModelSelection(selection)
         }
-        appliedCodexSelection.set(payload.driverKind === 'codex' && payload.model
-          ? { model: payload.model, ...payload.codexTurnOptions } : null)
+        appliedModelSelection.set(payload.model && ['codex', 'kiro'].includes(payload.driverKind) ? selection : null)
       }
       if (payload.type === 'turn.started') {
         sessionError.set('')
@@ -8802,13 +8812,15 @@ defineClientPayload({
           contextUsage.set(null)
           idleCompactionCandidate.set(null)
         }
-        if (payload.codexSelection) {
-          const previous = appliedCodexSelection()
-          if (previous?.model !== payload.codexSelection.model || previous?.serviceTier !== payload.codexSelection.serviceTier)
+        const selection = payload.modelSelection || payload.codexSelection
+        if (selection) {
+          const previous = appliedModelSelection()
+          if (previous?.model !== selection.model || previous?.serviceTier !== selection.serviceTier)
             contextUsage.set(null)
-          const useApplied = matchesActiveCodexSelection(draftCodexSelection())
-          appliedCodexSelection.set(payload.codexSelection)
-          if (useApplied) showDraftCodexSelection(payload.codexSelection)
+          const useApplied = matchesActiveModelSelection(draftModelSelection() || draftCodexSelection())
+          appliedModelSelection.set(selection)
+          activeModel.set(selection.model)
+          if (useApplied) showDraftModelSelection(selection)
         }
         // Only the user's half opens a new exchange; the assistant's turn is
         // the reply within it.
@@ -8829,7 +8841,7 @@ defineClientPayload({
             automaticCompaction: payload.automaticCompaction === true,
             freshContext: payload.freshContext === true,
             providerSwitch: payload.switchedProvider ? 'Continued with ' + DRIVER_LABELS[payload.switchedProvider] : '',
-            modelChange: payload.modelChanged && payload.codexSelection ? codexSelectionLabel(payload.codexSelection) : '',
+            modelChange: payload.modelChanged && selection ? modelSelectionLabel(selection) : '',
             tools: [],
             inputRequests: [],
             hasResponse: false,

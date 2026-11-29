@@ -6,7 +6,7 @@
  * states, and the whole reason for keeping a log evaporates.
  */
 
-import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderContextUsage, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
+import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderContextUsage, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
 import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
@@ -44,6 +44,7 @@ export interface SessionState {
   /** Model override for this session. Empty means the provider's own default. */
   model: string
   codexTurnOptions?: CodexTurnOptions
+  reasoningEffort?: string
   providerSessionId: string
   /** Last confirmed native conversation and coverage for each provider account. */
   providerConversations?: Record<string, ProviderConversation>
@@ -157,6 +158,7 @@ export interface TurnState {
   role: 'user' | 'assistant'
   status: 'pending' | 'running' | 'complete' | 'interrupted' | 'failed'
   codexSelection?: CodexTurnSelection
+  modelSelection?: ModelTurnSelection
   providerTurnId?: string
   nativeFork?: NativeForkTarget
   compaction?: true
@@ -607,6 +609,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.providerInstanceId !== undefined ? { providerInstanceId: p.providerInstanceId } : {}),
         model: p.model ?? '',
         ...(p.codexTurnOptions ? { codexTurnOptions: p.codexTurnOptions } : {}),
+        ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
         providerSessionId: '',
         ...(fork ? {
           fork: { ...fork, state: fork.providerSessionId ? 'pending' : 'ready' },
@@ -742,6 +745,8 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       session.model = p.model ?? ''
       if (p.codexTurnOptions === undefined) delete session.codexTurnOptions
       else session.codexTurnOptions = p.codexTurnOptions
+      if (p.reasoningEffort === undefined) delete session.reasoningEffort
+      else session.reasoningEffort = p.reasoningEffort
       if (continuation && session.providerConversations)
         session.providerConversations[providerConversationKey(session)] = continuation
       if (!resumeNative) session.providerSessionId = ''
@@ -818,6 +823,11 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         session.model = model
         session.codexTurnOptions = options
       }
+      if (p.modelSelection) {
+        session.model = p.modelSelection.model
+        if (p.modelSelection.effort === undefined) delete session.reasoningEffort
+        else session.reasoningEffort = p.modelSelection.effort
+      }
       if (session.navigation?.settledAt || session.navigation?.snoozedUntil) {
         session.navigation.settledAt = null
         session.navigation.snoozedUntil = null
@@ -838,6 +848,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.automaticCompaction ? { automaticCompaction: true } : {}),
         ...(p.freshContext ? { freshContext: true } : {}),
         ...(p.codexSelection ? { codexSelection: p.codexSelection } : {}),
+        ...(p.modelSelection ? { modelSelection: p.modelSelection } : {}),
         ...(p.modelChanged ? { modelChanged: true } : {}),
         ...(p.switchedProvider ? { switchedProvider: p.switchedProvider } : {}),
         response: '',

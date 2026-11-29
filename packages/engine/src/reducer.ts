@@ -6,7 +6,7 @@
  * identical state rather than a similar one.
  */
 
-import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
+import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, ModelTurnSelection, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
 import { acceptedClaudeAccountCompaction, acceptedSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isCompactCommand, maximumThreadSnooze, offeredToolApproval, projectSettingsDelta, sameIssue, settingsDelta, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
 import { activeThreadOrder, checkpointReviewRepositories, conversationRewindPoint, forkResponsePoint, inactivityDeadline, isTurnActive, isolatedRewindScope, isVisiblePin, modelFavoriteIndex, profilePinnedThreads, providerConversation, sharesCheckout, threadShelf, workspaceSettings } from './projections'
 import { claudeIdleCompaction, effectiveClaudeCompaction } from './idle-compaction'
@@ -45,21 +45,31 @@ function followUpText(value: unknown, hasAttachments = false): string {
   return text
 }
 
-function sessionModel(command: { driverKind: unknown, model?: string, codexTurnOptions?: CodexTurnOptions }): {
+function validateReasoningEffort(effort: unknown): void {
+  if (effort !== undefined && (typeof effort !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(effort)))
+    throw new InvalidCommand('Choose a valid reasoning effort.')
+}
+
+function sessionModel(command: { driverKind: unknown, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }): {
   model?: string
   codexTurnOptions?: CodexTurnOptions
+  reasoningEffort?: string
 } {
   const model = command.model ? { model: command.model } : {}
+  if (command.reasoningEffort !== undefined) {
+    if (command.driverKind !== 'kiro' || typeof command.model !== 'string' || !command.model.trim() || command.model === 'default')
+      throw new InvalidCommand('Choose a specific Kiro model to set reasoning effort.')
+    validateReasoningEffort(command.reasoningEffort)
+  }
   const options = command.codexTurnOptions
-  if (options === undefined) return model
+  if (options === undefined) return command.reasoningEffort === undefined ? model : { ...model, reasoningEffort: command.reasoningEffort }
   if (command.driverKind !== 'codex' || typeof command.model !== 'string' || !command.model.trim()
     || !options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'effort' && key !== 'serviceTier'))
     throw new InvalidCommand('Model options require a specific Codex model.')
 
   const { effort, serviceTier } = options
-  if (effort !== undefined && (typeof effort !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(effort)))
-    throw new InvalidCommand('Choose a valid reasoning effort.')
+  validateReasoningEffort(effort)
   if (serviceTier !== undefined && (typeof serviceTier !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(serviceTier)))
     throw new InvalidCommand('Choose a valid speed tier.')
   return effort || serviceTier ? { ...model, codexTurnOptions: { ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) } } : model
@@ -75,14 +85,33 @@ function requestedCodexSelection(session: SessionState, selection: CodexTurnSele
   return { model, ...codexTurnOptions }
 }
 
-function turnStarted(session: SessionState, text: string, codexSelection?: CodexTurnSelection, queuedId?: string, freshContext = false, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[]): Extract<EventPayload, { type: 'turn.started' }> {
+type TurnSelections = { codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection }
+
+function requestedTurnSelections(session: SessionState, input: TurnSelections): TurnSelections {
+  const codexSelection = requestedCodexSelection(session, input.codexSelection)
+  if (input.modelSelection === undefined) return codexSelection ? { codexSelection } : {}
+
+  const selection = input.modelSelection
+  if (session.driverKind !== 'kiro' || !selection || typeof selection.model !== 'string'
+    || !selection.model.trim() || selection.model.length > 200
+    || Object.keys(selection).some(key => key !== 'model' && key !== 'effort'))
+    throw new InvalidCommand('Choose a model for this Kiro conversation.')
+  const { reasoningEffort } = sessionModel({ driverKind: session.driverKind, model: selection.model, reasoningEffort: selection.effort })
+  return { modelSelection: { model: selection.model, ...(reasoningEffort === undefined ? {} : { effort: reasoningEffort }) } }
+}
+
+function turnStarted(session: SessionState, text: string, selections?: TurnSelections, queuedId?: string, freshContext = false, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[]): Extract<EventPayload, { type: 'turn.started' }> {
   const compaction = isCompactCommand(text)
   if (freshContext && (typeof text !== 'string' || (!text.trim() && !attachments?.length && !terminalExcerpts?.length) || isClearCommand(text) || compaction))
     throw new InvalidCommand('Write a message to start the fresh provider session.')
-  const selection = compaction ? undefined : codexSelection ?? (session.driverKind === 'codex' && session.model
+  const codexSelection = compaction ? undefined : selections?.codexSelection ?? (session.driverKind === 'codex' && session.model
     ? { model: session.model, ...session.codexTurnOptions } : undefined)
-  const modelChanged = selection && session.turns.length > 0 && (selection.model !== session.model
-    || selection.effort !== session.codexTurnOptions?.effort || selection.serviceTier !== session.codexTurnOptions?.serviceTier)
+  const modelSelection = compaction ? undefined : selections?.modelSelection ?? (session.driverKind === 'kiro' && session.model
+    ? { model: session.model, ...(session.reasoningEffort === undefined ? {} : { effort: session.reasoningEffort }) } : undefined)
+  const modelChanged = session.turns.length > 0 && (codexSelection
+    ? codexSelection.model !== session.model || codexSelection.effort !== session.codexTurnOptions?.effort
+      || codexSelection.serviceTier !== session.codexTurnOptions?.serviceTier
+    : modelSelection && (modelSelection.model !== session.model || modelSelection.effort !== session.reasoningEffort))
   return {
     type: 'turn.started', turnId: (session.lastTurnId ?? session.turns.at(-1)?.id ?? 0) + 1, role: 'user', text,
     ...(attachments?.length ? { attachments } : {}),
@@ -90,7 +119,8 @@ function turnStarted(session: SessionState, text: string, codexSelection?: Codex
     ...(queuedId ? { queuedId } : {}),
     ...(freshContext ? { freshContext: true } : {}),
     ...(compaction ? { compaction: true } : {}),
-    ...(selection ? { codexSelection: selection } : {}),
+    ...(codexSelection ? { codexSelection } : {}),
+    ...(modelSelection ? { modelSelection } : {}),
     ...(modelChanged ? { modelChanged: true } : {}),
   }
 }
@@ -1050,7 +1080,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           ...model,
         } },
         { ...event, payload: {
-          ...turnStarted({ ...session, driverKind: command.driverKind, model: model.model ?? '', codexTurnOptions: model.codexTurnOptions }, command.text, undefined, undefined, command.freshContext === true, attachments, terminalExcerpts),
+          ...turnStarted({ ...session, driverKind: command.driverKind, model: model.model ?? '', codexTurnOptions: model.codexTurnOptions, reasoningEffort: model.reasoningEffort }, command.text, undefined, undefined, command.freshContext === true, attachments, terminalExcerpts),
           switchedProvider: command.driverKind,
         } },
       ]
@@ -1077,7 +1107,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const freshContext = command.freshContext === true
       if (freshContext && session.followUps.entries.length)
         throw new InvalidCommand('Queue this message after the existing follow-ups.')
-      const turn = turnStarted(session, command.text, requestedCodexSelection(session, command.codexSelection), undefined, freshContext, attachments, terminalExcerpts)
+      const turn = turnStarted(session, command.text, requestedTurnSelections(session, command), undefined, freshContext, attachments, terminalExcerpts)
       const base = { sessionId: session.id, commandId, at }
       if (!freshContext && command.compactAfterTurnId !== undefined && effectiveClaudeCompaction(state, session).idleCompaction !== 'off'
         && !isCompactCommand(command.text)) {
@@ -1120,13 +1150,13 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           throw new InvalidCommand('Restore this thread before queuing a message.')
         if (!state.workspaces.get(session.workspaceId)?.trusted)
           throw new InvalidCommand('Trust this workspace before queuing a message.')
-        const codexSelection = requestedCodexSelection(session, command.codexSelection)
+        const selections = requestedTurnSelections(session, command)
         const text = followUpText(command.text, Boolean(attachments?.length || terminalExcerpts?.length))
         const freshContext = command.freshContext === true
         if (isClearCommand(text) || (freshContext && isCompactCommand(text)))
           throw new InvalidCommand('Write a message to start the fresh provider session.')
         return emit({ type: 'queue.added', entry: {
-          id: commandId, text, ...(attachments?.length ? { attachments } : {}), ...excerptPayload, ...(codexSelection ? { codexSelection } : {}), ...(freshContext ? { freshContext: true } : {}),
+          id: commandId, text, ...(attachments?.length ? { attachments } : {}), ...excerptPayload, ...selections, ...(freshContext ? { freshContext: true } : {}),
         } })
       }
 
@@ -1187,6 +1217,9 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const selection = 'codexSelection' in entry ? entry.codexSelection : undefined
       if (selection && (selection.model !== session.model || selection.effort !== session.codexTurnOptions?.effort
         || selection.serviceTier !== session.codexTurnOptions?.serviceTier))
+        throw new InvalidCommand('This message is queued for a different model or settings.')
+      if ('modelSelection' in entry && entry.modelSelection
+        && (entry.modelSelection.model !== session.model || entry.modelSelection.effort !== session.reasoningEffort))
         throw new InvalidCommand('This message is queued for a different model or settings.')
       if ('attachments' in entry && entry.attachments?.length)
         throw new InvalidCommand('Messages with attachments wait for the current turn to finish.')
@@ -1258,7 +1291,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         if (!id || command.confirmResend !== true)
           throw new InvalidCommand('Use Send again on the message whose delivery could not be confirmed.')
       }
-      return [{ sessionId: session.id, commandId, at, payload: turnStarted(session, entry.text, entry.codexSelection, entry.id, entry.freshContext === true, entry.attachments, entry.terminalExcerpts) }]
+      return [{ sessionId: session.id, commandId, at, payload: turnStarted(session, entry.text, entry, entry.id, entry.freshContext === true, entry.attachments, entry.terminalExcerpts) }]
     }
 
     case 'thread.turn.interrupt': {

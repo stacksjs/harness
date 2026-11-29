@@ -7,6 +7,36 @@ import { probeBinary, runQuiet } from './cli-driver'
 const binary = 'kiro-cli'
 const defaultModelId = 'default'
 const compactMethod = '_kiro/session/compact'
+const modelListArgs = ['chat', '--list-models', '--format', 'json']
+
+// Capability table from T3 Code at the revision above. See ../T3CODE-LICENSE.md.
+const CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
+const CLAUDE_4_6_EFFORT_LEVELS = ['low', 'medium', 'high', 'max']
+const GPT_5_6_EFFORT_LEVELS = ['none', ...CLAUDE_EFFORT_LEVELS]
+const KIMI_K3_EFFORT_LEVELS = ['low', 'high', 'max']
+
+/**
+ * Reasoning levels per Kiro model id and its default level, copied from what
+ * Kiro 2.32.0 advertises, since `--list-models` names none. Unlisted models take
+ * no effort; the adapter sends only a level the live session offers.
+ */
+const KIRO_MODEL_EFFORT: Readonly<
+  Record<string, { readonly levels: ReadonlyArray<string>; readonly defaultLevel: string }>
+> = {
+  'claude-fable-5.1': { levels: CLAUDE_EFFORT_LEVELS, defaultLevel: 'high' },
+  'claude-opus-5.5': { levels: CLAUDE_EFFORT_LEVELS, defaultLevel: 'medium' },
+  'claude-opus-5': { levels: CLAUDE_EFFORT_LEVELS, defaultLevel: 'high' },
+  'claude-opus-4.8': { levels: CLAUDE_EFFORT_LEVELS, defaultLevel: 'high' },
+  'claude-opus-4.7': { levels: CLAUDE_EFFORT_LEVELS, defaultLevel: 'xhigh' },
+  'claude-opus-4.6': { levels: CLAUDE_4_6_EFFORT_LEVELS, defaultLevel: 'high' },
+  'claude-sonnet-5.5': { levels: CLAUDE_EFFORT_LEVELS, defaultLevel: 'high' },
+  'claude-sonnet-5': { levels: CLAUDE_EFFORT_LEVELS, defaultLevel: 'high' },
+  'claude-sonnet-4.6': { levels: CLAUDE_4_6_EFFORT_LEVELS, defaultLevel: 'high' },
+  'gpt-5.6-sol': { levels: GPT_5_6_EFFORT_LEVELS, defaultLevel: 'high' },
+  'gpt-5.6-terra': { levels: GPT_5_6_EFFORT_LEVELS, defaultLevel: 'high' },
+  'gpt-5.6-luna': { levels: GPT_5_6_EFFORT_LEVELS, defaultLevel: 'high' },
+  'kimi-k3': { levels: KIMI_K3_EFFORT_LEVELS, defaultLevel: 'max' },
+}
 const transport = createAcpDriver({
   kind: 'kiro',
   binary,
@@ -39,10 +69,16 @@ const transport = createAcpDriver({
         return Array.isArray(extensions) && extensions.includes(compactMethod)
       },
     },
-    configure: (config) => [
-      { configId: 'autopilot', value: config.autoApprove ? 'on' : 'off' },
-      ...(config.model && config.model !== defaultModelId ? [{ configId: 'model', value: config.model }] : []),
-    ],
+    configure: config => [{ configId: 'autopilot', value: config.autoApprove ? 'on' : 'off' }],
+    modelConfiguration: {
+      defaultModel: async (config) => {
+        const executable = config.binaryPath ?? binary
+        if (await accountStatus(executable, config.home) !== 'ready') return modelDefault()
+        const catalog = await runQuiet(executable, modelListArgs, config.home)
+        return modelDefault(catalog.ok ? readJson(catalog.output) : undefined)
+      },
+      effortOption: 'effortLevel',
+    },
   },
 })
 
@@ -57,13 +93,29 @@ function readJson(text: string): Record<string, unknown> | undefined {
   }
 }
 
+async function accountStatus(executable: string, home?: string): Promise<'ready' | 'unauthenticated' | 'failed'> {
+  // Identity Center writes a Profile block after its first JSON line.
+  const auth = await runQuiet(executable, ['whoami', '--format', 'json'], home)
+  const account = readJson(auth.output.trimStart().split('\n', 1)[0] ?? '')
+  if (account?.account === null) return 'unauthenticated'
+  return auth.ok && account ? 'ready' : 'failed'
+}
+
 function model(id: string, name: string, isDefault: boolean): ProviderModel {
-  return { id, name, isDefault, reasoningEfforts: [], speedTiers: [] }
+  const effort = !isDefault && Object.hasOwn(KIRO_MODEL_EFFORT, id) ? KIRO_MODEL_EFFORT[id] : undefined
+  return {
+    id, name, isDefault, reasoningEfforts: effort ? [...effort.levels] : [], speedTiers: [],
+    ...(effort ? { defaultReasoningEffort: effort.defaultLevel } : {}),
+  }
+}
+
+function modelDefault(response?: Record<string, unknown>): string {
+  return typeof response?.default_model === 'string' && response.default_model.trim() ? response.default_model : 'auto'
 }
 
 function modelCatalog(output: string): ProviderModel[] {
   const response = readJson(output)
-  const defaultId = typeof response?.default_model === 'string' ? response.default_model : 'auto'
+  const defaultId = modelDefault(response)
   const listed = new Map<string, string>()
   for (const item of Array.isArray(response?.models) ? response.models : []) {
     if (typeof item?.model_id !== 'string' || !item.model_id.trim()) continue
@@ -83,18 +135,16 @@ export const KiroDriver: Driver = {
     const installed = await probeBinary(executable, config.home)
     if (installed.status !== 'ready') return installed
 
-    // Identity Center writes a Profile block after its first JSON line.
-    const auth = await runQuiet(executable, ['whoami', '--format', 'json'], config.home)
-    const account = readJson(auth.output.trimStart().split('\n', 1)[0] ?? '')
-    if (account?.account === null)
+    const auth = await accountStatus(executable, config.home)
+    if (auth === 'unauthenticated')
       return { ...installed, status: 'unauthenticated', message: 'Run `kiro-cli login` to connect your account.' }
-    if (!auth.ok || !account)
+    if (auth === 'failed')
       return { ...installed, status: 'failed', message: 'Could not read the Kiro CLI account.' }
 
     // Listing models while signed out opens a login flow. Probe only after
     // whoami succeeds and expose only the catalog, never identity details.
     if (!options?.includeModels) return installed
-    const available = await runQuiet(executable, ['chat', '--list-models', '--format', 'json'], config.home)
+    const available = await runQuiet(executable, modelListArgs, config.home)
     return { ...installed, models: modelCatalog(available.ok ? available.output : '') }
   },
 }

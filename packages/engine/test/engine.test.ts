@@ -205,6 +205,36 @@ describe('Engine — the M1 exit criterion', () => {
     expect(current.followUps.entries).toEqual([])
   })
 
+  it('replays Kiro reasoning, applies a queued selection and clears it on the provider default', async () => {
+    const { engine, store } = await bootedEngine()
+    const { workspaceId } = await withWorkspace(engine)
+    const create = envelope({ type: 'session.create', workspaceId, driverKind: 'kiro', model: 'claude-opus-5.5', reasoningEffort: 'high' })
+    const sessionId = derivedId(create.id)
+    await engine.dispatch(create)
+    await engine.dispatch(envelope({ type: 'session.turn.start', sessionId, text: 'Start with High' }))
+    await engine.dispatchInternal(envelope({ type: 'thread.steer.ready', sessionId, turnId: 1 }))
+    const modelSelection = { model: 'claude-sonnet-4.6', effort: 'max' }
+    const queued = envelope({ type: 'session.queue.add', sessionId, text: 'Use Sonnet next', modelSelection })
+    await engine.dispatch(queued)
+    await expect(engine.dispatch(envelope({ type: 'session.turn.steer', sessionId, turnId: 1, id: queued.id })))
+      .rejects.toThrow('queued for a different model')
+    await engine.dispatchInternal(envelope({ type: 'thread.turn.complete', sessionId, turnId: 1, tokensIn: 1, tokensOut: 1, cost: 0 }))
+
+    const reopened = new Engine({ store, reducer: reduce })
+    await reopened.hydrate()
+    const second = await reopened.dispatch(envelope({ type: 'session.queue.send', sessionId, id: queued.id }))
+    expect(second.events[0]?.payload).toMatchObject({ type: 'turn.started', modelSelection, modelChanged: true })
+    const session = reopened.current.sessions.get(sessionId)!
+    expect(session.turns.map(turn => turn.modelSelection)).toEqual([{ model: 'claude-opus-5.5', effort: 'high' }, modelSelection])
+    expect(session.reasoningEffort).toBe('max')
+    await reopened.dispatchInternal(envelope({ type: 'thread.turn.complete', sessionId, turnId: 2, tokensIn: 1, tokensOut: 1, cost: 0 }))
+    await expect(reopened.dispatch(envelope({ type: 'session.turn.start', sessionId, text: 'Invalid', modelSelection: { model: 'default', effort: 'high' } })))
+      .rejects.toThrow('specific Kiro model')
+    await reopened.dispatch(envelope({ type: 'session.turn.start', sessionId, text: 'Use my account default', modelSelection: { model: 'default' } }))
+    expect(session.model).toBe('default')
+    expect(session.reasoningEffort).toBe(undefined)
+  })
+
   it('rejects Codex model options on an unselected model, a different provider, or an invalid tier', async () => {
     const { engine } = await bootedEngine()
     const { workspaceId } = await withWorkspace(engine)

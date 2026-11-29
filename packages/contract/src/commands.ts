@@ -24,16 +24,21 @@ export interface CodexTurnOptions {
   serviceTier?: string
 }
 
-export interface CodexTurnSelection extends CodexTurnOptions {
+export interface ModelTurnSelection {
   model: string
+  effort?: string
 }
 
-export function codexSelectionLabel(selection: CodexTurnSelection): string {
+export type CodexTurnSelection = ModelTurnSelection & CodexTurnOptions
+
+export function modelSelectionLabel(selection: ModelTurnSelection & { serviceTier?: string }): string {
   const { model, effort, serviceTier } = selection
   const display = (value: string) => value.charAt(0).toUpperCase() + value.slice(1)
   return [model, effort && (effort === 'xhigh' ? 'Extra high' : display(effort)), serviceTier && display(serviceTier)]
     .filter(Boolean).join(' · ')
 }
+
+export const codexSelectionLabel = modelSelectionLabel
 
 export interface ModelFavorite {
   driverKind: DriverKind
@@ -86,6 +91,7 @@ export type ClientCommand =
       driverKind: DriverKind
       model?: string
       codexTurnOptions?: CodexTurnOptions
+      reasoningEffort?: string
       /**
        * Run this session in a git worktree of its own.
        *
@@ -97,12 +103,12 @@ export type ClientCommand =
       providerInstanceId?: number
       issue?: IssueReference
     }
-  | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, label: string, model?: string, codexTurnOptions?: CodexTurnOptions }
+  | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, label: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
   | { type: 'session.fork', sessionId: number, turnId: number }
-  | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, text: string, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
-  | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
+  | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, text: string, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
+  | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'session.turn.interrupt', sessionId: number }
-  | { type: 'session.queue.add', sessionId: number, text: string, codexSelection?: CodexTurnSelection, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
+  | { type: 'session.queue.add', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'session.queue.edit', sessionId: number, id: string, text: string, previousText: string, terminalExcerpts?: TerminalExcerpt[], previousTerminalExcerptIds?: string[] }
   | { type: 'session.queue.remove', sessionId: number, id: string }
   | { type: 'session.queue.move', sessionId: number, id: string, direction: 'up' | 'down' }
@@ -192,7 +198,7 @@ export type InternalCommand =
   | { type: 'thread.queue.advance', sessionId: number }
   | { type: 'thread.compact.idle', sessionId: number, afterTurnId: number }
   | { type: 'thread.queue.hold', sessionId: number }
-  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, path: string, model?: string, codexTurnOptions?: CodexTurnOptions }
+  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, path: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
   | { type: 'thread.message.assistant.delta', sessionId: number, turnId: number, text: string }
   | { type: 'thread.message.assistant.complete', sessionId: number, turnId: number }
   | { type: 'thread.tool.call.begin', sessionId: number, turnId: number, callId: string, toolName: string, args: unknown }

@@ -137,11 +137,11 @@ export function createFollowUpActions(options: FollowUpOptions) {
     clearTimeout(retry)
     let entry = local()?.[0]
     while (entry && !disposed && online() && (!entry.error || retryFailed)) {
-      const { id, text, codexSelection, freshContext, uploads, terminalExcerpts } = entry
+      const { id, text, codexSelection, modelSelection, freshContext, uploads, terminalExcerpts } = entry
       sending.set(id)
       local.set(local().map(item => item.id === id ? { ...item, attempted: true } : item))
       try {
-        await send({ type: 'session.queue.add', sessionId, text, ...(terminalExcerpts?.length ? { terminalExcerpts } : {}), ...(uploads ? { uploads } : {}), ...(codexSelection ? { codexSelection } : {}), ...(freshContext ? { freshContext } : {}) }, id)
+        await send({ type: 'session.queue.add', sessionId, text, ...(terminalExcerpts?.length ? { terminalExcerpts } : {}), ...(uploads ? { uploads } : {}), ...(codexSelection ? { codexSelection } : {}), ...(modelSelection ? { modelSelection } : {}), ...(freshContext ? { freshContext } : {}) }, id)
         accepted.add(id)
         local.set(local().filter(item => item.id !== id))
       }

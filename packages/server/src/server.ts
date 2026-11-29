@@ -286,6 +286,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           path: scratchWorkspacePath(scratchDirectory, envelope.id, command.label),
           ...(command.model ? { model: command.model } : {}),
           ...(command.codexTurnOptions === undefined ? {} : { codexTurnOptions: command.codexTurnOptions }),
+          ...(command.reasoningEffort === undefined ? {} : { reasoningEffort: command.reasoningEffort }),
         }
       }
       if (command.type === 'session.handoff' && !driverKinds().includes(command.driverKind))

@@ -8,7 +8,7 @@
  */
 
 import type { ClaudeAccountCompaction, HostSettings, ProjectSettings, ThreadNavigation } from '@harness/contract'
-import { approvalOutcomeLabel, codexSelectionLabel, terminalExcerptLabel } from '@harness/contract'
+import { approvalOutcomeLabel, modelSelectionLabel, terminalExcerptLabel } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, isForkableResponse, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { existsSync } from 'node:fs'
@@ -288,6 +288,7 @@ export function viewProps(state: HarnessState, options: {
           driverKind: active.driverKind,
           model: active.model,
           codexTurnOptions: active.codexTurnOptions,
+          reasoningEffort: active.reasoningEffort,
           providerInstanceId: active.providerInstanceId,
           contextUsage: activeContextUsage(active),
           idleCompaction: claudeIdleCompaction(active, Date.now()),
@@ -301,47 +302,50 @@ export function viewProps(state: HarnessState, options: {
           // Shown in the header when the session has a checkout of its own, so
           // it is obvious the agent is not editing the workspace directly.
           branch: active.branch,
-          turns: active.turns.map((turn, index) => ({
-            id: turn.id,
-            prompt: turn.prompt,
-            terminalExcerpts: (turn.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })),
-            attachments: (turn.attachments ?? []).map(({ id, name, image }) => ({ id, image, nameHtml: escapeTranscriptText(name) })),
-            response: turn.response,
-            ...(turn.finalResponse ? { finalResponse: turn.finalResponse } : {}),
-            status: turn.status,
-            ...(turn.contextCompacted ? { contextCompacted: true } : {}),
-            ...(turn.automaticCompaction ? { automaticCompaction: true } : {}),
-            ...(turn.freshContext ? { freshContext: true } : {}),
-            forkable: isForkableResponse(turn),
-            canRewindConversation: Boolean(activeWorkspaceTrusted && conversationRewindPoint(active, index)),
-            switchedProvider: turn.switchedProvider,
-            modelChange: turn.modelChanged && turn.codexSelection ? codexSelectionLabel(turn.codexSelection) : undefined,
-            steerable: turn.steerable === true,
-            steered: (turn.steered ?? []).map(message => ({ ...message, terminalExcerpts: (message.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })) })),
-            ...(turn.approvals ? { approvals: turn.approvals.map(({ outcome, ...request }) => ({
-              ...request, ...(outcome ? { outcome: approvalOutcomeLabel(outcome) } : {}),
-            })) } : {}),
-            inputRequests: (turn.inputRequests ?? []).map(request => ({
-              requestId: request.requestId,
-              outcome: request.outcome,
-              attachments: (request.attachments ?? []).map(file => ({ ...file, nameHtml: escapeTranscriptText(file.name) })),
-            })),
-            // What the agent actually did. A reply without these is a summary
-            // of work you cannot review.
-            // The snapshot taken before this turn ran, which is what "undo
-            // this turn" reverts to. 0 when there is none — a workspace that
-            // is not a repository, or a turn from before checkpointing.
-            checkpointId: activeWorkspaceTrusted ? checkpointStarts.get(turn.id)?.id ?? 0 : 0,
-            checkpointResetsStaging: Boolean(checkpointStarts.get(turn.id)?.repositories),
-            reviewRepositories: activeWorkspaceTrusted && turn.status === 'complete'
-              ? checkpointReviewRepositories(checkpointStarts.get(turn.id), checkpointEnds.get(turn.id)) : [],
-            toolCalls: turn.toolCalls.map(call => ({
-              callId: call.callId,
-              name: call.name,
-              // Three states, not two: running, succeeded, failed.
-              state: call.ok === null ? 'running' : call.ok ? 'ok' : 'failed',
-            })),
-          })),
+          turns: active.turns.map((turn, index) => {
+            const selection = turn.modelSelection ?? turn.codexSelection
+            return {
+              id: turn.id,
+              prompt: turn.prompt,
+              terminalExcerpts: (turn.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })),
+              attachments: (turn.attachments ?? []).map(({ id, name, image }) => ({ id, image, nameHtml: escapeTranscriptText(name) })),
+              response: turn.response,
+              ...(turn.finalResponse ? { finalResponse: turn.finalResponse } : {}),
+              status: turn.status,
+              ...(turn.contextCompacted ? { contextCompacted: true } : {}),
+              ...(turn.automaticCompaction ? { automaticCompaction: true } : {}),
+              ...(turn.freshContext ? { freshContext: true } : {}),
+              forkable: isForkableResponse(turn),
+              canRewindConversation: Boolean(activeWorkspaceTrusted && conversationRewindPoint(active, index)),
+              switchedProvider: turn.switchedProvider,
+              modelChange: turn.modelChanged && selection ? modelSelectionLabel(selection) : undefined,
+              steerable: turn.steerable === true,
+              steered: (turn.steered ?? []).map(message => ({ ...message, terminalExcerpts: (message.terminalExcerpts ?? []).map(excerpt => ({ ...excerpt, label: terminalExcerptLabel(excerpt) })) })),
+              ...(turn.approvals ? { approvals: turn.approvals.map(({ outcome, ...request }) => ({
+                ...request, ...(outcome ? { outcome: approvalOutcomeLabel(outcome) } : {}),
+              })) } : {}),
+              inputRequests: (turn.inputRequests ?? []).map(request => ({
+                requestId: request.requestId,
+                outcome: request.outcome,
+                attachments: (request.attachments ?? []).map(file => ({ ...file, nameHtml: escapeTranscriptText(file.name) })),
+              })),
+              // What the agent actually did. A reply without these is a summary
+              // of work you cannot review.
+              // The snapshot taken before this turn ran, which is what "undo
+              // this turn" reverts to. 0 when there is none — a workspace that
+              // is not a repository, or a turn from before checkpointing.
+              checkpointId: activeWorkspaceTrusted ? checkpointStarts.get(turn.id)?.id ?? 0 : 0,
+              checkpointResetsStaging: Boolean(checkpointStarts.get(turn.id)?.repositories),
+              reviewRepositories: activeWorkspaceTrusted && turn.status === 'complete'
+                ? checkpointReviewRepositories(checkpointStarts.get(turn.id), checkpointEnds.get(turn.id)) : [],
+              toolCalls: turn.toolCalls.map(call => ({
+                callId: call.callId,
+                name: call.name,
+                // Three states, not two: running, succeeded, failed.
+                state: call.ok === null ? 'running' : call.ok ? 'ok' : 'failed',
+              })),
+            }
+          }),
         }
       : null,
     serverUrl: options.serverUrl,
