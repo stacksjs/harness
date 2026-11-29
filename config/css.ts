@@ -498,6 +498,8 @@ const RESPONSIVE_SHELL = `
 }
 [data-composer-toolbar] { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
 [data-composer-provider-controls] { display: flex; min-width: 0; align-items: center; }
+[data-permission-trigger] { max-inline-size: 9.5rem; }
+[data-composer-provider-controls]:has([data-permission-trigger]:not([hidden])) [data-model-picker-trigger] { flex: 1 1 auto; }
 [data-composer-provider-controls] select { max-width: min(230px, 100%); }
 [data-composer-actions] { flex-shrink: 0; align-items: center; }
 @media (max-width: 47.999rem) {

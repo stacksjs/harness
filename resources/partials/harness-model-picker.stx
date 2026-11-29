@@ -83,6 +83,7 @@
       </fieldset>
     </section>
     <footer data-draft-model-footer>
+      <button type="button" :hidden="!canCompose" data-model-permissions @click="permissionsFromModelPicker">Permissions</button>
       <button type="button" @click="closeDraftPicker">Done</button>
     </footer>
   </div>

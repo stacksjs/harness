@@ -160,6 +160,12 @@ export const keybindingCommands: readonly KeybindingCommand[] = [
     desktopDefault: true,
   })),
   {
+    id: 'composer.permissions',
+    label: 'Choose thread permissions',
+    description: 'Open the permission modes for the current thread or draft.',
+    chord: 'Mod+Shift+A',
+  },
+  {
     id: 'composer.stash',
     label: 'Stash or restore prompt',
     description: 'Save the draft or open the stash when the composer is empty.',

@@ -3203,6 +3203,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           nativeProbeUrl,
           remoteEnabled: access !== null,
           canLaunchWorkspaceEditor,
+          canChangePermissions: canUseHostPrivileges(request, url),
+          permissionCeiling,
           workflowsEnabled: canLaunchWorkspaceEditor && workflows !== null,
           workflowOrigin: canLaunchWorkspaceEditor && id && engine.current.sessions.has(id) && workflows
             ? workflows.agentOrigin(engine.current.workspaces.get(engine.current.sessions.get(id)!.workspaceId)?.profileId ?? 0, id)

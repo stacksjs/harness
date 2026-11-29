@@ -11,6 +11,7 @@ on:
       - 'resources/**'
       - 'scripts/drive-page.ts'
       - 'scripts/drive-approval-feedback.ts'
+      - 'scripts/drive-permission-modes.ts'
       - 'scripts/drive-chat-settings.ts'
       - 'scripts/drive-assistant-citations.ts'
       - 'scripts/drive-thread-mentions.ts'
@@ -33,6 +34,7 @@ on:
       - 'resources/**'
       - 'scripts/drive-page.ts'
       - 'scripts/drive-approval-feedback.ts'
+      - 'scripts/drive-permission-modes.ts'
       - 'scripts/drive-chat-settings.ts'
       - 'scripts/drive-assistant-citations.ts'
       - 'scripts/drive-thread-mentions.ts'
@@ -72,6 +74,9 @@ jobs:
       - run: bun --config=/dev/null scripts/drive-approval-feedback.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/approval-feedback
+      - run: bun --config=/dev/null scripts/drive-permission-modes.ts
+        env:
+          HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/permission-modes
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

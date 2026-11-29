@@ -7,8 +7,8 @@
  * has run.
  */
 
-import type { ClaudeAccountCompaction, HostSettings, ProjectSettings, ThreadNavigation } from '@harness/contract'
-import { approvalOutcomeLabel, assistantCitationHref, assistantPromptText, handoffDivider, modelSelectionLabel, splitAssistantCitations, terminalExcerptLabel } from '@harness/contract'
+import type { ClaudeAccountCompaction, HostSettings, PermissionMode, ProjectSettings, ThreadNavigation } from '@harness/contract'
+import { approvalOutcomeLabel, assistantCitationHref, assistantPromptText, handoffDivider, isPermissionModeAbove, modelSelectionLabel, permissionModes, splitAssistantCitations, supportsPermissionMode, terminalExcerptLabel } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, isForkableResponse, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { existsSync } from 'node:fs'
@@ -20,6 +20,13 @@ import type { SettingsSection } from './settings-location'
 import { threadTitle } from './thread-search'
 import { threadSidebarLayout } from './thread-sidebar'
 import { escapeTranscriptText, renderLinkedUserPrompt } from './transcript-markdown'
+
+const permissionLabels = {
+  'approval-required': { label: 'Supervised', detail: 'Ask before commands and file changes that need approval.' },
+  'auto-accept-edits': { label: 'Auto-accept edits', detail: 'Allow file edits. Other actions can still ask.' },
+  'auto': { label: 'Auto', detail: 'Let the provider review routine actions and ask about others.' },
+  'full-access': { label: 'Full access', detail: 'Allow commands and file edits without routine approval prompts.' },
+} satisfies Record<PermissionMode, { label: string, detail: string }>
 
 interface ProjectSummary {
   id: number
@@ -57,6 +64,9 @@ export interface ViewProps {
   /** Whether this server accepts paired devices, which gates the pairing UI. */
   remoteEnabled: boolean
   canLaunchWorkspaceEditor: boolean
+  canChangePermissions: boolean
+  permissionCeiling: PermissionMode | null
+  permissionOptions: Array<{ mode: PermissionMode, label: string, detail: string, restricted: boolean, providers: string[] | null }>
   canInitializeGit: boolean
   workflowsEnabled: boolean
   workflowThreadPane?: boolean
@@ -143,6 +153,8 @@ export function viewProps(state: HarnessState, options: {
   nativeProbeUrl?: string
   remoteEnabled?: boolean
   canLaunchWorkspaceEditor?: boolean
+  canChangePermissions?: boolean
+  permissionCeiling?: PermissionMode
   workflowsEnabled?: boolean
   workflowThreadPane?: boolean
   workflowOrigin?: { title: string, step: string, href: string } | null
@@ -219,6 +231,14 @@ export function viewProps(state: HarnessState, options: {
     })),
     remoteEnabled: options.remoteEnabled === true,
     canLaunchWorkspaceEditor: options.canLaunchWorkspaceEditor === true,
+    canChangePermissions: options.canChangePermissions === true,
+    permissionCeiling: options.permissionCeiling ?? null,
+    permissionOptions: permissionModes.map(mode => ({
+      mode,
+      ...permissionLabels[mode],
+      restricted: isPermissionModeAbove(mode, options.permissionCeiling),
+      providers: mode === 'approval-required' ? null : (['claude', 'codex'] as const).filter(provider => supportsPermissionMode(provider, mode)),
+    })),
     canInitializeGit: Boolean(options.canLaunchWorkspaceEditor && !options.missingThread && selectedWorkspace?.trusted && !selectedWorkspace.scratch
       && !active?.isolate && !active?.worktreePath && !active?.importedCheckoutPath && !active?.navigation?.archivedAt && !existsSync(join(selectedWorkspace.path, '.git'))),
     workflowsEnabled: options.workflowsEnabled === true,
@@ -268,6 +288,7 @@ export function viewProps(state: HarnessState, options: {
             error: active.fork.error,
           } : undefined,
           state: active.state,
+          permissionMode: active.permissionMode ?? null,
           lastError: active.state === 'failed' ? active.lastError : undefined,
           pendingRewind: active.pendingRewind?.checkpointId ?? 0,
           rewindNotice: active.rewindNotice ?? '',
