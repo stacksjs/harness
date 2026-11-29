@@ -117,7 +117,7 @@ export const initialLinkedPullRequests = activeSession?.linkedPullRequests || []
 export const initialLinkedIssues = activeSession?.linkedIssues || []
 export const promptLinkProfile = $props.promptLinkProfile || 0
 export const initialModelSelection = activeSession?.model && (activeCodex || sessionDriver === 'kiro')
-  ? { model: activeSession.model, ...(activeCodex ? activeSession.codexTurnOptions : { effort: activeSession.reasoningEffort }) } : null
+  ? { model: activeSession.model, ...(activeCodex ? activeSession.codexTurnOptions : { effort: activeSession.reasoningEffort, agent: activeSession.kiroAgent }) } : null
 export const activeWorkspaceId = activeSession ? (activeSession.workspaceId || 0) : 0
 export const activeScratchSession = activeSession?.scratch === true
 export const usageDefaultHref = '/usage?' + new URLSearchParams({
@@ -4237,6 +4237,7 @@ defineClientPayload({
   const draftProvider = state(activeSessionId ? activeDriverValue() : defaultDriver())
   const draftModel = state(initialSessionModel)
   const draftEffort = state(initialModelSelection?.effort || '')
+  const draftAgent = state(initialModelSelection?.agent || '')
   const draftSpeed = state(initialModelSelection?.serviceTier || '')
   const composerProviders = derived(() => [...defaultProviders(), ...providerAccounts()])
   const pendingProviderSwitch = derived(() => Boolean(sessionId && (draftProvider() !== activeDriverValue()
@@ -4260,10 +4261,10 @@ defineClientPayload({
   }
   function draftModelSelection() {
     if (!draftIsKiro() || !draftModel()) return undefined
-    return { model: draftModel(), ...(draftEffort() ? { effort: draftEffort() } : {}) }
+    return { model: draftModel(), ...(draftEffort() ? { effort: draftEffort() } : {}), ...(draftAgent() ? { agent: draftAgent() } : {}) }
   }
   function sameModelSelection(left, right) {
-    return left?.model === right?.model && left?.effort === right?.effort && left?.serviceTier === right?.serviceTier
+    return left?.model === right?.model && left?.effort === right?.effort && left?.serviceTier === right?.serviceTier && left?.agent === right?.agent
   }
   function matchesActiveModelSelection(selection) {
     return !selection || sameModelSelection(selection, appliedModelSelection())
@@ -4271,6 +4272,7 @@ defineClientPayload({
   function showDraftModelSelection(selection) {
     draftModel.set(selection.model)
     draftEffort.set(typeof selection.effort === 'string' ? selection.effort : '')
+    draftAgent.set(typeof selection.agent === 'string' ? selection.agent : '')
     draftSpeed.set(typeof selection.serviceTier === 'string' ? selection.serviceTier : '')
   }
   function canSteerDraft() {
@@ -4286,12 +4288,13 @@ defineClientPayload({
   const draftPickerLabel = derived(() => {
     if (comparingModels()) return draftModelChoices().map(modelBatchTargetName).join(', ')
     const model = selectedDraftModel()
+    const agent = draftIsKiro() && draftAgent() ? selectedDraftAccount()?.agents?.find(row => row.id === draftAgent())?.label || draftAgent() : ''
     const effort = draftEffort()
     const speed = model?.speedTiers.find(tier => tier.id === draftSpeed())?.name
     const modelId = draftModel()
     const fallbackName = draftIsKiro() && modelId === 'default' ? 'Kiro default' : modelId
-    return model ? [model.name, effort ? pickerEffortLabel(effort) : '', speed].filter(Boolean).join(' · ')
-      : fallbackName ? [fallbackName, effort ? pickerEffortLabel(effort) : '', draftSpeed()].filter(Boolean).join(' · ')
+    return model ? [model.name, agent, effort ? pickerEffortLabel(effort) : '', speed].filter(Boolean).join(' · ')
+      : fallbackName ? [fallbackName, agent, effort ? pickerEffortLabel(effort) : '', draftSpeed()].filter(Boolean).join(' · ')
         : selectedDraftAccount()?.name || DRIVER_LABELS[draftProvider().split(':')[0]]
   })
 
@@ -4315,6 +4318,19 @@ defineClientPayload({
     return (pickerAccount() === draftProvider() || pickerAccount() === 'favorites') && (draftIsCodex() || draftIsKiro())
       && (model?.reasoningEfforts.length || model?.speedTiers.length) ? model : undefined
   })
+  const pickerAgents = derived(() => draftIsKiro() && (pickerAccount() === draftProvider() || pickerAccount() === 'favorites')
+    ? selectedDraftAccount()?.agents || [] : [])
+  const showPickerAgents = derived(() => pickerAgents().length > 1 || (pickerAgents().length > 0 && Boolean(draftAgent())))
+  const pickerAgentId = derived(() => draftAgent() || pickerAgents().find(agent => agent.isDefault)?.id || '')
+  const pickerAgentUnavailable = derived(() => Boolean(draftAgent() && !pickerAgents().some(agent => agent.id === draftAgent())))
+  const pickerKiroRefresh = derived(() => composerProviders().some(account => account.value === pickerAccount() && account.kind === 'kiro' && account.status === 'ready'))
+  const refreshingKiroAgents = state(false)
+  async function refreshKiroAgents() {
+    if (refreshingKiroAgents()) return
+    refreshingKiroAgents.set(true)
+    try { await annotateDriverPickers(true) }
+    finally { refreshingKiroAgents.set(false) }
+  }
   const pickerResults = derived(() => {
     const search = pickerQuery().toLowerCase().trim().split(/\s+/).filter(Boolean)
     const favoritesOnly = pickerAccount() === 'favorites'
@@ -4505,7 +4521,7 @@ defineClientPayload({
     const account = selectedDraftAccount()
     const model = selectedDraftModel() || account?.models?.find(model => model.isDefault)
     if (!model) return null
-    return { account: account.value, id: model.id, name: model.name, effort: draftEffort(), speed: draftSpeed() }
+    return { account: account.value, id: model.id, name: model.name, effort: draftEffort(), speed: draftSpeed(), agent: draftAgent() }
   }
 
   function modelChoicesWithOptions() {
@@ -4528,6 +4544,7 @@ defineClientPayload({
       draftProvider.set(choice.account)
       draftModel.set(choice.id)
       draftEffort.set(choice.effort)
+      draftAgent.set(choice.agent || '')
       draftSpeed.set(choice.speed)
     }
     void nextTick(positionDraftPicker)
@@ -4545,10 +4562,12 @@ defineClientPayload({
         draftProvider.set(choice.account)
         draftModel.set(choice.id)
         draftEffort.set(choice.effort)
+        draftAgent.set(choice.agent || '')
         draftSpeed.set(choice.speed)
       }
     }
     if (draftProvider() !== result.account || draftModel() !== result.id) {
+      if (draftProvider() !== result.account) draftAgent.set('')
       draftProvider.set(result.account)
       draftModel.set(result.id)
       draftEffort.set(sessionId ? selectedDraftModel()?.defaultReasoningEffort || '' : '')
@@ -4557,7 +4576,7 @@ defineClientPayload({
     if (!sessionId && !result.account.includes(':')) localStorage.setItem('harness.defaultDriver', result.account)
     if (pickerAccount() !== 'favorites') browsePickerAccount(result.account)
     pickerIndex.set(Math.max(0, pickerResults().findIndex(row => row.key === result.key)))
-    if (!pickerOptionModel()) closeDraftPicker()
+    if (!pickerOptionModel() && !showPickerAgents()) closeDraftPicker()
     else void nextTick(positionDraftPicker)
   }
 
@@ -4601,12 +4620,12 @@ defineClientPayload({
   // probes the CLIs (installed? signed in? version?) and both pickers carry
   // the answer in their option labels, with unusable agents disabled — a
   // driver you cannot run should not be one click from a dead session.
-  async function annotateDriverPickers() {
+  async function annotateDriverPickers(refresh = false) {
     if (workspaceStatusPaused) return
     const workspace = Number(activeWorkspaceId) || draftProject?.id || 0
     const modelsQuery = canCompose && (!activeSessionId || draftPickerOpen()) ? '&models=1' : ''
     const scratchQuery = !workspace && draftWithoutProject ? '&scope=scratch' : ''
-    const url = `/drivers?workspace=${workspace}&profile=${Number(activeProfile) || 0}${modelsQuery}${scratchQuery}`
+    const url = `/drivers?workspace=${workspace}&profile=${Number(activeProfile) || 0}${modelsQuery}${scratchQuery}${refresh === true ? '&refresh=kiro' : ''}`
     if (providerCatalogRequest?.url === url && !providerCatalogRequest.controller.signal.aborted) return
     providerCatalogRequest?.controller.abort()
     const controller = new AbortController()
@@ -4748,6 +4767,7 @@ defineClientPayload({
       draftProvider.set(choice.account)
       draftModel.set(choice.id)
       draftEffort.set(choice.effort)
+      draftAgent.set(choice.agent || '')
       draftSpeed.set(choice.speed)
     }
   })
@@ -7176,6 +7196,7 @@ defineClientPayload({
         ? { codexTurnOptions: { ...(effort ? { effort } : {}), ...(serviceTier ? { serviceTier } : {}) } }
         : {}),
       ...(choice.driverKind === 'kiro' && effort ? { reasoningEffort: effort } : {}),
+      ...(choice.driverKind === 'kiro' && selection.agent ? { kiroAgent: selection.agent } : {}),
     }
   }
 
@@ -7319,7 +7340,8 @@ defineClientPayload({
         const model = draftModel() ? { model: draftModel() } : {}
         const { model: _model, ...options } = codexSelection ?? {}
         await sendCommand({ type: 'session.handoff', sessionId, afterTurnId: runningTurnId(), text, ...attachmentInput, ...choice, ...model,
-          ...(codexSelection ? { codexTurnOptions: options } : {}), ...(modelSelection?.effort ? { reasoningEffort: modelSelection.effort } : {}), ...freshContext }, commandId)
+          ...(codexSelection ? { codexTurnOptions: options } : {}), ...(modelSelection?.effort ? { reasoningEffort: modelSelection.effort } : {}),
+          ...(modelSelection?.agent ? { kiroAgent: modelSelection.agent } : {}), ...freshContext }, commandId)
         finishSend()
       }
       catch (error) {
@@ -7398,7 +7420,7 @@ defineClientPayload({
         const account = selectedDraftAccount()
         if (providerCatalog() === 'ready' && account?.status !== 'ready') throw new Error('Choose an available agent to start this session.')
         const { providerInstanceId, ...options } = modelLaunchOptions({
-          account: draftProvider(), effort: draftEffort(), speed: draftSpeed(),
+          account: draftProvider(), effort: draftEffort(), speed: draftSpeed(), agent: draftAgent(),
         }, selectedDraftModel())
         if (draftWithoutProject) {
           const profileId = Number(activeProfile) || undefined
@@ -8819,7 +8841,7 @@ defineClientPayload({
         const followsActive = draftProvider() === previous && !pendingProviderSwitch()
         activeDriverValue.set(target)
         activeModel.set(payload.model || '')
-        const selection = { model: payload.model || '', ...(payload.driverKind === 'codex' ? payload.codexTurnOptions : { effort: payload.reasoningEffort }) }
+        const selection = { model: payload.model || '', ...(payload.driverKind === 'codex' ? payload.codexTurnOptions : { effort: payload.reasoningEffort, agent: payload.kiroAgent }) }
         if (followsActive || draftProvider() === target) {
           draftProvider.set(target)
           showDraftModelSelection(selection)

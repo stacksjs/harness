@@ -48,9 +48,23 @@
       <p role="alert" :hidden="!favoriteError()" :text="favoriteError()"></p>
       <p role="status" :hidden="pickerResults().length > 0" :text="pickerStatus()"></p>
       <button type="button" :hidden="providerCatalog() !== 'failed'" @click="annotateDriverPickers">Retry</button>
+      <button type="button" :hidden="!pickerKiroRefresh()" :disabled="refreshingKiroAgents()" @click="refreshKiroAgents" :text="refreshingKiroAgents() ? 'Refreshing…' : 'Refresh Kiro agents'"></button>
     </section>
-    <section data-draft-model-options aria-label="Model options" :hidden="!pickerOptionModel()">
-      <h2 :text="pickerOptionModel()?.name"></h2>
+    <section data-draft-model-options aria-label="Model options" :hidden="!pickerOptionModel() && !showPickerAgents()">
+      <h2 :text="selectedDraftModel()?.name"></h2>
+      <fieldset data-draft-kiro-agent :hidden="!showPickerAgents()">
+        <label for="draft-kiro-agent">Agent</label>
+        <div class="relative">
+          <select id="draft-kiro-agent" @change="draftAgent.set($event.currentTarget.value)">
+            <option value="" :hidden="Boolean(pickerAgentId())" :selected="!pickerAgentId()" disabled>Kiro default</option>
+            <option value="" :hidden="!pickerAgentUnavailable()" :selected="pickerAgentUnavailable()" disabled>Agent unavailable</option>
+            <template :for="agent in pickerAgents()" :key="agent.id">
+              <option :value="agent.id" :selected="agent.id === pickerAgentId()" :title="agent.description || null" :text="agent.label"></option>
+            </template>
+          </select>
+          <span class="absolute end-2 top-1/2 size-3 pointer-events-none -translate-y-1/2 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+        </div>
+      </fieldset>
       <fieldset data-draft-model-reasoning :hidden="!pickerOptionModel()?.reasoningEfforts.length">
         <legend>Reasoning</legend>
         <div data-draft-model-reasoning-choices>

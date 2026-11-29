@@ -536,6 +536,12 @@ const RESPONSIVE_SHELL = `
 [data-draft-model-layout] :focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: -2px; }
 [data-draft-model-options] fieldset { margin: 0 0 8px; }
 [data-draft-model-options] legend { padding: 0 5px 4px; font-size: 11px; opacity: .8; }
+[data-draft-kiro-agent] label { display: block; padding: 0 5px 4px; font-size: 11px; }
+[data-draft-kiro-agent] select {
+  appearance: none; width: 100%; max-width: 100%; min-height: 34px; padding: 4px 24px 4px 7px;
+  text-overflow: ellipsis; background: var(--workspace-bg);
+  border: 1px solid var(--workspace-line); border-radius: 6px;
+}
 [data-draft-model-footer] { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--workspace-line); }
 [data-draft-model-new-thread] { flex-shrink: 0; font-size: 12px; }
 [data-draft-model-footer] [data-driver-picker] { margin-inline-end: auto; max-inline-size: calc(100% - 64px); }
@@ -556,6 +562,7 @@ const RESPONSIVE_SHELL = `
   [data-draft-model-options] { max-height: min(11rem, 35dvh); border-inline-start: 0; border-top: 1px solid var(--workspace-line); }
   [data-draft-model-options]:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
   [data-draft-model-options] h2 { grid-column: 1 / -1; }
+  [data-draft-kiro-agent] { grid-column: 1 / -1; min-width: 0; }
   [data-draft-model-options]:has([data-draft-model-speed][hidden]) { max-height: min(14rem, 45dvh); }
   [data-draft-model-options]:has([data-draft-model-speed][hidden]) [data-draft-model-reasoning] {
     grid-column: 1 / -1; min-width: 0;
@@ -565,7 +572,7 @@ const RESPONSIVE_SHELL = `
   }
 }
 @media (pointer: coarse) {
-  [data-draft-model-layout] button, [data-draft-model-main] input { min-height: 44px; }
+  [data-draft-model-layout] button, [data-draft-model-main] input, [data-draft-kiro-agent] select { min-height: 44px; }
   [data-compare-model] { min-width: 44px; }
 }
 [data-workspace-rail] {

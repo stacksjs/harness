@@ -34,15 +34,21 @@ process.once('exit', () => rmSync(root, { force: true, recursive: true }))
 }
 for (const folder of [workspacePath, defaultHome, readyHome]) mkdirSync(folder)
 writeFileSync(join(defaultHome, 'account.json'), JSON.stringify('signed-out'))
-writeFileSync(join(readyHome, 'account.json'), JSON.stringify({
+const readyAccount = {
   default_model: 'auto',
   reasoning: 'accept',
   fork: true,
   steering: 'wait',
   images: true,
+  agents: [
+    { value: 'kiro_default', name: 'Default agent' },
+    { value: 'notes-assistant', name: 'Notes assistant' },
+    { value: 'plan', name: 'Plan' },
+  ],
   scratchRoot: scratchDirectory,
   models: [{ model_id: 'auto', model_name: 'Auto' }, { model_id: 'claude-opus-5.5', model_name: 'Fixture Opus' }, { model_id: 'claude-sonnet-5.5', model_name: 'Fixture Sonnet' }],
-}))
+}
+writeFileSync(join(readyHome, 'account.json'), JSON.stringify(readyAccount))
 const binary = join(root, 'kiro-cli')
 writeFileSync(binary, '#!' + process.execPath + '\n' + kiroCliFixture, { mode: 0o755 })
 const driver: Driver = {
@@ -142,7 +148,7 @@ try {
   await trigger.click()
   await picker.getByRole('button', { name: 'Kiro · Work', exact: true }).click()
   await model('Auto').click()
-  await picker.waitFor({ state: 'hidden' })
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
   await draft.fill('Return to the account default.')
   await send.click()
   await page.locator('[data-response]').getByText('ok', { exact: true }).nth(2).waitFor()
@@ -219,6 +225,10 @@ try {
   await touchPicker.getByRole('button', { name: 'Kiro · Work', exact: true }).tap()
   await touchPicker.locator('[data-draft-model-option]').filter({ hasText: 'Fixture Opus' }).tap()
   const touchOptions = touchPicker.locator('[data-draft-model-options]')
+  const touchAgent = touchOptions.getByRole('combobox', { name: 'Agent', exact: true })
+  assert.ok((await touchAgent.boundingBox())!.height >= 44)
+  await touchAgent.selectOption('notes-assistant')
+  assert.equal(await touchAgent.inputValue(), 'notes-assistant')
   const touchMax = touchOptions.getByRole('button', { name: 'Max', exact: true })
   await touchMax.tap()
   assert.equal(await touchMax.getAttribute('aria-pressed'), 'true')
@@ -363,8 +373,83 @@ try {
   await followUp.waitFor()
   await followUp.scrollIntoViewIfNeeded()
   await shot('kiro-image-follow-up-transcript-phone')
+  await page.goto('http://127.0.0.1:' + host.server.port + '/?profile=' + profile + '&project=none')
+  await choose('Fixture Opus', 'High')
+  const agent = picker.getByRole('combobox', { name: 'Agent', exact: true })
+  await agent.selectOption('notes-assistant')
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  await draft.fill('Start with the notes assistant.')
+  await page.reload()
+  await trigger.click()
+  await agent.waitFor()
+  assert.equal(await agent.inputValue(), 'notes-assistant')
+  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const) {
+    await page.setViewportSize({ width, height })
+    await agent.scrollIntoViewIfNeeded()
+    const done = picker.getByRole('button', { name: 'Done', exact: true })
+    await done.waitFor()
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    assert.ok(await agent.evaluate(select =>
+      Math.abs(select.getBoundingClientRect().width - select.parentElement!.getBoundingClientRect().width) < 1))
+    await shot(`kiro-agent-picker-${width}x${height}`)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await page.waitForURL(url => /^\/s\/\d+$/u.test(url.pathname))
+  const agentThreadId = Number(new URL(page.url()).pathname.slice(3))
+  assert.notEqual(agentThreadId, sessionId)
+  await page.locator('[data-response]').getByText('ok', { exact: true }).waitFor()
+  assert.equal(host.engine.current.sessions.get(agentThreadId)?.kiroAgent, 'notes-assistant')
+  const agentFrames = () => readFileSync(join(readyHome, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const firstAgentFrames = agentFrames().filter(entry => entry.method === 'session/set_config_option' && entry.params.sessionId === 'kiro-native-scratch')
+  assert.deepEqual(firstAgentFrames.slice(-4).map(entry => [entry.params.configId, entry.params.value]), [
+    ['autopilot', 'off'], ['mode', 'notes-assistant'], ['model', 'claude-opus-5.5'], ['effortLevel', 'high'],
+  ])
+  await draft.fill('Hold for agent selection.')
+  await send.click()
+  await page.getByText('Waiting fixture tool', { exact: true }).waitFor()
+  await trigger.click()
+  await agent.selectOption('plan')
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  await draft.fill('Use the plan agent next.')
+  await page.getByRole('button', { name: 'Queue', exact: true }).click()
+  const queuedAgent = page.locator('[data-follow-up]').filter({ hasText: 'Use the plan agent next.' })
+  await queuedAgent.waitFor()
+  assert.equal(await queuedAgent.getByRole('button', { name: 'Send now' }).isHidden(), true)
+  await page.reload()
+  await queuedAgent.waitFor()
+  writeFileSync(join(readyHome, 'finish-agent-turn'), '')
+  await page.locator('[data-model-change]').filter({ hasText: 'plan' }).waitFor()
+  await page.locator('[data-turn]').filter({ hasText: 'Use the plan agent next.' }).getByText('ok', { exact: true }).waitFor()
+  assert.equal(host.engine.current.sessions.get(agentThreadId)?.kiroAgent, 'plan')
+  assert.equal(host.engine.current.sessions.get(agentThreadId)?.providerSessionId, 'kiro-native-scratch')
+  const changeFrames = agentFrames().filter(entry => entry.method === 'session/set_config_option' && entry.params.sessionId === 'kiro-native-scratch')
+  assert.deepEqual(changeFrames.slice(-3).map(entry => [entry.params.configId, entry.params.value]), [
+    ['mode', 'plan'], ['model', 'claude-opus-5.5'], ['effortLevel', 'high'],
+  ])
+  host.stop()
+  host = await serve({ port: 0, ...hostOptions })
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + agentThreadId)
+  const reopenedFrameCount = agentFrames().length
+  await draft.fill('Continue with the saved agent.')
+  await send.click()
+  await page.locator('[data-turn]').filter({ hasText: 'Continue with the saved agent.' }).getByText('ok', { exact: true }).waitFor()
+  assert.equal(host.engine.current.sessions.get(agentThreadId)?.kiroAgent, 'plan')
+  const reopened = agentFrames().slice(reopenedFrameCount)
+  assert.deepEqual(reopened.filter(entry => entry.method === 'session/load').map(entry => entry.params.sessionId), ['kiro-native-scratch'])
+  assert.deepEqual(reopened.filter(entry => entry.method === 'session/set_config_option').map(entry => [entry.params.configId, entry.params.value]), [
+    ['autopilot', 'off'], ['mode', 'plan'], ['model', 'claude-opus-5.5'], ['effortLevel', 'high'],
+  ])
+  await trigger.click()
+  await agent.waitFor()
+  await agent.locator('option[value="plan"]').waitFor({ state: 'attached' })
+  writeFileSync(join(readyHome, 'account.json'), JSON.stringify({ ...readyAccount, agents: readyAccount.agents.filter(row => row.value !== 'plan') }))
+  await picker.getByRole('button', { name: 'Refresh Kiro agents', exact: true }).click()
+  await agent.locator('option[value="plan"]').waitFor({ state: 'detached' })
+  assert.equal(await agent.locator('option:checked').textContent(), 'Agent unavailable')
   assert.deepEqual(errors, [])
-  console.log('KIRO PARITY PASS', browserName, 'reasoning, native fork, projectless account, active steering, early Stop, native images and image follow-ups')
+  console.log('KIRO PARITY PASS', browserName, 'reasoning, native fork, projectless account, active steering, early Stop, images and account agents')
 }
 finally {
   await browser.close()
