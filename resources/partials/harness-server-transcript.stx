@@ -64,6 +64,7 @@
         <span class="tool-dot" aria-hidden="true"></span>
         <span class="font-mono opacity-70">{{ call.name }}</span>
         <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
+        <span data-tool-interrupted class="text-neutral-600 dark:text-neutral-300">Interrupted</span>
       </div>
     @endforeach
     </div>
@@ -192,18 +193,20 @@
       every row reads the result map by its own id.
     --}}
     @foreach(liveTurn.toolCalls as call)
-      <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" data-tool-state="{{ call.state }}" :data-tool-state="toolResult({{ liveTurn.id }}, {{ JSON.stringify(call.callId) }}, '{{ call.state }}')">
+      <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" data-tool-state="{{ call.state }}" :data-tool-state="toolResult({{ liveTurn.id }}, {{ JSON.stringify(call.callId) }}, ssrInterrupted() && '{{ call.state }}' === 'running' ? 'interrupted' : '{{ call.state }}')">
         <span class="tool-dot" aria-hidden="true"></span>
         <span class="font-mono opacity-70">{{ call.name }}</span>
         <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
+        <span data-tool-interrupted class="text-neutral-600 dark:text-neutral-300">Interrupted</span>
       </div>
     @endforeach
     {{-- Tools this turn starts after page load render here, after the server-drawn rows. --}}
     <template :for="call in ssrTools" :key="call.callId">
-      <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResult({{ liveTurn.id }}, call.callId)">
+      <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResult({{ liveTurn.id }}, call.callId, ssrInterrupted() ? 'interrupted' : 'running')">
         <span class="tool-dot" aria-hidden="true"></span>
         <span class="font-mono opacity-70" :text="call.name"></span>
         <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
+        <span data-tool-interrupted class="text-neutral-600 dark:text-neutral-300">Interrupted</span>
       </div>
     </template>
     </div>

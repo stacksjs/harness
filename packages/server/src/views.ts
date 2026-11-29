@@ -304,6 +304,7 @@ export function viewProps(state: HarnessState, options: {
           branch: active.branch,
           turns: active.turns.map((turn, index) => {
             const selection = turn.modelSelection ?? turn.codexSelection
+            const unresolvedToolState = turn.status === 'interrupted' ? 'interrupted' : 'running'
             return {
               id: turn.id,
               prompt: turn.prompt,
@@ -341,8 +342,7 @@ export function viewProps(state: HarnessState, options: {
               toolCalls: turn.toolCalls.map(call => ({
                 callId: call.callId,
                 name: call.name,
-                // Three states, not two: running, succeeded, failed.
-                state: call.ok === null ? 'running' : call.ok ? 'ok' : 'failed',
+                state: call.ok === null ? unresolvedToolState : call.ok ? 'ok' : 'failed',
               })),
             }
           }),

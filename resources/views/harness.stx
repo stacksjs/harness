@@ -590,10 +590,11 @@ defineClientPayload({
           <div data-steering-history></div>
           <div data-tools>
             <template :for="call in turn.tools" :key="call.callId">
-              <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResult(turn.id, call.callId)">
+              <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResult(turn.id, call.callId, turn.interrupted ? 'interrupted' : 'running')">
                 <span class="tool-dot" aria-hidden="true"></span>
                 <span class="font-mono opacity-70" :text="call.name"></span>
                 <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
+                <span data-tool-interrupted class="text-neutral-600 dark:text-neutral-300">Interrupted</span>
               </div>
             </template>
           </div>

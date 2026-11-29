@@ -1674,6 +1674,7 @@ const TOOL_DOT = `
 /* A failed tool is the one row worth reading twice. */
 [data-tool-state="failed"] .font-mono { opacity: 1; }
 [data-tool-state]:not([data-tool-state="failed"]) [data-tool-failure] { display: none; }
+[data-tool-state]:not([data-tool-state="interrupted"]) [data-tool-interrupted] { display: none; }
 [data-tool-visibility="hideSuccessful"] [data-tool-state="ok"] { display: none !important; }
 [data-tool-visibility="zen"] [data-response-variant="full"],
 [data-transcript]:not([data-tool-visibility="zen"]) [data-response-variant="answer"],
