@@ -8,19 +8,37 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/index'
 
 if (process.platform !== 'darwin') throw new Error('This drive requires a macOS GUI session.')
 
-const craft = [
-  process.env.CRAFT_BIN,
-  Bun.which('craft'),
-  join(homedir(), 'Code/Tools/craft/packages/zig/zig-out/bin/craft'),
-].find((candidate): candidate is string => Boolean(candidate && existsSync(candidate)))
-if (!craft) throw new Error('Set CRAFT_BIN to a compiled Craft executable.')
+function isNativeExecutable(path: string): boolean {
+  const result = Bun.spawnSync(['/usr/bin/file', '-bL', path], { stderr: 'ignore' })
+  return result.exitCode === 0 && result.stdout.toString().startsWith('Mach-O')
+}
+
+function resolveCraftExecutable(candidate: string | null | undefined): string | undefined {
+  if (!candidate || !existsSync(candidate)) return
+  const path = resolve(candidate)
+  if (isNativeExecutable(path)) return path
+
+  // The drive copies Craft into a test bundle. Pantry's launcher uses paths
+  // relative to its own installation and cannot be moved into that bundle.
+  const pantry = Bun.which('pantry')
+  if (!pantry) return
+  const result = Bun.spawnSync([pantry, 'which', '--resolve', path], { stderr: 'ignore' })
+  const target = result.stdout.toString().trim()
+  if (result.exitCode === 0 && target && isNativeExecutable(target)) return target
+}
+
+const craft = process.env.CRAFT_BIN
+  ? resolveCraftExecutable(process.env.CRAFT_BIN)
+  : resolveCraftExecutable(Bun.which('craft'))
+    ?? resolveCraftExecutable(join(homedir(), 'Code/Tools/craft/packages/zig/zig-out/bin/craft'))
+if (!craft) throw new Error('Set CRAFT_BIN to the path of a compiled macOS Craft executable.')
 const shell = process.env.HARNESS_DESKTOP_SHELL ?? 'system'
 if (shell !== 'system' && shell !== 'den') throw new Error('HARNESS_DESKTOP_SHELL must be system or den.')
 

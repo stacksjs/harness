@@ -226,7 +226,7 @@ Run `bun --config=/dev/null scripts/drive-issues.ts` from the Harness root. Set 
 
 ### macOS desktop terminal evidence
 
-Run `bun --config=/dev/null scripts/drive-desktop.ts` from the Harness root in a macOS GUI session with Accessibility access. Set `CRAFT_BIN` to the compiled runtime, `HARNESS_DESKTOP_SHELL=den` to use an installed Den build, and `HARNESS_SCREENSHOT_DIR` to choose the capture directory. Set `HARNESS_TERMINAL_SHELL=/bin/zsh` to run the System shell case against zsh on a host whose login shell is Den. Launch Services returns the fixture process ID. The drive waits for the Craft workspace to mount, checks foreground ownership before input, and verifies the command output and both window captures. [Native notification and chrome evidence](https://github.com/stacksjs/harness/issues/38#issuecomment-7245748546)
+Run `bun --config=/dev/null scripts/drive-desktop.ts` from the Harness root in a macOS GUI session with Accessibility access. The drive resolves an installed Pantry launcher to the native executable. Set `CRAFT_BIN` to select a different build, `HARNESS_DESKTOP_SHELL=den` to use an installed Den build, and `HARNESS_SCREENSHOT_DIR` to choose the capture directory. Set `HARNESS_TERMINAL_SHELL=/bin/zsh` to run the System shell case against zsh on a host whose login shell is Den. Launch Services returns the fixture process ID. The drive waits for the Craft workspace to mount, checks foreground ownership before input, and verifies the command output and both window captures. [Native notification and chrome evidence](https://github.com/stacksjs/harness/issues/38#issuecomment-7245748546)
 
 ### Workspace bundle and memory checks
 
