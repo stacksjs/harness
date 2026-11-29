@@ -35,7 +35,12 @@ export function createWorkspaceFocus() {
           .find(available)
         const target = previous && area.contains(previous) && available(previous) ? previous : chosen ?? area
         target.focus()
-        if (document.activeElement === target) return true
+        if (document.activeElement !== target) continue
+        if (!target.hasAttribute('data-workspace-focus-ring')) {
+          target.setAttribute('data-workspace-focus-ring', '')
+          target.addEventListener('blur', () => target.removeAttribute('data-workspace-focus-ring'), { once: true })
+        }
+        return true
       }
       return false
     },

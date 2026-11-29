@@ -316,6 +316,7 @@ const RESPONSIVE_SHELL = `
   [data-draft-worktree] select, [data-draft-worktree] fieldset label { min-height: 44px; }
 }
 [data-transcript] { padding-inline: var(--workspace-gutter); padding-block: var(--harness-transcript-top, 24px) 16px; }
+[data-harness-shell] [data-workspace-focus-ring]:focus,
 [data-workspace-focus]:focus-visible,
 [data-workspace-focus-target]:not(textarea):focus-visible,
 [data-settings-navigation] button:focus-visible {

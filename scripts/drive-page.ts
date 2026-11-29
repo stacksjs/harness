@@ -3424,7 +3424,7 @@ try {
   await dropPage.keyboard.press('Control+F6')
   await dropPage.waitForFunction(() => document.activeElement?.matches('[data-transcript]'))
   await dropPage.keyboard.press('Control+F6')
-  await dropPage.waitForFunction(() => document.activeElement?.matches('[data-prompt]'))
+  await dropPage.waitForFunction(() => document.activeElement?.matches('[data-prompt][data-workspace-focus-ring]'))
   const attach = dropPage.getByRole('button', { name: 'Attach files', exact: true })
   await attach.focus()
   await dropPage.keyboard.press('Control+Shift+F6')
