@@ -199,6 +199,15 @@ export const keybindingCommands: readonly KeybindingCommand[] = [
     scope: 'terminal',
   },
   {
+    id: 'terminal.redraw',
+    label: 'Redraw terminal',
+    description: 'Ask the focused shell or program to redraw its screen.',
+    chord: 'Ctrl+L',
+    appleChord: 'Mod+K',
+    scope: 'terminal',
+    defaultWhenAvailable: true,
+  },
+  {
     id: 'terminal.close',
     label: 'End terminal session',
     description: 'End the focused shell and clear its scrollback.',

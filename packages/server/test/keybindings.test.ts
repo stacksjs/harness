@@ -317,6 +317,22 @@ describe('matching a keypress', () => {
     expect(matchCommand(bindings, press({ code: 'KeyW', alt: true, shift: true }), { terminalFocus: true })).toBe('terminal.close')
   })
 
+  it('lets terminal redraw share Command+K with workspace search and preserves saved terminal shortcuts', () => {
+    const apple = { apple: true, craft: true }
+    const terminal = { ...apple, terminalFocus: true }
+    const chord = press({ code: 'KeyK', key: 'k', meta: true })
+    expect(matchCommand(defaultKeybindings(apple), chord, apple)).toBe('thread.search')
+    expect(matchCommand(defaultKeybindings(apple), chord, terminal)).toBe('terminal.redraw')
+    expect(matchCommand(defaultKeybindings(), press({ code: 'KeyL', ctrl: true }), { terminalFocus: true })).toBe('terminal.redraw')
+    const stored = resolveKeybindings({ 'terminal.new': 'Mod+K' }, apple)
+    expect(stored.rejected).toEqual([])
+    expect(stored.bindings['terminal.redraw']).toBe('')
+    expect(matchCommand(stored.bindings, chord, terminal)).toBe('terminal.new')
+    const rebound = resolveKeybindings({ 'terminal.redraw': 'Mod+Shift+L' }, apple)
+    expect(matchCommand(rebound.bindings, chord, terminal)).toBeNull()
+    expect(matchCommand(rebound.bindings, press({ code: 'KeyL', meta: true, shift: true }), terminal)).toBe('terminal.redraw')
+  })
+
   it('keeps browser-reserved new and close chords out of defaults and formats Craft accelerators', () => {
     const browser = defaultKeybindings({ apple: true })
     expect(browser['terminal.new']).toBe('Alt+Shift+N')

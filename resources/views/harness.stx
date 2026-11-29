@@ -5371,7 +5371,8 @@ defineClientPayload({
       ] },
       { label: 'View', items: [
         { id: 'toggle-terminal', label: 'Toggle Terminal', shortcut: bindings ? keyboard?.craftShortcut(bindings['terminal.toggle']) : 'ctrl+`' },
-        ...(focused ? [terminalItem('terminal.split', canSplit), terminalItem('terminal.splitVertical', canSplit)] : []),
+        ...(focused ? [terminalItem('terminal.split', canSplit), terminalItem('terminal.splitVertical', canSplit),
+          terminalItem('terminal.redraw', canOperate && !canRestartTerminal())] : []),
         { separator: true },
         { id: 'reload', label: 'Reload', role: 'reload', shortcut: 'cmd+r' },
       ] },
@@ -8858,7 +8859,7 @@ defineClientPayload({
     }
     event.preventDefault()
     event.stopPropagation()
-    if (!event.repeat) runTerminalShortcut(command)
+    if (!event.repeat) runTerminalShortcut(command, tab)
   }
 
   async function openTerminalLink(event) {
@@ -8931,11 +8932,12 @@ defineClientPayload({
     }
   }
 
-  function runTerminalShortcut(command) {
+  function runTerminalShortcut(command, tab = activeTerminalTab()) {
     if (command === 'terminal.toggle') toggleTerminal()
     else if (command === 'terminal.new') addTerminalTab()
     else if (command === 'terminal.split') addTerminalTab('columns')
     else if (command === 'terminal.splitVertical') addTerminalTab('rows')
+    else if (command === 'terminal.redraw' && tab) terminalController()?.input(tab, '\x0c')
     else if (command === 'terminal.close') void endTerminal()
   }
 
