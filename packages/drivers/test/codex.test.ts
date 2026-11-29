@@ -505,9 +505,43 @@ if (process.argv.includes('--version')) {
   for await (const line of createInterface({ input: process.stdin })) {
     const frame = JSON.parse(line);
     if (frame.method === 'initialize') console.log(JSON.stringify({ id: frame.id, result: {} }));
-    if (frame.method !== 'account/read' && frame.method !== 'model/list') continue;
+    if (frame.method !== 'account/read' && frame.method !== 'model/list' && frame.method !== 'config/read' && frame.method !== 'account/rateLimits/read') continue;
     const path = process.env.CODEX_HOME;
     if (!path || realpathSync(dirname(path)) !== process.cwd()) process.exit(1);
+    if (frame.method === 'config/read') {
+      if (frame.params.includeLayers !== false) process.exit(1);
+      const result = { config: basename(path) === 'custom-endpoint'
+        ? { model_provider: 'lab', model_providers: { lab: { base_url: 'https://fixture.invalid/api' } } }
+        : { openai_base_url: 'https://api.openai.com/v1' }
+      };
+      console.log(JSON.stringify({ id: frame.id, result }));
+      continue;
+    }
+    if (frame.method === 'account/rateLimits/read') {
+      if (frame.params !== null) process.exit(1);
+      if (basename(path) === 'usage-error') {
+        console.log(JSON.stringify({ id: frame.id, error: { code: 4, message: 'private error' } }));
+        continue;
+      }
+      console.log(JSON.stringify({
+        id: frame.id,
+        result: {
+          accountId: 'private-user',
+          rateLimits: { planType: 'go', primary: { usedPercent: 23.5, resetsAt: 1770000000 } },
+          ...(basename(path) === 'work-account' ? {
+            rateLimitsByLimitId: {
+              'codex': {
+                limitId: 'codex', primary: { usedPercent: 0, windowDurationMins: 300 },
+                secondary: { usedPercent: 104, resetsAt: -1 },
+                individualLimit: { remainingPercent: 75, resetsAt: 1770000000 },
+              },
+              'model-specific': { primary: { usedPercent: 99 } },
+            },
+          } : {}),
+        },
+      }));
+      continue;
+    }
     if (frame.method === 'model/list') {
       if (basename(path) === 'model-error') {
         console.log(JSON.stringify({ id: frame.id, error: { code: 4, message: 'fixture catalog expired' } }));
@@ -532,7 +566,12 @@ if (process.argv.includes('--version')) {
     }
     console.log(JSON.stringify({
       id: frame.id,
-      result: { account: null, requiresOpenaiAuth: basename(path) === 'signed-out' },
+      result: {
+        account: ['signed-out', 'no-login-required'].includes(basename(path))
+          ? null
+          : { type: basename(path) === 'api-key' ? 'apiKey' : 'chatgpt', email: 'fixture@invalid' },
+        requiresOpenaiAuth: basename(path) !== 'no-login-required',
+      },
     }));
   }
 }
@@ -557,6 +596,24 @@ if (process.argv.includes('--version')) {
       const failedCatalog = await CodexDriver.probe({ binaryPath, workspacePath, home: 'model-error' }, { includeModels: true })
       expect(failedCatalog.status).toBe('ready')
       expect(failedCatalog.models).toBeUndefined()
+      expect(catalogs[0].usage).toBeUndefined()
+      const homes = ['work-account', 'personal-account', 'usage-error', 'signed-out', 'api-key', 'custom-endpoint']
+      const [work, personal, failed, signedOut, apiKey, customEndpoint] = await Promise.all(homes.map(home =>
+        CodexDriver.probe({ binaryPath, workspacePath, home }, { includeModels: true, includeUsage: true })))
+      const resetsAt = new Date(1770000000 * 1000).toISOString()
+      expect(work.usage).toEqual({ status: 'ready', windows: [
+        { id: 'primary', label: 'Session', durationMinutes: 300, usedPercent: 0 },
+        { id: 'secondary', label: 'Weekly', durationMinutes: 10080, usedPercent: 100 },
+        { id: 'individual', label: 'Monthly credit limit', usedPercent: 25, resetsAt },
+      ] })
+      expect(personal.usage).toEqual({ status: 'ready', windows: [
+        { id: 'primary', label: 'Monthly', durationMinutes: 43200, usedPercent: 23.5, resetsAt },
+      ] })
+      expect(failed).toMatchObject({ status: 'ready', usage: { status: 'failed' } })
+      expect(failed.models?.[0]?.id).toBe('usage-error')
+      expect(signedOut.usage).toBeUndefined()
+      expect(apiKey).toMatchObject({ status: 'ready', usage: { status: 'unavailable' } })
+      expect(customEndpoint).toMatchObject({ status: 'ready', usage: { status: 'unavailable' } })
     }
     finally {
       rmSync(workspacePath, { recursive: true, force: true })

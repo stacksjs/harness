@@ -1253,6 +1253,7 @@ describe('a turn drives the provider', () => {
 
     const launched: DriverConfig[] = []
     const probed: DriverConfig[] = []
+    const usageHomes: Array<string | undefined> = []
     const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])
     harness = await serve({
       port,
@@ -1262,6 +1263,12 @@ describe('a turn drives the provider', () => {
         async probe(config, options) {
           probed.push(config)
           const result = await driver.probe(config)
+          if (options?.includeUsage) {
+            usageHomes.push(config.home)
+            return { ...result, usage: { status: 'ready', windows: [{
+              id: 'primary', label: 'Session', durationMinutes: 300, usedPercent: config.home ? 75 : 10,
+            }] } }
+          }
           return options?.includeModels && config.home?.endsWith('/work-account')
             ? { ...result, models: [{ id: 'fixture-work', name: 'Fixture Work', isDefault: true, reasoningEfforts: [], speedTiers: [] }] }
             : result
@@ -1284,7 +1291,7 @@ describe('a turn drives the provider', () => {
       expect(() => addSavedProvider(databasePath, otherProfileId + 1, work)).toThrow('No Harness profile')
       expect(addSavedProvider(databasePath, profileId, { kind: 'claude', name: 'Personal', binaryPath: '/fixture/personal/claude', home: '/fixture/personal/account' })).toBe(2)
       expect(addSavedProvider(databasePath, otherProfileId, { kind: 'claude', name: 'Other' })).toBe(3)
-      expect(addSavedProvider(databasePath, profileId, { kind: 'codex', name: 'Codex' })).toBe(4)
+      expect(addSavedProvider(databasePath, profileId, { kind: 'codex', name: 'Codex', home: './codex-account' })).toBe(4)
       expect(removeSavedProvider(databasePath, otherProfileId, 2)).toBe(false)
       await harness.engine.dispatch({ id: 'configured-workspace', at: 2, command: { type: 'workspace.add', profileId, path: dir } })
       const catalog = (includeModels = false) => fetch(`http://127.0.0.1:${port}/drivers?workspace=${workspaceId}${includeModels ? '&models=1' : ''}`)
@@ -1303,6 +1310,14 @@ describe('a turn drives the provider', () => {
       expect(withModels.accounts.map((account: { id: number, models?: Array<{ id: string }> }) => [account.id, account.models?.map(model => model.id)]))
         .toEqual([[1, ['fixture-work']], [2, undefined], [4, undefined]])
       expect(JSON.stringify(withModels)).not.toContain('/fixture/')
+      expect(usageHomes).toEqual([])
+      const usage = await fetch(`http://127.0.0.1:${port}/drivers?profile=${otherProfileId}&workspace=${workspaceId}&usage=1`)
+        .then(response => response.json())
+      expect(usage.accounts.map(({ id, usage }: { id: number, usage?: { windows: Array<{ usedPercent: number }> } }) =>
+        [id, usage?.windows[0]?.usedPercent])).toEqual([[1, undefined], [2, undefined], [4, 75]])
+      expect(usageHomes).toEqual([undefined, join(dir, 'codex-account')])
+      expect(JSON.stringify(usage)).not.toContain('/codex-account')
+      expect(JSON.stringify(await catalog())).not.toContain('"usage"')
       const favorite = { driverKind: 'claude', providerInstanceId: 1, model: 'fixture-work' }
       const favoriteCommand = { type: 'profile.model-favorite.set', profileId, favorite, selected: true }
       client.send({ t: 'dispatch', envelope: { id: 'save-work-favorite', at: 4, command: favoriteCommand } })
@@ -1421,6 +1436,9 @@ describe('a turn drives the provider', () => {
       expect(listed.accounts).toEqual([{ id: accountId, kind: 'codex', name: 'Fixture plan', status: 'ready', auth: 'chatgpt' }])
       expect(JSON.stringify(listed)).not.toContain(clientId)
       expect((await catalog(paired.token)).accounts).toEqual([])
+      const usageUrl = `http://127.0.0.1:${port}/drivers?workspace=${workspaceId}&usage=1`
+      expect((await fetch(usageUrl, { headers: { authorization: `Bearer ${paired.token}` } })).status).toBe(403)
+      expect((await fetch(usageUrl, { headers: { authorization: `Bearer ${access.localToken}`, origin: 'https://outside.example' } })).status).toBe(403)
       const favorite = { driverKind: 'codex', providerInstanceId: accountId, model: 'fixture-plan-model' }
       const favoriteCommand = { type: 'profile.model-favorite.set', profileId: workspaceId, favorite, selected: true }
       device.send({ t: 'dispatch', envelope: { id: 'device-save-favorite', at: 2, command: favoriteCommand } })

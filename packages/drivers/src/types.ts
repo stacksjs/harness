@@ -44,6 +44,23 @@ export interface ProviderModel {
   defaultSpeedTier?: string
 }
 
+export interface ProviderUsageWindow {
+  id: 'primary' | 'secondary' | 'individual'
+  label: string
+  usedPercent: number
+  durationMinutes?: number
+  resetsAt?: string
+}
+
+export type ProviderUsage =
+  | { status: 'ready', windows: ProviderUsageWindow[] }
+  | { status: 'unavailable' | 'failed' }
+
+export interface DriverProbeOptions {
+  includeModels?: boolean
+  includeUsage?: boolean
+}
+
 export interface ProbeResult {
   /**
    * `unavailable` is a first-class state, not a failure. A driver whose binary
@@ -55,6 +72,7 @@ export interface ProbeResult {
   binaryPath?: string
   message?: string
   models?: ProviderModel[]
+  usage?: ProviderUsage
 }
 
 export interface HistoricalContext {
@@ -179,7 +197,7 @@ export interface DriverConfig {
 export interface Driver {
   kind: DriverKind
   /** Is the CLI installed, authenticated, and what version? */
-  probe: (config: DriverConfig, options?: { includeModels?: boolean }) => Promise<ProbeResult>
+  probe: (config: DriverConfig, options?: DriverProbeOptions) => Promise<ProbeResult>
   create: (config: DriverConfig) => Promise<ProviderInstance>
   /** Generate structured text from a reviewed patch in a separate, ephemeral process. */
   generateCommitMessage?: (config: DriverConfig, input: CommitMessageInput) => Promise<unknown>

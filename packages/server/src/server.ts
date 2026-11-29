@@ -9,7 +9,7 @@
 
 import type { CommandEnvelope, DriverKind, GitBranchAttempt, HarnessEvent } from '@harness/contract'
 import type { Server, ServerWebSocket } from 'bun'
-import type { Driver, DriverConfig, ProbeResult } from '@harness/drivers'
+import type { Driver, DriverConfig, DriverProbeOptions, ProbeResult } from '@harness/drivers'
 import { createHash } from 'node:crypto'
 import { access as checkAccess, constants, lstat, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -441,11 +441,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }).catch(() => {})
   }
   const resolveDriver = options.resolveDriver ?? resolveRegisteredDriver
-  type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'models'>
+  type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'models' | 'usage'>
   const driverProbes = new Map<string, { at: number, result: Promise<PublicProbe> }>()
 
-  function probeDriver(kind: DriverKind, config: DriverConfig, includeModels = false): Promise<PublicProbe> {
-    const key = JSON.stringify([kind, config.workspacePath, config.binaryPath, config.home, includeModels])
+  function probeDriver(kind: DriverKind, config: DriverConfig, { includeModels, includeUsage }: DriverProbeOptions): Promise<PublicProbe> {
+    const key = JSON.stringify([kind, config.workspacePath, config.binaryPath, config.home, includeModels, includeUsage])
     const now = Date.now()
     for (const [key, value] of driverProbes) {
       if (now - value.at >= 30_000) driverProbes.delete(key)
@@ -457,14 +457,24 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       const driver = resolveDriver(kind)
       if (!driver) return { status: 'unavailable' }
       try {
-        const { status, version, models } = await driver.probe(config, { includeModels })
-        return { status, version, ...(includeModels && models ? { models } : {}) }
+        const { status, version, models, usage } = await driver.probe(config, { includeModels, includeUsage })
+        return { status, version, ...(includeModels && models ? { models } : {}), ...(includeUsage && usage ? { usage } : {}) }
       }
       catch {
         return { status: 'failed' }
       }
     })()
-    if (!config.chatGptPlan) driverProbes.set(key, { at: now, result })
+    if (!config.chatGptPlan) {
+      const entry = { at: now, result }
+      driverProbes.set(key, entry)
+      // Usage checks are explicit. Coalesce concurrent reads and let a check
+      // after completion retry immediately when the account has changed.
+      if (includeUsage) {
+        void result.then(() => {
+          if (driverProbes.get(key) === entry) driverProbes.delete(key)
+        })
+      }
+    }
     return result
   }
 
@@ -2410,11 +2420,16 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const profile = engine.current.profiles.get(workspace?.profileId ?? Number(url.searchParams.get('profile')))
         const workspacePath = workspace?.trusted && !workspace.scratch ? workspace.path : tmpdir()
         const includeModels = url.searchParams.get('models') === '1'
+        const includeUsage = url.searchParams.get('usage') === '1'
+        const hostPrivileges = canUseHostPrivileges(request, url)
+        if (includeUsage && !hostPrivileges)
+          return new Response(null, { status: 403, headers: { 'cache-control': 'no-store' } })
+
+        const probeOptions = (kind: DriverKind) => ({ includeModels, includeUsage: includeUsage && kind === 'codex' })
         const drivers = Promise.all(driverKinds().map(async kind => ({
           kind,
-          ...await probeDriver(kind, { workspacePath }, includeModels),
+          ...await probeDriver(kind, { workspacePath }, probeOptions(kind)),
         })))
-        const hostPrivileges = canUseHostPrivileges(request, url)
         const accounts = workspace?.trusted && !workspace.scratch
           ? Promise.all(savedProviders.list(workspace.profileId, workspace.path)
               .filter(({ launch }) => !launch.chatGptClientId || hostPrivileges)
@@ -2422,7 +2437,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
                 const account = { id, kind, name, ...(launch.chatGptClientId ? { auth: 'chatgpt' } : {}) }
                 try {
                   const config = await providerLaunchConfig(chatGptCredentials, launch)
-                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath }, includeModels) }
+                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath }, probeOptions(kind)) }
                 }
                 catch {
                   return { ...account, status: 'failed' }

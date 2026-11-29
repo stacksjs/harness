@@ -13,6 +13,7 @@ export type {
   CommitMessageInput,
   Driver,
   DriverConfig,
+  DriverProbeOptions,
   ForkInput,
   HistoricalContext,
   ResolvedMcpServer,

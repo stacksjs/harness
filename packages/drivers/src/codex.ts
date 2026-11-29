@@ -16,7 +16,7 @@
  * from, which is how a harness session survives a server restart.
  */
 
-import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ProviderModel, StartTurnInput } from './types'
+import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, DriverProbeOptions, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ProviderModel, ProviderUsage, StartTurnInput } from './types'
 import type { ApprovalSelection, InputAnswer, ProviderContextUsage, SteeringOutcome } from '@harness/contract'
 import { codexApproval } from './codex-approval'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -24,6 +24,7 @@ import { spawn } from 'node:child_process'
 import { codexEnvironment } from './account-environment'
 import { generateCodexCommitMessage, generateCodexPullRequestText } from './commit-message'
 import { parseCodexModelPage } from './codex-models'
+import { parseCodexUsage, routesToNativeCodex } from './codex-usage'
 import { managedChatGptArgs, openManagedChatGptBroker } from './chatgpt/token-broker'
 import { probeBinary } from './cli-driver'
 import { EventQueue } from './event-queue'
@@ -368,7 +369,25 @@ class CodexInstance implements ProviderInstance {
     return [...models.values()]
   }
 
-  async readAccount(includeModels: boolean): Promise<ProbeResult> {
+  private async readUsage(account: unknown, requiresOpenaiAuth: boolean): Promise<ProviderUsage> {
+    if (!requiresOpenaiAuth || !account || typeof account !== 'object' || !('type' in account) || account.type !== 'chatgpt')
+      return { status: 'unavailable' }
+    try {
+      const routing = await this.request('config/read', { includeLayers: false }, 1500)
+      if (routing.error || routing.transportError) return { status: 'failed' }
+      if (!routesToNativeCodex(routing.result?.config, codexEnvironment(this.config).OPENAI_BASE_URL))
+        return { status: 'unavailable' }
+      const response = await this.request('account/rateLimits/read', null, 2500)
+      if (response.error?.code === -32601) return { status: 'unavailable' }
+      if (response.error || response.transportError) return { status: 'failed' }
+      return parseCodexUsage(response.result)
+    }
+    catch {
+      return { status: 'failed' }
+    }
+  }
+
+  async readAccount({ includeModels, includeUsage }: DriverProbeOptions): Promise<ProbeResult> {
     try {
       const request = this.ensureProcess().then(() => this.request('account/read', {}))
       const response = await this.probeResponse(request, 5000)
@@ -382,8 +401,11 @@ class CodexInstance implements ProviderInstance {
       // 902d369808c5c30ae9b178c6c6f86587b8f4f336. See T3CODE-LICENSE.md.
       if (!accountResponse.account && accountResponse.requiresOpenaiAuth)
         return { status: 'unauthenticated', message: 'Run `codex login` on this machine.' }
-      const models = includeModels ? await this.probeResponse(this.readModels(), 2500).catch(() => undefined) : undefined
-      return { status: 'ready', ...(models ? { models } : {}) }
+      const [models, usage] = await Promise.all([
+        includeModels ? this.probeResponse(this.readModels(), 2500).catch(() => undefined) : undefined,
+        includeUsage ? this.readUsage(accountResponse.account, accountResponse.requiresOpenaiAuth) : undefined,
+      ])
+      return { status: 'ready', ...(models ? { models } : {}), ...(usage ? { usage } : {}) }
     }
     catch {
       return { status: 'failed', message: 'Could not initialize codex app-server while checking account status.' }
@@ -987,18 +1009,18 @@ export const CodexDriver: Driver = {
   generateCommitMessage: generateCodexCommitMessage,
   generatePullRequestText: generateCodexPullRequestText,
 
-  async probe(config: DriverConfig, { includeModels = false } = {}): Promise<ProbeResult> {
+  async probe(config: DriverConfig, options = {}): Promise<ProbeResult> {
     const result = await probeBinary(config.binaryPath ?? 'codex')
     if (result.status !== 'ready') return result
 
     if (config.chatGptPlan) {
       if (!await config.chatGptPlan.connected())
         return { ...result, status: 'unauthenticated', message: 'Reconnect the ChatGPT plan on this host.' }
-      const models = includeModels ? await new CodexInstance(config).readManagedModels() : undefined
+      const models = options.includeModels ? await new CodexInstance(config).readManagedModels() : undefined
       return { ...result, ...(models ? { models } : {}) }
     }
 
-    const account = await new CodexInstance(config).readAccount(includeModels)
+    const account = await new CodexInstance(config).readAccount(options)
     return { ...result, ...account }
   },
 
