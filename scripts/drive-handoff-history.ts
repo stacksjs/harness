@@ -8,12 +8,14 @@ import { Database } from 'bun:sqlite'
 import { chromium, webkit } from 'playwright-core'
 import { ClaudeDriver } from '../packages/drivers/src/claude'
 import { CodexDriver } from '../packages/drivers/src/codex'
+import { registry } from '../packages/drivers/src/registry'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/server'
 
-const target = process.env.HARNESS_HANDOFF_PROVIDER === 'codex' ? CodexDriver : ClaudeDriver
-const source = target.kind === 'codex' ? 'claude' : 'codex'
-const binaryPath = Bun.which(target.kind)
+const target = process.env.HARNESS_HANDOFF_PROVIDER === 'codex' ? CodexDriver
+  : process.env.HARNESS_HANDOFF_PROVIDER === 'pi' ? registry.pi : ClaudeDriver
+const source = target.kind === 'claude' ? 'codex' : 'claude'
+const binaryPath = (target.kind === 'pi' ? process.env.HARNESS_PI_BINARY : undefined) ?? Bun.which(target.kind)
 assert.ok(binaryPath, `Install ${target.kind} for this drive.`)
 const root = mkdtempSync(join(tmpdir(), 'harness-handoff-history-'))
 const databasePath = join(root, 'fixture.sqlite')
@@ -23,6 +25,7 @@ const omitted = 'A' + '🧪'.repeat(6000)
 const firstText = omitted.slice(0, 1023)
 const prompt = 'Recover the omitted history.'
 const reply = 'Recovered the saved history through the tool.'
+const declinedReply = 'The saved history request was declined.'
 const calls: string[] = []
 let messageCount = 0
 let checkedPrompt = false
@@ -74,11 +77,41 @@ async function codexResponse(request: Request): Promise<Response> {
   return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
 }
 
+async function piResponse(request: Request): Promise<Response> {
+  const body = await request.json() as {
+    model: string
+    messages: Array<{ role: string, content?: unknown }>
+    tools?: Array<{ function: { name: string } }>
+  }
+  const name = body.tools?.find(tool => tool.function.name.endsWith('__read_thread_history'))?.function.name
+  const latestPrompt = body.messages.findLastIndex(item => item.role === 'user' && JSON.stringify(item.content ?? '').includes(prompt))
+  const output = body.messages.slice(latestPrompt + 1).filter(item => item.role === 'tool').at(-1)
+  const result = output && JSON.stringify(output.content ?? '').includes(firstText) ? JSON.stringify(output.content) : undefined
+  if (result) calls.push(result)
+  const toolUse = name && !output && latestPrompt >= 0
+  if (toolUse && !checkedPrompt) checkHandoff(JSON.stringify(body.messages))
+  const id = `pi_fixture_${++messageCount}`
+  const delta = toolUse
+    ? { role: 'assistant', tool_calls: [{ index: 0, id: `call_${id}`, type: 'function',
+        function: { name, arguments: JSON.stringify({ itemId: '1:reply' }) } }] }
+    : { role: 'assistant', content: result ? reply : output ? declinedReply : 'The fixture has no history result yet.' }
+  const frame = (value: object, finishReason: string | null) => `data: ${JSON.stringify({
+    id, model: body.model, object: 'chat.completion.chunk', created: 1,
+    choices: [{ index: 0, delta: value, finish_reason: finishReason }],
+    usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+  })}\n\n`
+  return new Response(frame(delta, null) + frame({}, toolUse ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } })
+}
+
 const model = Bun.serve({
   hostname: '127.0.0.1',
   port: 0,
   async fetch(request) {
     const path = new URL(request.url).pathname
+    if (target.kind === 'pi')
+      return path === '/v1/chat/completions' && request.method === 'POST'
+        ? piResponse(request) : new Response(null, { status: 404 })
     if (target.kind === 'codex') {
       if (path === '/v1/responses' && request.method === 'POST') return codexResponse(request)
       if (path === '/v1/models') return Response.json({ object: 'list', data: [] })
@@ -126,7 +159,7 @@ if (target.kind === 'claude') {
   delete process.env.CLAUDE_CODE_USE_VERTEX
   delete process.env.CLAUDE_CODE_USE_FOUNDRY
 }
-else {
+else if (target.kind === 'codex') {
   delete process.env.OPENAI_API_KEY
   delete process.env.OPENAI_BASE_URL
   delete process.env.OPENAI_IDENTITY_TOKEN_FILE
@@ -141,6 +174,19 @@ name = "Local fixture"
 base_url = "${model.url.origin}/v1"
 wire_api = "responses"
 `)
+}
+else {
+  const hostEnvironment = new Set(['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'USER', 'LOGNAME', 'SHELL', 'SystemRoot', 'USERPROFILE'])
+  for (const key of Object.keys(process.env)) {
+    if (!hostEnvironment.has(key) && !key.startsWith('HARNESS_') && !key.startsWith('PLAYWRIGHT_')) delete process.env[key]
+  }
+  mkdirSync(home)
+  writeFileSync(join(home, 'models.json'), JSON.stringify({
+    providers: { 'local-fixture': { baseUrl: `${model.url.origin}/v1`, api: 'openai-completions', apiKey: 'synthetic-fixture',
+      models: [{ id: 'scratch', name: 'Fixture', input: ['text'], reasoning: true, contextWindow: 128000,
+        maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } },
+  }))
+  writeFileSync(join(home, 'settings.json'), JSON.stringify({ compaction: { enabled: false } }))
 }
 const configure = (config: DriverConfig) => ({ ...config, binaryPath, home })
 const browserType = process.env.HARNESS_BROWSER === 'webkit' ? webkit : chromium
@@ -200,8 +246,12 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
   await page.locator('[data-model-picker-trigger]').click()
   const picker = page.getByRole('dialog', { name: 'Agent and model' })
-  await picker.getByRole('button', { name: target.kind === 'codex' ? /^Codex/u : /^Claude Code/u }).click()
-  await picker.getByRole('button', { name: 'Provider default', exact: true }).click()
+  await picker.getByRole('button', { name: target.kind === 'codex' ? /^Codex/u : target.kind === 'pi' ? /^Pi/u : /^Claude Code/u }).click()
+  if (target.kind === 'pi') {
+    await picker.locator('[data-draft-model-option]').filter({ hasText: 'Fixture' }).click()
+    await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  }
+  else await picker.getByRole('button', { name: 'Provider default', exact: true }).click()
   await page.locator('[data-prompt]').fill(prompt)
   await page.locator('[data-send]').click()
   const handoff = page.locator('[data-turn="2"]')
@@ -223,7 +273,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
     if (captures) await page.screenshot({ path: join(captures, `handoff-history-${width}x${height}.png`), animations: 'disabled' })
   }
-  if (target.kind === 'codex') {
+  if (target.kind !== 'claude') {
     const providerSessionId = host.engine.current.sessions.get(sessionId)?.providerSessionId
     assert.ok(providerSessionId)
     const callCount = calls.length
@@ -241,6 +291,24 @@ try {
     await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
     assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, providerSessionId)
     assert.equal(calls.length, callCount + 1)
+  }
+  if (target.kind === 'pi') {
+    const callCount = calls.length
+    await page.locator('[data-prompt]').fill(prompt)
+    await page.locator('[data-send]').click()
+    const denied = page.locator('[data-turn="4"]')
+    await denied.locator('[data-approval]').getByRole('button', { name: 'Deny', exact: true }).click()
+    await denied.getByText(declinedReply, { exact: true }).waitFor()
+    await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+    assert.equal(calls.length, callCount)
+
+    await page.locator('[data-prompt]').fill(prompt)
+    await page.locator('[data-send]').click()
+    const interrupted = page.locator('[data-turn="5"]')
+    await interrupted.locator('[data-approval]').getByRole('button', { name: 'Allow', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Stop', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+    assert.equal(calls.length, callCount)
   }
   assert.deepEqual(errors, [])
   console.log(`HANDOFF HISTORY DRIVE: PASS (${target.kind}, ${browserType.name()}, ${colorScheme})`)
