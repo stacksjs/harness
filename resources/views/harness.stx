@@ -163,6 +163,7 @@ export const initialRewindableTurns = turns.filter(turn => turn.canRewindConvers
 export const initialForkableTurns = turns.filter(turn => turn.forkable).map(turn => turn.id)
 export const initialTurnDiffs = Object.fromEntries(turns.filter(turn => turn.reviewRepositories?.length).map(turn => [turn.id, turn.reviewRepositories]))
 export const initialCompactedTurn = liveTurn?.contextCompacted ? liveTurn.id : 0
+export const initialCompaction = liveTurn?.contextCompaction || null
 export const initialInterrupted = liveTurn?.status === 'interrupted'
 export const initialSteerable = liveTurn?.steerable === true
 export const initialCanReplaceWithImage = liveTurn?.canReplaceWithImage === true
@@ -232,6 +233,7 @@ defineClientPayload({
   initialHasTurns,
   initialResponseTurn,
   initialCompactedTurn,
+  initialCompaction,
   initialInterrupted,
   initialSteerable,
   initialCanReplaceWithImage,
@@ -588,7 +590,6 @@ defineClientPayload({
               <span class="size-4 i-hugeicons-pencil-edit-01" aria-hidden="true"></span>Edit from here
             </button>
           </div>
-          <p data-context-compacted hidden :hidden="!turn.contextCompacted" class="mb-4 text-center text-neutral-600 text-xs dark:text-neutral-300">Context compacted</p>
           <div data-steering-history></div>
           <div data-tools>
             <template :for="call in turn.tools" :key="call.callId">
@@ -633,6 +634,17 @@ defineClientPayload({
               hidden :hidden="!canForkResponse(turn.id)" class="harness-response-action"><span class="inline-block size-4 i-hugeicons-git-branch" aria-hidden="true"></span>
                 <span>Fork</span>
             </button>
+          <div data-context-compacted hidden :hidden="!turn.contextCompacted">
+            <p :hidden="Boolean(turn.contextCompaction?.summary)">Context compacted</p>
+            <details :hidden="!turn.contextCompaction?.summary">
+              <summary>
+                <span>Context compacted</span>
+                <span data-compaction-counts :text="compactionCounts(turn.contextCompaction)"></span>
+                <span class="i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+              </summary>
+              <div data-compaction-summary :text="turn.contextCompaction?.summary"></div>
+            </details>
+          </div>
         </article>
       </template>
 
@@ -1597,6 +1609,7 @@ defineClientPayload({
   const liveTurns = state([])
   const ssrHasResponse = state(initialHasResponse)
   const ssrCompactedTurn = state(initialCompactedTurn)
+  const ssrCompaction = state(initialCompaction)
   const ssrInterrupted = state(initialInterrupted)
   const followingTranscript = state(true)
   const transcriptAnnouncement = state('')
@@ -2630,6 +2643,10 @@ defineClientPayload({
     if (offer) keepContextTurn.set(compactNextPrompt() ? offer.afterTurnId : 0)
   }
   const tokenNumber = new Intl.NumberFormat()
+  function compactionCounts(compaction) {
+    if (compaction?.tokensBefore == null || compaction.estimatedTokensAfter == null) return ''
+    return tokenNumber.format(compaction.tokensBefore) + ' to about ' + tokenNumber.format(compaction.estimatedTokensAfter) + ' tokens'
+  }
   const contextTokens = derived(() => {
     const usage = contextUsage()
     if (!usage) return ''
@@ -9127,8 +9144,11 @@ defineClientPayload({
         }
         else rewindableTurns.set([])
         if (payload.type === 'turn.completed' && payload.contextCompacted) {
-          if (payload.turnId === initialResponseTurn) ssrCompactedTurn.set(payload.turnId)
-          else updateClientTurn(payload.turnId, turn => ({ ...turn, contextCompacted: true }))
+          if (payload.turnId === initialResponseTurn) {
+            ssrCompaction.set(payload.contextCompaction ?? null)
+            ssrCompactedTurn.set(payload.turnId)
+          }
+          else updateClientTurn(payload.turnId, turn => ({ ...turn, contextCompacted: true, contextCompaction: payload.contextCompaction }))
         }
         batch(() => {
           setSessionState('idle')

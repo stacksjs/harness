@@ -376,6 +376,26 @@ const RESPONSIVE_SHELL = `
 [data-turn-file-insertions] { color: var(--workspace-added-text); }
 [data-turn-file-deletions] { color: var(--workspace-removed-text); }
 @media (pointer: coarse) { [data-turn-file], [data-turn-file-summary] > summary { min-height: 44px; } }
+[data-context-compacted] { margin-block: 0 1rem; color: color-mix(in srgb, currentColor 75%, var(--workspace-bg)); font-size: .75rem; text-align: center; }
+[data-context-compacted] > p { margin: 0; }
+[data-context-compacted] > details > summary {
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .125rem .5rem;
+  min-block-size: 2rem; inline-size: fit-content; max-inline-size: 100%; margin-inline: auto;
+  padding: .25rem .5rem; border-radius: .375rem; cursor: pointer; list-style: none;
+}
+[data-context-compacted] > details > summary::-webkit-details-marker { display: none; }
+[data-context-compacted] > details > summary:hover { background: var(--workspace-hover); }
+[data-context-compacted] > details > summary:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
+[data-context-compacted] > details > summary > [aria-hidden] { inline-size: .875rem; block-size: .875rem; }
+[data-context-compacted] > details[open] > summary > [aria-hidden] { transform: rotate(180deg); }
+[data-compaction-counts] { font-variant-numeric: tabular-nums; }
+[data-compaction-counts]:empty { display: none; }
+[data-compaction-summary] {
+  margin: .25rem 0 0; padding: .625rem .75rem; text-align: start; color: inherit;
+  border-inline-start: 2px solid var(--workspace-line); font-size: .8125rem; line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+@media (pointer: coarse) { [data-context-compacted] > details > summary { min-block-size: 44px; } }
 [data-fork-banner] { max-width: var(--workspace-content); justify-content: center; border-top: 1px solid var(--workspace-line); }
 @media (pointer: coarse) { .harness-response-action:not([hidden]) { min-height: 44px; } }
 [data-session-error] { width: min(var(--workspace-content), calc(100% - 2 * var(--workspace-gutter))); }

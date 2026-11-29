@@ -10,7 +10,7 @@
  * `driverKind: 'harness'` beside `'claude'`, with nothing above it changing.
  */
 
-import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
+import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderCompaction, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
 
 /**
  * What a driver emits while a turn runs.
@@ -32,7 +32,7 @@ export type ProviderEvent =
   | { type: 'input-request', requestId: string, questions: InputQuestion[] }
   | { type: 'input-cancelled', requestId: string }
   | { type: 'context-usage', usage: ProviderContextUsage }
-  | { type: 'turn-complete', finalResponse?: string, tokensIn: number, tokensOut: number, costMicros: number, providerTurnId?: string, contextCompacted?: true, contextUsage?: ProviderContextUsage }
+  | { type: 'turn-complete', finalResponse?: string, tokensIn: number, tokensOut: number, costMicros: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage }
   | { type: 'error', message: string }
 
 export interface ProviderModel {

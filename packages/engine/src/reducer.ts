@@ -1481,7 +1481,9 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           ...(finalResponse ? { finalResponse } : {}),
           ...((turn.response.trim() || finalResponse) && !turn.compaction ? { responseForkable: true } : {}),
           ...(reviewRepositories.length && { reviewRepositories }),
-          ...(command.contextCompacted ? { contextCompacted: true } : {}),
+          ...(command.contextCompacted ? {
+            contextCompacted: true, ...(command.contextCompaction ? { contextCompaction: command.contextCompaction } : {}),
+          } : {}),
           ...(command.contextUsage ? { contextUsage: command.contextUsage } : {}),
         },
       }]

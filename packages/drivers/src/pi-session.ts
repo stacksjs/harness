@@ -1,4 +1,4 @@
-import type { ApprovalSelection, InputAnswer, InputQuestion, ProviderContextUsage } from '@harness/contract'
+import type { ApprovalSelection, InputAnswer, InputQuestion, ProviderCompaction, ProviderContextUsage } from '@harness/contract'
 import type { PiRecord } from './pi-rpc'
 import type { DriverConfig, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
 import { validInputAnswers } from '@harness/contract'
@@ -42,9 +42,8 @@ interface PiTurn {
   modelFailed: boolean
   compacting: boolean
   manualCompaction?: true
-  compacted?: true
+  compaction?: ProviderCompaction
   compactError?: string
-  estimatedContext?: number
   liveUsage?: { usedTokens: number, at: number }
   tokensIn: number
   tokensOut: number
@@ -89,8 +88,8 @@ export class PiSession implements ProviderInstance {
       turn.compacting = true
       const result = await child.connection.request('compact', options?.customInstructions
         ? { customInstructions: options.customInstructions } : {}, 120_000, true)
-      if (!turn.compacted) this.recordCompaction(turn, result)
-      if (!turn.compacted) throw new Error('Pi did not confirm context compaction.')
+      if (!turn.compaction) this.recordCompaction(turn, result)
+      if (!turn.compaction) throw new Error('Pi did not confirm context compaction.')
       await this.settle(turn)
     })
   }
@@ -370,7 +369,7 @@ export class PiSession implements ProviderInstance {
           if (event.errorMessage.includes('Nothing to compact')) turn.compactError = 'Pi needs more conversation history before it can compact.'
           else if (event.errorMessage.includes('Already compacted')) turn.compactError = 'Pi already compacted this conversation. Send another message before compacting again.'
         }
-        this.reportLiveUsage(turn, child, turn.estimatedContext, true)
+        this.reportLiveUsage(turn, child, turn.compaction?.estimatedTokensAfter, true)
         break
       }
       case 'agent_settled':
@@ -459,8 +458,13 @@ export class PiSession implements ProviderInstance {
   private recordCompaction(turn: PiTurn, raw: unknown): void {
     const result = piRecord(raw)
     if (typeof result?.summary !== 'string' || typeof result.firstKeptEntryId !== 'string') return
-    turn.compacted = true
-    turn.estimatedContext = tokenCount(result.estimatedTokensAfter)
+    const tokensBefore = tokenCount(result.tokensBefore)
+    const estimatedTokensAfter = tokenCount(result.estimatedTokensAfter)
+    turn.compaction = {
+      summary: result.summary,
+      ...(tokensBefore === undefined ? {} : { tokensBefore }),
+      ...(estimatedTokensAfter === undefined ? {} : { estimatedTokensAfter }),
+    }
     this.addUsage(turn, result.usage)
   }
 
@@ -475,7 +479,7 @@ export class PiSession implements ProviderInstance {
   private async contextUsage(turn: PiTurn): Promise<ProviderContextUsage | undefined> {
     const stats = await this.child?.connection.request('get_session_stats', {}, 2000).catch(() => undefined)
     const context = piRecord(piRecord(stats)?.contextUsage)
-    const usedTokens = tokenCount(context?.tokens) ?? turn.estimatedContext
+    const usedTokens = tokenCount(context?.tokens) ?? turn.compaction?.estimatedTokensAfter
     const maxTokens = tokenCount(context?.contextWindow) || this.child?.contextWindow
     if (usedTokens !== undefined && maxTokens) return { usedTokens, maxTokens }
   }
@@ -490,7 +494,7 @@ export class PiSession implements ProviderInstance {
       const contextUsage = await this.contextUsage(turn)
       this.finish(turn, turn.interrupted ? undefined : {
         type: 'turn-complete', tokensIn: turn.tokensIn, tokensOut: turn.tokensOut, costMicros: turn.costMicros,
-        ...(turn.compacted ? { contextCompacted: true } : {}),
+        ...(turn.compaction ? { contextCompacted: true, contextCompaction: turn.compaction } : {}),
         ...(contextUsage ? { contextUsage } : {}),
       })
     }

@@ -85,6 +85,12 @@ export interface ConversationRewindPoint {
   retainedTurnId?: string
 }
 
+export interface ProviderCompaction {
+  summary: string
+  tokensBefore?: number
+  estimatedTokensAfter?: number
+}
+
 export interface ProviderContextUsage {
   usedTokens: number
   maxTokens?: number
@@ -122,7 +128,7 @@ export type EventPayload =
   | { type: 'turn.steer.requested', turnId: number, id: string, requestId: string, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'turn.steer.resolved', turnId: number, id: string, outcome: SteeringOutcome, text: string, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'turn.context-usage', turnId: number, usage: ProviderContextUsage }
-  | { type: 'turn.completed', finalResponse?: string, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, responseForkable?: true, reviewRepositories?: string[], contextCompacted?: true, contextUsage?: ProviderContextUsage }
+  | { type: 'turn.completed', finalResponse?: string, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, responseForkable?: true, reviewRepositories?: string[], contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage }
   | { type: 'turn.interrupted', turnId: number }
   | { type: 'turn.failed', turnId: number, message: string }
   | { type: 'assistant.delta', turnId: number, text: string }

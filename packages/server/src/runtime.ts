@@ -572,7 +572,7 @@ export class ProviderRuntime {
               cost: event.costMicros,
               ...(!compaction && event.finalResponse ? { finalResponse: event.finalResponse } : {}),
               ...(event.providerTurnId ? { providerTurnId: event.providerTurnId } : {}),
-              ...(event.contextCompacted ? { contextCompacted: true } : {}),
+              ...(event.contextCompacted ? { contextCompacted: true, ...(event.contextCompaction ? { contextCompaction: event.contextCompaction } : {}) } : {}),
               ...(event.contextUsage ? { contextUsage: event.contextUsage } : {}),
             })
             break

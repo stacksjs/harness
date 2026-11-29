@@ -6,7 +6,7 @@
  * states, and the whole reason for keeping a log evaporates.
  */
 
-import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderContextUsage, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
+import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, ProjectSettings, ProviderCompaction, ProviderContextUsage, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
 import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
@@ -166,6 +166,7 @@ export interface TurnState {
   automaticCompaction?: true
   freshContext?: true
   contextCompacted?: true
+  contextCompaction?: ProviderCompaction
   liveContextUsage?: ProviderContextUsage
   modelChanged?: boolean
   switchedProvider?: DriverKind
@@ -1044,7 +1045,10 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
           if (t.response.trim()) t.finalResponse = p.finalResponse
           else t.response = p.finalResponse
         }
-        if (p.contextCompacted) t.contextCompacted = true
+        if (p.contextCompacted) {
+          t.contextCompacted = true
+          if (p.contextCompaction) t.contextCompaction = p.contextCompaction
+        }
         if (session.providerSessionId) {
           const { driverKind } = session
           const nativeBoundary = driverKind === 'codex'

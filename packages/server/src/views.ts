@@ -315,6 +315,12 @@ export function viewProps(state: HarnessState, options: {
               ...(turn.finalResponse ? { finalResponse: turn.finalResponse } : {}),
               status: turn.status,
               ...(turn.contextCompacted ? { contextCompacted: true } : {}),
+              ...(turn.contextCompaction ? {
+                contextCompaction: turn.contextCompaction,
+                compactionSummaryHtml: escapeTranscriptText(turn.contextCompaction.summary),
+                compactionCounts: turn.contextCompaction.tokensBefore === undefined || turn.contextCompaction.estimatedTokensAfter === undefined
+                  ? '' : `${turn.contextCompaction.tokensBefore.toLocaleString()} to about ${turn.contextCompaction.estimatedTokensAfter.toLocaleString()} tokens`,
+              } : {}),
               ...(turn.automaticCompaction ? { automaticCompaction: true } : {}),
               ...(turn.freshContext ? { freshContext: true } : {}),
               forkable: isForkableResponse(turn),
