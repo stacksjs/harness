@@ -913,11 +913,13 @@ defineClientPayload({
         <div :for="pane in visibleTerminalTabs()" :key="pane.key" data-terminal-pane :data-active="pane.key === terminalTabs().activeKey ? 'true' : 'false'">
           <p data-terminal-error role="alert" hidden :hidden="!terminalStates()[pane.key]?.error" :text="terminalStates()[pane.key]?.error || ''" class="px-3 py-2 text-red-300 text-sm"></p>
           <div role="group" :data-terminal-host="pane.key" :aria-label="(terminalStates()[pane.key]?.shell || 'Terminal') + ' ' + pane.number + ' input and output'"
+            :data-cursor-paused="(!sessionOnline() || terminalStates()[pane.key]?.reconnecting || terminalStates()[pane.key]?.exited || terminalStates()[pane.key]?.error) ? 'true' : 'false'"
+            :data-keyboard-focus="(terminalKeyboardOpen() && terminalTabs().activeKey === pane.key) ? 'true' : 'false'"
             @focus="focusTerminalInput(pane.key)" @blur="blurTerminalInput($event)" @keydown="termKeydown(pane, $event)" @paste="pasteTerminalEvent(pane.key, $event)"
             @contextmenu="openTerminalActions(pane.key, $event)" @click="openTerminalLink" @focusout="terminalController()?.selectionChanged()"
             @scroll="terminalController()?.track(pane.key, $event)" tabindex="0" class="terminal-host">
             <span data-term-metric aria-hidden="true" class="term-metric">0123456789</span>
-            <div data-terminal-screen></div>
+            <div data-terminal-grid><div data-terminal-screen></div><span data-terminal-cursor aria-hidden="true" hidden></span></div>
           </div>
         </div>
       </div>

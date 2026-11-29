@@ -170,6 +170,9 @@ export interface TerminalOptions {
 
 type ShellPhase = 'unavailable' | 'prompt' | 'ready' | 'running'
 type Position = { x: number, y: number }
+const cursorShapes = ['block', 'block', 'block', 'underline', 'underline', 'bar', 'bar'] as const
+type CursorShape = typeof cursorShapes[number]
+
 type Screen = Position & {
   grid: TerminalRow[]
   wrap?: boolean
@@ -264,6 +267,10 @@ export class Terminal {
   private state: ParseState = ParseState.Ground
   private csiParams = ''
   private csiPrivate = false
+  private csiIntermediate = ''
+  private cursorVisible = true
+  private cursorShape: CursorShape = 'block'
+  private cursorBlinking = true
   private oscEscape = false
   private oscData = ''
   private oscOverflow = false
@@ -308,6 +315,17 @@ export class Terminal {
     return this.savedMain !== null
   }
 
+  /** Cell coordinates relative to the same scrollback origin as snapshot(). */
+  get cursor() {
+    if (!this.cursorVisible) return null
+    return {
+      x: this.x,
+      y: this.y + (this.onAltScreen ? 0 : this.scrollback.length),
+      shape: this.cursorShape,
+      blinking: this.cursorBlinking,
+    }
+  }
+
   /** Discard both display buffers while keeping the live program's modes and parser. */
   clearOutput(): void {
     this.eraseDisplay(3)
@@ -347,6 +365,10 @@ export class Terminal {
       ...(historyWraps && { historyWraps }),
       ...(mainWraps && { mainWraps }),
       parser: this.state, csi: this.csiParams, csiPrivate: this.csiPrivate, osc: this.oscData, oscEscape: this.oscEscape,
+      ...(this.state === ParseState.Csi && this.csiIntermediate && { csiIntermediate: this.csiIntermediate }),
+      ...(!this.cursorVisible && { cursorHidden: true }),
+      ...(this.cursorShape !== 'block' && { cursorShape: this.cursorShape }),
+      ...(!this.cursorBlinking && { cursorSteady: true }),
       ...(this.oscOverflow && { oscOverflow: true }),
       ...(this.cwd && { cwd: this.cwd }),
       ...(this.promptStart && { promptStart: this.promptStart }),
@@ -371,6 +393,10 @@ export class Terminal {
     terminal.state = checkpoint.parser
     terminal.csiParams = checkpoint.csi
     terminal.csiPrivate = checkpoint.csiPrivate
+    terminal.csiIntermediate = checkpoint.csiIntermediate ?? ''
+    terminal.cursorVisible = checkpoint.cursorHidden !== true
+    terminal.cursorShape = checkpoint.cursorShape ?? 'block'
+    terminal.cursorBlinking = checkpoint.cursorSteady !== true
     terminal.oscData = checkpoint.osc
     terminal.oscEscape = checkpoint.oscEscape
     terminal.oscOverflow = checkpoint.oscOverflow === true
@@ -517,6 +543,7 @@ export class Terminal {
           this.state = ParseState.Csi
           this.csiParams = ''
           this.csiPrivate = false
+          this.csiIntermediate = ''
         }
         else if (ch === ']') {
           this.state = ParseState.Osc
@@ -543,18 +570,19 @@ export class Terminal {
         return
 
       case ParseState.Csi:
-        if (ch === '?' && this.csiParams === '') {
+        if (ch === '?' && this.csiParams === '' && !this.csiIntermediate) {
           this.csiPrivate = true
         }
         else if ((ch >= '0' && ch <= '9') || ch === ';') {
           this.csiParams += ch
         }
+        else if (ch >= ' ' && ch <= '/') {
+          this.csiIntermediate = this.csiIntermediate ? 'unsupported' : ch
+        }
         else if (ch >= '@' && ch <= '~') {
           this.state = ParseState.Ground
           this.csi(ch)
         }
-        // Intermediate bytes (space, !, ", ...) are collected nowhere: the
-        // sequences that carry them are ones we drop whole.
         return
 
       case ParseState.Osc:
@@ -708,8 +736,22 @@ export class Terminal {
     const p = (index: number, fallback: number): number =>
       Number.isNaN(params[index]) || params[index] === undefined ? fallback : params[index]
 
+    if (this.csiIntermediate) {
+      if (!this.csiPrivate && this.csiIntermediate === ' ' && final === 'q') {
+        const style = p(0, 0)
+        const shape = cursorShapes[style]
+        if (shape) {
+          this.cursorShape = shape
+          this.cursorBlinking = style === 0 || style % 2 === 1
+        }
+      }
+      return
+    }
+
     if (this.csiPrivate) {
       if (final !== 'h' && final !== 'l') return
+      if (params.includes(12)) this.cursorBlinking = final === 'h'
+      if (params.includes(25)) this.cursorVisible = final === 'h'
       if (params.includes(2004)) this.bracketedPaste = final === 'h'
       // 1049 and its older variants select the alternate screen.
       if (params.some(mode => mode === 1049 || mode === 47 || mode === 1047)) {

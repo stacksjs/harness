@@ -310,6 +310,36 @@ describe('cursor addressing', () => {
     u.write('ab\x1B[scd\x1B[uX')
     expect(u.toText()).toBe('abXd')
   })
+
+  it('reports the live cell from the scrollback origin and keeps the alternate screen independent', () => {
+    const t = term(10, 2)
+    t.write('first\r\nsecond\r\n\x1b[3G')
+    expect(t.cursor).toEqual({ x: 2, y: 2, shape: 'block', blinking: true })
+    t.write('\x1b[?1049h\x1b[2;5H')
+    expect(t.cursor).toEqual({ x: 4, y: 1, shape: 'block', blinking: true })
+    t.write('\x1b[?1049l')
+    expect(t.cursor).toEqual({ x: 2, y: 2, shape: 'block', blinking: true })
+    t.clearOutput()
+    expect(t.cursor).toEqual({ x: 0, y: 0, shape: 'block', blinking: true })
+  })
+
+  it('reconnects with hidden and styled cursor state, including a split DECSCUSR', () => {
+    const source = term(10, 5)
+    source.write('\x1b[?25l\x1b[6 ')
+    const t = Terminal.fromCheckpoint(JSON.parse(JSON.stringify(source.checkpoint())))
+    expect(t.cursor).toBeNull()
+    t.write('q\x1b[?25h')
+    expect(t.cursor).toEqual({ x: 0, y: 0, shape: 'bar', blinking: false })
+
+    const restored = Terminal.fromCheckpoint(t.checkpoint())
+    expect(restored.cursor).toEqual(t.cursor)
+    restored.write('\x1b[4 q\x1b[?12h\x1b[6q')
+    expect(restored.cursor).toEqual({ x: 0, y: 0, shape: 'underline', blinking: true })
+    restored.write('\x1b[?12l')
+    expect(restored.cursor?.blinking).toBe(false)
+    restored.write('\x1b[0 q')
+    expect(restored.cursor).toEqual({ x: 0, y: 0, shape: 'block', blinking: true })
+  })
 })
 
 describe('erase', () => {

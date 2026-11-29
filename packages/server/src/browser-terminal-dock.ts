@@ -162,12 +162,16 @@ export function createTerminalDock(options: TerminalDockOptions) {
       const viewport = host(pane.tab.key)
       const screen = viewport?.querySelector<HTMLElement>('[data-terminal-screen]')
       if (!viewport || !screen) return
+      const caret = viewport.querySelector<HTMLElement>('[data-terminal-cursor]')
       const focused = screen.ownerDocument.activeElement
       const link = focused?.matches('[data-terminal-link]') && screen.contains(focused) ? focused : null
       // Keep text selection during output. On resize, repaint a focused link
       // and move focus to the matching destination in its new layout.
       pane.selectionDeferred = Boolean(selection(screen) || (link && !pane.layoutChanged))
-      if (pane.selectionDeferred) return
+      if (pane.selectionDeferred) {
+        if (caret) caret.hidden = true
+        return
+      }
       const targetAttribute = link?.hasAttribute('data-terminal-file') ? 'data-terminal-file' : 'href'
       const target = link?.getAttribute(targetAttribute)
       const cwd = link?.getAttribute('data-terminal-cwd')
@@ -176,6 +180,16 @@ export function createTerminalDock(options: TerminalDockOptions) {
       const occurrence = link ? matchingLinks().findIndex(candidate => candidate === link) : -1
       pane.layoutChanged = false
       screen.innerHTML = toHtml(pane.model.snapshot(true), true, options.workspaceLinks === true, options.workspaceEditor === true)
+      if (caret) {
+        const cursor = pane.model.cursor
+        caret.hidden = !cursor
+        if (cursor) {
+          caret.style.setProperty('--terminal-cursor-row', String(cursor.y))
+          caret.style.setProperty('--terminal-cursor-column', String(cursor.x))
+          caret.dataset.shape = cursor.shape
+          caret.dataset.blink = String(cursor.blinking)
+        }
+      }
       if (pane.following || pane.model.onAltScreen) viewport.scrollTop = viewport.scrollHeight
       if (link) (matchingLinks()[occurrence] ?? viewport).focus()
     })
@@ -428,7 +442,8 @@ export function createTerminalDock(options: TerminalDockOptions) {
     jumpToLatest: (key: string) => scroll(key, 'latest'),
     selectionChanged() {
       for (const pane of panes.values()) {
-        if (pane.selectionDeferred) paint(pane)
+        const screen = output(pane.tab.key)
+        if (pane.selectionDeferred || (screen && selection(screen))) paint(pane)
       }
     },
     queueProjectScript: (key: string, scriptId: string) => scriptStarts.set(key, scriptId),
