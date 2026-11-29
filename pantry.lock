@@ -24,7 +24,11 @@
     },
     "packages/ansi": {
       "name": "@harness/ansi",
-      "version": "0.0.0"
+      "version": "0.0.0",
+      "dependencies": {
+        "get-east-asian-width": "^1.7.0",
+        "unicode-segmenter": "^0.17.3"
+      }
     },
     "packages/client": {
       "name": "@harness/client",

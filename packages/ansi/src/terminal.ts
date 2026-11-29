@@ -12,10 +12,12 @@
  * erase, deferred wrap, scrollback, the alternate screen. Unknown sequences
  * are consumed and dropped — for a transcript renderer, silently skipping a
  * sequence we do not model beats leaking half of it as text. Known punts, so
- * nobody rediscovers them: scroll regions (DECSTBM), wide/combining glyph
- * width, and tab stops other than every 8 columns.
+ * nobody rediscovers them: scroll regions (DECSTBM) and tab stops other than
+ * every 8 columns.
  */
 
+import { eastAsianWidth } from 'get-east-asian-width'
+import { countGraphemes } from 'unicode-segmenter/grapheme'
 import { MAX_TERMINAL_URL, terminalLinkUrl } from './links'
 
 /** One cell's appearance. Shared by reference; never mutated after creation. */
@@ -35,6 +37,8 @@ export interface Style {
 export interface Cell {
   ch: string
   style: Style
+  /** A two-column grapheme, or its trailing cell. Ordinary cells omit width. */
+  width?: 0 | 2
 }
 
 export interface TerminalRow extends Array<Cell> {
@@ -56,19 +60,44 @@ export const DEFAULT_STYLE: Style = Object.freeze({
 })
 
 const BLANK: Cell = Object.freeze({ ch: ' ', style: DEFAULT_STYLE })
+const maxGraphemeLength = 64
+
+function trailingCell(style: Style): Cell {
+  return { ch: '', style, width: 0 }
+}
+
+function graphemeWidth(text: string): 0 | 1 | 2 {
+  const first = text.codePointAt(0)!
+  if (first < 0x7F && text.length === 1) return 1
+  if (/^[\p{Mark}\p{Default_Ignorable_Code_Point}]+$/u.test(text)) return 0
+  if (/\p{Emoji_Presentation}/u.test(text)
+    || /\p{Emoji}\uFE0F/u.test(text)
+    || /^[#*0-9]\u20E3$/u.test(text)) return 2
+  return eastAsianWidth(first)
+}
 
 function blankRow(cols: number): TerminalRow {
   return Array<Cell>(cols).fill(BLANK)
 }
 
-type PackedRow = Array<[text: string, style: (Style & { wrapFrom?: number, cwd?: string }) | null]>
+type PackedGlyph = [offset: number, length: number, width: 1 | 2]
+type PackedStyle = Style & { wrapFrom?: number, cwd?: string, glyphs?: PackedGlyph[] }
+type PackedRow = Array<[text: string, style: PackedStyle | null]>
 
 function packRow(row: TerminalRow): PackedRow {
   const result: PackedRow = []
   let lastStyle: Style | undefined
-  for (const { ch, style } of row) {
-    if (style === lastStyle) result.at(-1)![0] += ch
-    else result.push([ch, style === DEFAULT_STYLE ? null : style])
+  for (const { ch, style, width } of row) {
+    if (width === 0) continue
+    if (style !== lastStyle) result.push(['', style === DEFAULT_STYLE ? null : style])
+    const run = result.at(-1)!
+    // Keep the original text/style tuple so older clients still see its text.
+    // Save explicit cell boundaries only for wide or multi-code-point glyphs.
+    if (width === 2 || ch.length > (ch.codePointAt(0)! > 0xFFFF ? 2 : 1)) {
+      if (!run[1]?.glyphs) run[1] = { ...(run[1] ?? DEFAULT_STYLE), glyphs: [] }
+      run[1].glyphs!.push([run[0].length, ch.length, width ?? 1])
+    }
+    run[0] += ch
     lastStyle = style
   }
   const first = result[0]
@@ -77,11 +106,34 @@ function packRow(row: TerminalRow): PackedRow {
 }
 
 function unpackRow(row: PackedRow, wrapFrom?: number): TerminalRow {
-  const cells: TerminalRow = row.flatMap(([text, packed]) => {
-    const style = packed?.cwd === undefined ? packed : { ...packed }
-    if (style?.cwd !== undefined) delete style.cwd
-    return [...text].map(ch => ch === ' ' && !style ? BLANK : { ch, style: style ?? DEFAULT_STYLE })
-  })
+  const cells: TerminalRow = []
+  for (const [text, packed] of row) {
+    let style: Style = packed ?? DEFAULT_STYLE
+    if (packed && (packed.cwd !== undefined || packed.wrapFrom !== undefined || packed.glyphs !== undefined)) {
+      const display = { ...packed }
+      delete display.cwd
+      delete display.wrapFrom
+      delete display.glyphs
+      style = display
+    }
+    const glyphs = packed?.glyphs
+    let glyphIndex = 0
+    for (let offset = 0; offset < text.length;) {
+      const glyph = glyphs?.[glyphIndex]
+      if (glyph && glyph[0] === offset) {
+        const ch = text.slice(offset, offset + glyph[1])
+        if (glyph[2] === 2) cells.push({ ch, style, width: 2 }, trailingCell(style))
+        else cells.push({ ch, style })
+        offset += glyph[1]
+        glyphIndex++
+      }
+      else {
+        const ch = String.fromCodePoint(text.codePointAt(offset)!)
+        cells.push(ch === ' ' && style === DEFAULT_STYLE ? BLANK : { ch, style })
+        offset += ch.length
+      }
+    }
+  }
   if (wrapFrom) cells.wrapFrom = wrapFrom
   if (row[0]?.[1]?.cwd) cells.cwd = row[0][1].cwd
   return cells
@@ -118,7 +170,24 @@ function validHistoryStyle(value: unknown): boolean {
     && (style.link === undefined || (typeof style.link === 'string' && terminalLinkUrl(style.link) === style.link))
     && (style.cwd === undefined || (typeof style.cwd === 'string' && directoryUri(style.cwd) === style.cwd))
     && (style.wrapFrom === undefined || style.wrapFrom === -1
-      || (typeof style.wrapFrom === 'number' && Number.isInteger(style.wrapFrom) && style.wrapFrom >= 2 && style.wrapFrom <= 500))
+      || (typeof style.wrapFrom === 'number' && Number.isInteger(style.wrapFrom) && style.wrapFrom >= 1 && style.wrapFrom <= 500))
+}
+
+function savedGlyphColumns(text: string, glyphs: unknown): number | null {
+  let columns = [...text].length
+  if (glyphs === undefined) return columns
+  if (!Array.isArray(glyphs) || glyphs.length > 500) return null
+  let end = 0
+  for (const glyph of glyphs) {
+    if (!Array.isArray(glyph) || glyph.length !== 3) return null
+    const [start, length, width] = glyph
+    if (!Number.isInteger(start) || start < end || !Number.isInteger(length) || length < 1
+      || length > maxGraphemeLength || start + length > text.length || (width !== 1 && width !== 2)) return null
+    end = start + length
+    if ((text.charCodeAt(start) & 0xFC00) === 0xDC00 || (text.charCodeAt(end) & 0xFC00) === 0xDC00) return null
+    columns += width - [...text.slice(start, end)].length
+  }
+  return columns
 }
 
 function validHistoryRow(value: unknown): value is PackedRow {
@@ -126,8 +195,10 @@ function validHistoryRow(value: unknown): value is PackedRow {
   let columns = 0
   for (const run of value) {
     if (!Array.isArray(run) || run.length !== 2 || typeof run[0] !== 'string' || !validHistoryStyle(run[1])) return false
-    if (run[0].length > 1000 || /[\u0000-\u001F\u007F]/u.test(run[0])) return false
-    columns += [...run[0]].length
+    if (run[0].length > 500 * maxGraphemeLength || /[\u0000-\u001F\u007F]/u.test(run[0])) return false
+    const width = savedGlyphColumns(run[0], run[1]?.glyphs)
+    if (width === null) return false
+    columns += width
     if (columns > 500) return false
   }
   return true
@@ -185,6 +256,13 @@ function visibleCell(cell: Cell): boolean {
     || cell.style.underline || cell.style.strike || cell.style.link !== undefined
 }
 
+/** A write touching either half of a wide glyph removes the whole glyph. */
+function eraseCells(row: TerminalRow, from: number, to: number): void {
+  if (row[from]?.width === 0) from--
+  if (row[to - 1]?.width === 2) to++
+  row.fill(BLANK, from, to)
+}
+
 /** Join recorded soft wraps and map each position by its offset in the line. */
 function reflowRows(rows: TerminalRow[], cols: number, points: Position[], deferredWrap: boolean): {
   rows: TerminalRow[], points: Position[], wrap: boolean
@@ -193,23 +271,38 @@ function reflowRows(rows: TerminalRow[], cols: number, points: Position[], defer
   const mapped: Position[] = []
   let pendingWrap = false
   let line: Cell[] = []
+  let positions: Array<{ key: number, offset: number, deferred: boolean }> = []
   let incomplete = false
-  let last = -1
   let cwd: string | undefined
 
   function finishLine() {
-    const count = Math.max(1, Math.ceil(line.length / cols), last + 1)
-    for (let index = 0; index < count; index++) {
-      const row: TerminalRow = line.slice(index * cols, (index + 1) * cols)
+    let extent = Math.max(1, line.length)
+    // Run through the last occupied column or any insertion point on a blank row.
+    for (const position of positions) extent = Math.max(extent, position.offset + 1)
+    let previousWidth = incomplete ? -1 : undefined
+    for (let start = 0; start < extent;) {
+      const end = start + cols - Number(line[start + cols - 1]?.width === 2)
+      for (const position of positions) {
+        if (mapped[position.key] || position.offset < start) continue
+        const onBoundary = position.deferred && position.offset === end && end - start === cols
+        if (position.offset >= end && !onBoundary) continue
+        mapped[position.key] = { x: position.offset - start - Number(onBoundary), y: result.length }
+        if (position.key === 0) pendingWrap = onBoundary
+      }
+      // A pending cursor on the last cell does not need an empty following row.
+      if (start > 0 && start >= line.length
+        && positions.every(position => (mapped[position.key]?.y ?? Infinity) < result.length)) break
+      const row: TerminalRow = line.slice(start, end)
       if (row.length < cols) row.push(...blankRow(cols - row.length))
-      if (index > 0) row.wrapFrom = cols
-      else if (incomplete) row.wrapFrom = -1
+      if (previousWidth !== undefined) row.wrapFrom = previousWidth
       if (cwd) row.cwd = cwd
       result.push(row)
+      previousWidth = end - start
+      start = end
     }
     line = []
+    positions = []
     incomplete = false
-    last = -1
     cwd = undefined
   }
 
@@ -219,7 +312,7 @@ function reflowRows(rows: TerminalRow[], cols: number, points: Position[], defer
       cwd = row.cwd
     }
     const nextWidth = rows[index + 1]?.wrapFrom
-    const soft = nextWidth !== undefined && nextWidth >= 2 && nextWidth <= row.length
+    const soft = nextWidth !== undefined && nextWidth >= 1 && nextWidth <= row.length
       && (nextWidth === row.length || !row.slice(nextWidth).some(visibleCell))
     const width = soft ? nextWidth : row.findLastIndex(visibleCell) + 1
     const offset = line.length
@@ -228,13 +321,7 @@ function reflowRows(rows: TerminalRow[], cols: number, points: Position[], defer
       if (point.y !== index) continue
       // The live cursor is first. Saved positions represent a cell, not a pending write.
       const deferred = key === 0 && deferredWrap
-      const insertion = offset + point.x + Number(deferred)
-      const onBoundary = deferred && insertion % cols === 0
-      const column = onBoundary ? insertion - 1 : insertion
-      const rowIndex = Math.floor(column / cols)
-      mapped[key] = { x: column % cols, y: result.length + rowIndex }
-      last = Math.max(last, rowIndex)
-      if (key === 0) pendingWrap = onBoundary
+      positions.push({ key, offset: offset + point.x + Number(deferred), deferred })
     }
 
     line.push(...row.slice(0, width))
@@ -263,6 +350,7 @@ export class Terminal {
    * Eager wrap would put every exactly-`cols`-wide progress bar on two lines.
    */
   private pendingWrap = false
+  private canExtendGlyph = false
 
   private state: ParseState = ParseState.Ground
   private csiParams = ''
@@ -323,6 +411,7 @@ export class Terminal {
       y: this.y + (this.onAltScreen ? 0 : this.scrollback.length),
       shape: this.cursorShape,
       blinking: this.cursorBlinking,
+      ...(this.grid[this.y]?.[this.x]?.width === 2 && { width: 2 }),
     }
   }
 
@@ -332,6 +421,7 @@ export class Terminal {
     this.x = 0
     this.y = 0
     this.pendingWrap = false
+    this.canExtendGlyph = false
     if (this.savedMain) {
       this.savedMain = {
         ...this.savedMain,
@@ -360,6 +450,7 @@ export class Terminal {
     return {
       cols: this.cols, rows: this.rows, grid: this.grid.map(packRow), history: this.scrollback.map(packRow),
       x: this.x, y: this.y, cursor: this.savedCursor, style: this.style, wrap: this.pendingWrap,
+      ...(this.canExtendGlyph && { canExtendGlyph: true }),
       main: this.savedMain && { ...this.savedMain, grid: this.savedMain.grid.map(packRow) },
       ...(gridWraps && { gridWraps }),
       ...(historyWraps && { historyWraps }),
@@ -386,6 +477,7 @@ export class Terminal {
     terminal.savedCursor = checkpoint.cursor
     terminal.style = checkpoint.style
     terminal.pendingWrap = checkpoint.wrap
+    terminal.canExtendGlyph = checkpoint.canExtendGlyph === true
     terminal.savedMain = checkpoint.main && {
       ...checkpoint.main,
       grid: checkpoint.main.grid.map((row, index) => unpackRow(row, checkpoint.mainWraps?.[index])),
@@ -464,6 +556,7 @@ export class Terminal {
     this.x = screen.x
     this.y = screen.y
     this.pendingWrap = screen.wrap ?? false
+    this.canExtendGlyph = false
     this.savedCursor = screen.cursor ?? null
     this.promptStart = screen.promptStart ?? null
   }
@@ -514,6 +607,7 @@ export class Terminal {
     const grid = screen.grid.slice(top).map((row, index) => {
       if (row.length === cols) return row
       const fitted: TerminalRow = row.slice(0, cols)
+      if (fitted.at(-1)?.width === 2) fitted[fitted.length - 1] = BLANK
       if (row.cwd) fitted.cwd = row.cwd
       if (fitted.length < cols) fitted.push(...blankRow(cols - fitted.length))
       if (row.wrapFrom !== undefined) {
@@ -667,6 +761,7 @@ export class Terminal {
   }
 
   private ground(ch: string): void {
+    if (ch < ' ') this.canExtendGlyph = false
     switch (ch) {
       case '\x1b':
         this.state = ParseState.Escape
@@ -697,19 +792,56 @@ export class Terminal {
   }
 
   private print(ch: string): void {
+    if (ch.charCodeAt(0) > 0x7F && this.canExtendGlyph && this.extendGlyph(ch)) return
+    const width = graphemeWidth(ch)
+    if (width === 0) return
     if (this.pendingWrap) {
       this.pendingWrap = false
       this.x = 0
       this.lineFeed(this.cols)
     }
+    else if (width === 2 && this.x === this.cols - 1) {
+      const filled = this.x
+      eraseCells(this.grid[this.y]!, filled, this.cols)
+      this.x = 0
+      this.lineFeed(filled)
+    }
+    this.placeGlyph(ch, this.style, width)
+  }
+
+  private extendGlyph(ch: string): boolean {
+    const row = this.grid[this.y]!
+    let column = this.x - Number(!this.pendingWrap)
+    if (row[column]?.width === 0) column--
+    const previous = row[column]
+    if (!previous || previous.ch.length + ch.length > maxGraphemeLength) return false
+    const combined = previous.ch + ch
+    if (countGraphemes(combined) !== 1) return false
+    const width = Math.max(previous.width ?? 1, graphemeWidth(combined)) as 1 | 2
+    this.x = column
+    this.pendingWrap = false
+    if (width === 2 && column === this.cols - 1) {
+      eraseCells(row, column, this.cols)
+      this.x = 0
+      this.lineFeed(column)
+    }
+    this.placeGlyph(combined, previous.style, width)
+    return true
+  }
+
+  private placeGlyph(ch: string, style: Style, width: 1 | 2): void {
     const row = this.grid[this.y]!
     if (this.x === 0 && row.wrapFrom === undefined) {
       if (this.cwd) row.cwd = this.cwd
       else delete row.cwd
     }
-    row[this.x] = { ch, style: this.style }
-    if (this.x === this.cols - 1) this.pendingWrap = true
-    else this.x += 1
+    eraseCells(row, this.x, this.x + width)
+    row[this.x] = width === 2 ? { ch, style, width } : { ch, style }
+    if (width === 2) row[this.x + 1] = trailingCell(style)
+    const next = this.x + width
+    this.x = Math.min(next, this.cols - 1)
+    this.pendingWrap = next === this.cols
+    this.canExtendGlyph = true
   }
 
   private lineFeed(wrapFrom?: number): void {
@@ -827,7 +959,7 @@ export class Terminal {
   private eraseLine(mode: number): void {
     const row = this.grid[this.y]!
     const [from, to] = mode === 0 ? [this.x, this.cols] : mode === 1 ? [0, this.x + 1] : [0, this.cols]
-    for (let col = from; col < to; col++) row[col] = { ch: ' ', style: DEFAULT_STYLE }
+    eraseCells(row, from, to)
     if (from === 0 && to === this.cols) delete row.wrapFrom
   }
 

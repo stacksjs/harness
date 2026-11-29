@@ -60,7 +60,7 @@ it('recognizes printed web addresses across ANSI spans and leaves nearby punctua
   const t = new Terminal({ cols: 120, rows: 3 })
   t.write('🌲 (ht\x1b[31mtps://example.test/a_(b)?one=1&two=2\x1b[0m).')
   const html = toHtml(t.snapshot(), true)
-  expect(html).toContain('🌲 (<a data-terminal-link href="https://example.test/a_(b)?one=1&amp;two=2"')
+  expect(html).toContain('<span class="t-wide">🌲</span> (<a data-terminal-link href="https://example.test/a_(b)?one=1&amp;two=2"')
   expect(html).toContain('&amp;two=2</span></a>).')
 })
 
@@ -290,6 +290,55 @@ describe('carriage return and overwrite', () => {
 })
 
 describe('cursor addressing', () => {
+  it('counts screen columns for combining accents, CJK, and joined emoji across PTY chunks', () => {
+    const t = term(20, 3)
+    t.write('e')
+    t.write('\u0301界👩\u200d')
+    const restored = Terminal.fromCheckpoint(JSON.parse(JSON.stringify(t.checkpoint())))
+    restored.write('💻!')
+    expect(restored.toText()).toBe('e\u0301界👩‍💻!')
+    expect(restored.cursor?.x).toBe(6)
+    expect(restored.viewport()[0]?.map(cell => cell.width).slice(0, 6)).toEqual([undefined, 2, 0, 2, 0, undefined])
+    const history = term(20, 3)
+    expect(history.restoreHistory(restored.saveHistory())).toBe(true)
+    expect(history.toText()).toBe(restored.toText())
+    expect(history.scrollback[0]?.slice(0, 6)).toEqual(restored.viewport()[0]?.slice(0, 6))
+  })
+
+  it('preserves the original layout of saved rows with no glyph metadata', () => {
+    const t = term(4, 2)
+    expect(t.restoreHistory('[[["界ab ",null]]]')).toBe(true)
+    expect(t.toText()).toBe('界ab')
+    expect(t.scrollback[0]?.map(cell => cell.ch)).toEqual(['界', 'a', 'b', ' '])
+  })
+
+  it('wraps intact wide cells, including a text symbol made wide by a variation selector', () => {
+    const t = term(4, 4)
+    t.write('abc♥')
+    t.write('\uFE0F!')
+    expect(t.toText()).toBe('abc\n♥️!')
+    expect(t.viewport()[1]?.wrapFrom).toBe(3)
+    expect(t.cursor).toMatchObject({ x: 3, y: 1 })
+    t.resize(8, 4)
+    expect(t.toText()).toBe('abc♥️!')
+    expect(t.cursor).toMatchObject({ x: 6, y: 0 })
+    t.resize(2, 4)
+    expect(t.toText()).toBe('ab\nc\n♥️\n!')
+    expect(t.viewport()[2]?.wrapFrom).toBe(1)
+    expect(t.cursor).toMatchObject({ x: 1, y: 3 })
+  })
+
+  it('does not leave orphaned half-cells after overwriting or erasing a wide glyph', () => {
+    const t = term(8, 3)
+    t.write('A界B\x1b[3GX')
+    expect(t.toText()).toBe('A XB')
+    t.write('\r界\x1b[2G\x1b[K')
+    expect(t.toText()).toBe('')
+    t.write('\x1b[?1049h\x1b[3G界')
+    t.resize(3, 3)
+    expect(t.toText()).toBe('')
+  })
+
   it('moves absolutely with CUP, 1-based', () => {
     const t = term(10, 3)
     t.write('\x1B[2;3HX')

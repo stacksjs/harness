@@ -1859,7 +1859,7 @@ const TERMINAL_PANEL = `
   position: absolute; pointer-events: none; user-select: none;
   inset-block-start: calc(var(--terminal-cursor-row, 0) * 1lh);
   left: calc(var(--terminal-cursor-column, 0) * 1ch);
-  inline-size: 1ch; block-size: 1lh;
+  inline-size: calc(var(--terminal-cursor-width, 1) * 1ch); block-size: 1lh;
   box-shadow: inset 0 0 0 1px #a8c6ff;
 }
 [data-cursor-paused="true"] [data-terminal-cursor] { display: none; }

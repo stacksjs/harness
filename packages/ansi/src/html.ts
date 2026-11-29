@@ -146,6 +146,7 @@ export function toHtml(rows: TerminalRow[], links = false, files = false, worksp
     let style: Style | undefined
     let explicit: string | null = null
     for (const cell of row) {
+      if (cell.width === 0) continue
       const styleChanged = style !== cell.style
       if (styleChanged) explicit = explicitTarget(cell)
       const link = explicit ?? (ranges.length ? inferredTarget() : null)
@@ -183,7 +184,11 @@ export function toHtml(rows: TerminalRow[], links = false, files = false, worksp
           key = cellKey
         }
       }
-      run += cell.ch
+      if (cell.width === 2) {
+        line += escapeHtml(run) + '<span class="t-wide">' + escapeHtml(cell.ch) + '</span>'
+        run = ''
+      }
+      else run += cell.ch
       if (ranges.length) textOffset += cell.ch.length
     }
     line += escapeHtml(run)
@@ -217,6 +222,7 @@ function logicalRows(rows: TerminalRow[], start: number, end: number): TerminalR
  * and theme-independent.
  */
 export const TERMINAL_CSS = `
+.t-wide { display: inline-block; width: 2ch; vertical-align: top; }
 .t-bold { font-weight: 600; }
 .t-dim { opacity: 0.6; }
 .t-italic { font-style: italic; }

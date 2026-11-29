@@ -186,6 +186,7 @@ export function createTerminalDock(options: TerminalDockOptions) {
         if (cursor) {
           caret.style.setProperty('--terminal-cursor-row', String(cursor.y))
           caret.style.setProperty('--terminal-cursor-column', String(cursor.x))
+          caret.style.setProperty('--terminal-cursor-width', String(cursor.width ?? 1))
           caret.dataset.shape = cursor.shape
           caret.dataset.blink = String(cursor.blinking)
         }
