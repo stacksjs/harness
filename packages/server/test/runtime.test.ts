@@ -1746,6 +1746,17 @@ describe('a turn drives the provider', () => {
 })
 
 describe('a session can have a checkout of its own', () => {
+  async function waitForSettlement(url: string, status: string) {
+    const deadline = Date.now() + 5000
+    let job
+    while (Date.now() < deadline) {
+      job = await (await fetch(url)).json()
+      if (job?.status === status) return job
+      await Bun.sleep(20)
+    }
+    throw new Error(`Expected settlement status ${status}, received ${job?.status ?? 'none'}`)
+  }
+
   function repoWorkspace2(): string {
     const path = join(dir, 'repo')
     mkdirSync(path)
@@ -1802,7 +1813,7 @@ describe('a session can have a checkout of its own', () => {
       expect(harness.engine.current.sessions.get(sessionId)?.navigation?.settledAt).toBeFalsy()
       dispatch('idle-policy-on', { type: 'settings.update', changes: { autoSettleAfterDays: 7 } })
       expect(await client.waitForDispatch('idle-policy-on')).toMatchObject({ t: 'dispatched' })
-      for (let attempt = 0; attempt < 100 && !existsSync(marker); attempt++) await Bun.sleep(50)
+      expect(await waitForSettlement(`${http}/s/${sessionId}/project-settlement`, 'completed')).toMatchObject({ exitCode: 0 })
       expect(readFileSync(marker, 'utf8')).toBe('cleaned\n')
       const sessions = harness.engine.current.sessions
       expect(sessions.get(empty)?.navigation?.settledAutomatically).toBe(true)
@@ -1814,11 +1825,6 @@ describe('a session can have a checkout of its own', () => {
       expect(await client.waitForRejection('forged-idle')).toBeTruthy()
       dispatch('idle-restore', { type: 'session.organize', sessionId, action: 'unsettle' })
       expect(await client.waitForDispatch('idle-restore')).toMatchObject({ t: 'dispatched' })
-      for (let attempt = 0; attempt < 40; attempt++) {
-        const result = await fetch(`${http}/s/${sessionId}/project-settlement`)
-        if ((await result.json())?.status === 'completed') break
-        await Bun.sleep(25)
-      }
       client.close()
       harness.stop()
       harness = await serve(options)
@@ -1879,15 +1885,7 @@ describe('a session can have a checkout of its own', () => {
         expect(db.query('SELECT command_id FROM command_receipts WHERE command_id = ?').get('rolled-back-settlement')).toBeNull()
         db.exec('DROP TRIGGER fail_settlement_intent')
       }
-      const getJob = async (status: string) => {
-        const deadline = Date.now() + 5000
-        while (Date.now() < deadline) {
-          const job = await (await fetch(`${base}/project-settlement`)).json()
-          if (job?.status === status) return job
-          await Bun.sleep(20)
-        }
-        throw new Error(`Expected settlement state ${status}`)
-      }
+      const getJob = (status: string) => waitForSettlement(`${base}/project-settlement`, status)
       const verificationStarted = Promise.withResolvers<void>()
       const continueVerification = Promise.withResolvers<void>()
       const verifyCheckout = ProviderRuntime.prototype.checkProjectWorktree
