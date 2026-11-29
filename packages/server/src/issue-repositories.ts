@@ -47,7 +47,8 @@ async function authenticatedGitLabHosts(signal: AbortSignal) {
   if (!glab) return []
   try {
     const process = Bun.spawn([glab, 'auth', 'status'], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', signal, timeout: 4_000 })
-    const [output, diagnostics] = await Promise.all([new Response(process.stdout).text(), new Response(process.stderr).text(), process.exited])
+    const [output, diagnostics, exit] = await Promise.all([new Response(process.stdout).text(), new Response(process.stderr).text(), process.exited])
+    if (process.signalCode || (exit !== 0 && exit !== 1)) return null
     const hosts = new Set<string>()
     // glab groups authentication status beneath each configured host.
     for (const line of (output + '\n' + diagnostics).split('\n')) {
@@ -57,7 +58,7 @@ async function authenticatedGitLabHosts(signal: AbortSignal) {
     }
     return [...hosts]
   }
-  catch { return [] }
+  catch { return null }
 }
 
 export async function trustedIssueProjects(workspaces: Iterable<WorkspaceState>, profile: number, signal: AbortSignal) {
@@ -69,12 +70,15 @@ export async function trustedIssueProjects(workspaces: Iterable<WorkspaceState>,
     workspace,
     remotes: remotes.map(({ path, url }) => ({ path, url, github: repositoryFromRemote(url), gitlab: gitLabRemote(url) })),
   }))
-  if (knownRemotes.some(project => project.remotes.some(remote => !remote.github && remote.gitlab && !hosts.has(remote.gitlab.host))))
-    for (const host of await authenticatedGitLabHosts(signal)) hosts.add(host)
+  const needsGitLabScan = knownRemotes.some(project =>
+    project.remotes.some(remote => !remote.github && remote.gitlab && !hosts.has(remote.gitlab.host)))
+  const gitlabHosts = needsGitLabScan ? await authenticatedGitLabHosts(signal) : []
+  for (const host of gitlabHosts ?? []) hosts.add(host)
   const hasOtherRemote = knownRemotes.some(project => project.remotes.some(remote => !remote.github && (!remote.gitlab || !hosts.has(remote.gitlab.host))))
   const tea = hasOtherRemote ? await forgejoTeaLogins(signal) : []
   return knownRemotes.map(({ workspace, remotes }) => {
     const repositories = new Map<string, IssueRepository>()
+    const discoveryFailures = new Set<'forgejo' | 'gitlab'>()
     for (const { github, gitlab, path, url } of remotes) {
       if (github) {
         const key = github.toLowerCase()
@@ -85,13 +89,17 @@ export async function trustedIssueProjects(workspaces: Iterable<WorkspaceState>,
         if (!repositories.has(key)) repositories.set(key, { tracker: 'gitlab', key, ...gitlab, path, workspace })
       }
       else {
-        const forgejo = forgejoTeaTarget(url, tea)
-        if (!forgejo) continue
+        const forgejo = tea && forgejoTeaTarget(url, tea)
+        if (!forgejo) {
+          if (gitlab && gitlabHosts === null) discoveryFailures.add('gitlab')
+          if (tea === null) discoveryFailures.add('forgejo')
+          continue
+        }
         const key = 'forgejo:' + forgejo.host + '/' + forgejo.name.toLowerCase()
         if (!repositories.has(key)) repositories.set(key, { tracker: 'forgejo', key, ...forgejo, path, workspace })
       }
     }
-    return { workspace, repositories }
+    return { workspace, repositories, discoveryFailures }
   })
 }
 

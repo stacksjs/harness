@@ -12,6 +12,7 @@ import { Database } from 'bun:sqlite'
 import { Terminal } from '@harness/ansi'
 import { decode, encode } from '@harness/contract'
 import { derivedId } from '@harness/engine'
+import { issueWorkspace } from '../src/issue-workspace'
 import { ProjectScripts } from '../src/project-scripts'
 import { PullRequestReplyReceipts } from '../src/pull-request-reply-receipts'
 import { repositoryGitHubRequest } from '../src/repository-pull-request'
@@ -162,6 +163,68 @@ beforeEach(async () => {
 afterEach(() => {
   harness?.stop()
   rmSync(dir, { recursive: true, force: true })
+})
+
+describe('Issue tracker discovery', () => {
+  it.skipIf(process.platform === 'win32')('reports interrupted discovery and preserves the selected issue for retry', async () => {
+    const workspace = join(dir, 'tracker-project')
+    const bin = join(dir, 'tracker-cli')
+    mkdirSync(workspace)
+    mkdirSync(bin)
+    const path = process.env.PATH
+    try {
+      process.env.PATH = bin + delimiter + path
+      const workspaceId = derivedId('tracker-discovery-project')
+      const dispatch = (id: string, command: Parameters<typeof harness.engine.dispatch>[0]['command']) =>
+        harness.engine.dispatch({ id, at: 1, command })
+      await dispatch('tracker-discovery-project', { type: 'workspace.register', path: realpathSync(workspace), trusted: false })
+      const profile = harness.engine.current.workspaces.get(workspaceId)!.profileId
+      expect(Bun.spawnSync(['git', 'init', '-q'], { cwd: workspace }).success).toBe(true)
+      expect(Bun.spawnSync(['git', 'remote', 'add', 'origin', 'https://tracker.fixture.invalid/team/notes.git'], { cwd: workspace }).success).toBe(true)
+      for (const cli of ['glab', 'tea'])
+        writeFileSync(join(bin, cli), '#!/bin/sh\nkill -TERM $$\n', { mode: 0o700 })
+
+      const base = `http://127.0.0.1:${port}`
+      const repository = 'gitlab:tracker.fixture.invalid/team/notes'
+      const query = new URLSearchParams({ profile: String(profile), workspace: String(workspaceId), repository })
+      const templates = () => fetch(base + '/issues/templates?' + query)
+      expect((await templates()).status).toBe(404)
+      await dispatch('tracker-discovery-trust', { type: 'workspace.trust', workspaceId, trusted: true })
+      for (const tracker of ['gitlab', 'forgejo']) {
+        query.set('repository', tracker + ':tracker.fixture.invalid/team/notes')
+        const response = await templates()
+        expect(response.status).toBe(503)
+        expect(await response.json()).toEqual({ status: 'unavailable' })
+        const create = await fetch(base + '/issues/create?' + query, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ intent: '00000000-0000-4000-8000-000000000000', scope: '0'.repeat(64), title: 'Fixture', body: '', labels: [], assignees: [] }),
+        })
+        expect(create.status).toBe(503)
+        expect(await create.json()).toEqual({ status: 'unavailable' })
+      }
+      const issueQuery = new URLSearchParams({ profile: String(profile), repository, selected: repository, issue: '17' })
+      const view = await issueWorkspace(harness.engine.current, issueQuery, AbortSignal.timeout(10_000))
+      expect(view.failures).toContainEqual({ repository: 'GitLab', reason: 'connections could not be checked.' })
+      expect(view.error).toBe('The issue tracker could not be checked.')
+      expect(view.selectionUnavailable).toBe(true)
+      const retry = new URL(view.retryHref, base).searchParams
+      expect(retry.get('selected')).toBe(repository)
+      expect(retry.get('issue')).toBe('17')
+      expect(retry.get('repository')).toBe(repository)
+
+      writeFileSync(join(bin, 'glab'), '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+      writeFileSync(join(bin, 'tea'), '#!/bin/sh\nprintf "[]\\n"\n', { mode: 0o700 })
+      query.set('repository', repository)
+      const absent = await templates()
+      expect(absent.status).toBe(404)
+      expect(await absent.json()).toEqual({ status: 'changed' })
+    }
+    finally {
+      if (path === undefined) delete process.env.PATH
+      else process.env.PATH = path
+    }
+  }, 45_000)
 })
 
 describe('GitHub issue workspace', () => {

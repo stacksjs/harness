@@ -12,7 +12,7 @@ function urlFor(value: string) {
   catch { return null }
 }
 
-export async function forgejoTeaLogins(signal: AbortSignal): Promise<TeaLogin[]> {
+export async function forgejoTeaLogins(signal: AbortSignal): Promise<TeaLogin[] | null> {
   const tea = Bun.which('tea', { PATH: process.env.PATH })
   if (!tea) return []
   try {
@@ -20,9 +20,9 @@ export async function forgejoTeaLogins(signal: AbortSignal): Promise<TeaLogin[]>
       stdout: 'pipe', stderr: 'ignore', stdin: 'ignore', signal, timeout: 4_000,
     })
     const [stdout, exit] = await Promise.all([new Response(child.stdout).text(), child.exited])
-    if (exit !== 0 || stdout.length > 65_536) return []
+    if (exit !== 0 || stdout.length > 65_536) return null
     const rows = JSON.parse(stdout)
-    if (!Array.isArray(rows)) return []
+    if (!Array.isArray(rows)) return null
     return rows.flatMap(row => {
       if (typeof row?.name !== 'string' || !/^[^\p{Cc}]{1,120}$/u.test(row.name) || typeof row.url !== 'string' || row.valid === 'false') return []
       const base = urlFor(row.url)
@@ -32,7 +32,7 @@ export async function forgejoTeaLogins(signal: AbortSignal): Promise<TeaLogin[]>
       return [{ login: row.name, base, sshHost: typeof row.ssh_host === 'string' ? row.ssh_host.toLowerCase() : '', preferred: row.default === 'true' }]
     })
   }
-  catch { return [] }
+  catch { return null }
 }
 
 export function forgejoTeaTarget(value: string, logins: TeaLogin[]): TeaIssueTarget | null {

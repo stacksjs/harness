@@ -293,7 +293,12 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     : query.has('findLabels') && findLabel ? readRepositoryFilterChoices(targets, { kind: 'labels', search: findLabel }, signal) : null
   const rows: (NonNullable<ReturnType<typeof issueRow>> | Awaited<ReturnType<typeof listGitLabIssues>>['rows'][number]
     | Awaited<ReturnType<typeof listForgejoIssues>>['rows'][number])[] = []
-  const failures: { repository: string, reason: string }[] = []
+  const discoveryFailures = new Set(projects.filter(project => !hiddenProjects.has(project.workspace.id))
+    .flatMap(project => [...project.discoveryFailures]))
+  const failures: { repository: string, reason: string }[] = [...discoveryFailures].map(tracker => ({
+    repository: tracker === 'gitlab' ? 'GitLab' : 'Forgejo',
+    reason: 'connections could not be checked.',
+  }))
   let partial = false
   for (let offset = 0; offset < targets.length; offset += 4) {
     signal.throwIfAborted()
@@ -312,7 +317,19 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
       }
     })
   }
-  const { selected, error } = await detail ?? { selected: null, error: selectionName || number ? 'This issue is outside the selected profile.' : '' }
+  const selectionReference = issueReferenceForSelection(selectionName, number)
+  const selectionTracker = selectionReference?.tracker
+  const selectionUnavailable = !selection && (selectionTracker === 'gitlab' || selectionTracker === 'forgejo')
+    && projects.some(project => project.discoveryFailures.has(selectionTracker))
+  const requestedRepository = query.get('repository')
+  const requestedTracker = issueReferenceForSelection(requestedRepository, 1)?.tracker
+  const repositoryFilterUnavailable = !repository && requestedRepository
+    && (requestedTracker === 'gitlab' || requestedTracker === 'forgejo') && discoveryFailures.has(requestedTracker)
+  const { selected, error } = await detail ?? {
+    selected: null,
+    error: selectionUnavailable ? 'The issue tracker could not be checked.'
+      : selectionName || number ? 'This issue is outside the selected profile.' : '',
+  }
   const [choices, metadata, gitLabText, hostedTriage] = await Promise.all([lookup, metadataRead, gitLabTextRead, triageRead])
   const forgejoAuthority = selected?.tracker === 'forgejo' ? selected.authority : null
   const hostedAuthority = gitLabText ?? forgejoAuthority
@@ -414,7 +431,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     profiles, profile, repositories: [...repositories.keys()].sort(),
     repositoryOptions: [...repositories.values()].map(item => ({ key: item.key,
       label: item.tracker === 'github' ? item.name : item.host + '/' + item.name })).sort((a, b) => a.label.localeCompare(b.label)),
-    repository: repository?.key || '', scope, failures, partial, error, selected, draftHref,
+    repository: repository?.key || '', scope, failures, partial, error, selectionUnavailable, selected, draftHref,
     hasIncludedRepositories: targets.length > 0,
     filterCount: Number(Boolean(repository)) + Number(scope.state !== 'open') + Number(Boolean(scope.involvement))
       + Number(Boolean(scope.assignee)) + scope.labels.length + Number(hidden.size > 0) + Number(hiddenProjects.size > 0),
@@ -475,7 +492,10 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     olderActivityHref: selected?.olderActivity ? href({ ...selectedScope, activityBefore: selected.olderActivity }) + '#issue-comments' : '',
     newerActivityHref: selected?.newerActivity ? href({ ...selectedScope, activityAfter: selected.newerActivity }) + '#issue-comments' : '',
     issueThreadAction: selected ? href(selectedScope).replace('/issues?', '/issues/threads?') : '',
-    retryHref: href(selectedScope), datePurpose: scope.sort === 'created' ? 'Created' : 'Last updated',
+    retryHref: href({
+      ...(selectionUnavailable ? { selected: selectionName, issue: number } : selectedScope),
+      ...(repositoryFilterUnavailable ? { repository: requestedRepository } : {}),
+    }), datePurpose: scope.sort === 'created' ? 'Created' : 'Last updated',
     backHref: '/?' + new URLSearchParams({ profile: String(profile) }), listHref: href(),
     previousHref: scope.page > 1 ? href({ page: scope.page - 1 }) : '',
     nextHref: scope.page < searchLimit / pageSize && rows.length > pageEnd ? href({ page: scope.page + 1 }) : '',

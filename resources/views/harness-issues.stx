@@ -9,6 +9,7 @@ export const scope = $props.scope
 export const rows = $props.rows
 export const failures = $props.failures
 export const partial = $props.partial
+export const selectionUnavailable = $props.selectionUnavailable
 export const selected = $props.selected
 export const error = $props.error
 export const hasDetail = Boolean(selected || error)
@@ -382,7 +383,7 @@ function closeIssueFilters(event) {
         </div>
       @endif
       @if(!repositories.length)
-        <p data-issue-empty>Trust a project with a GitHub, GitLab, or Forgejo remote to browse its issues.</p>
+        @if(!failures.length)<p data-issue-empty>Trust a project with a GitHub, GitLab, or Forgejo remote to browse its issues.</p>@endif
       @elseif(!hasIncludedRepositories)
         <p data-issue-empty>Show at least one project or repository in Filters.</p>
       @elseif(rows.length)
@@ -634,6 +635,9 @@ function closeIssueFilters(event) {
         @else
           <h2 id="issue-title">Issue unavailable</h2>
           <p role="status">{{ error }}</p>
+          @if(selectionUnavailable)
+            <a href="{{ retryHref }}" data-issue-button class="self-start min-h-11">Retry issue</a>
+          @endif
           @if(commentText)@include('../partials/harness-issue-comment-composer')@endif
           @if(textDraft)@include('../partials/harness-issue-text-editor')@endif
         @endif

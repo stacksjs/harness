@@ -43,7 +43,11 @@ async function destination(state: HarnessState, query: URLSearchParams, signal: 
     || !ref) return null
   const [project] = await trustedIssueProjects([workspace], profile, signal)
   const repository = project?.repositories.get(issueRepositoryKey(ref))
-  if (!repository) return null
+  if (!repository) {
+    if (ref.tracker !== 'github' && project?.discoveryFailures.has(ref.tracker))
+      throw new Error('Issue tracker discovery is unavailable.')
+    return null
+  }
   const trusted = () => {
     const current = state.workspaces.get(workspaceId)
     return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === workspace.path)
