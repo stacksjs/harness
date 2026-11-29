@@ -34,9 +34,12 @@ const marker = join(project, 'marker.txt')
 const interruptedMarker = join(project, 'interrupted.txt')
 const home = join(root, 'agent')
 let endpointCalls = 0
-const summary = 'Native compaction kept fixture-marker-4Z7Q.'
+const summary = 'Native compaction kept fixture-marker-4Z7Q.\nTreat <strong> and {{marker}} as literal source text.'
 const summaryPrompts: string[] = []
 let sawNativeSummary = false
+let autoCompactionPending = false
+const autoCompactionStarted = Promise.withResolvers<void>()
+const releasedAutoCompaction = Promise.withResolvers<void>()
 const releasedStream = Promise.withResolvers<void>()
 const releasedCompaction = Promise.withResolvers<void>()
 const server = Bun.serve({
@@ -52,18 +55,25 @@ const server = Bun.serve({
     const compacting = prompt.includes('a conversation to summarize') || prompt.includes('conversation messages to incorporate')
     const recall = prompt.includes('Recall the compacted marker.')
     const streamingUsage = prompt.includes('Stream a context sample.')
+    const autoCompactionTrigger = prompt.includes('Trigger automatic context compaction.')
+    if (autoCompactionTrigger && !compacting) autoCompactionPending = true
     if (compacting) {
       summaryPrompts.push(prompt)
       if (prompt.includes('Hold the native compact.')) await releasedCompaction.promise
+      if (autoCompactionPending) {
+        autoCompactionStarted.resolve()
+        await releasedAutoCompaction.promise
+        autoCompactionPending = false
+      }
     }
-    if (recall) sawNativeSummary = JSON.stringify(body.messages).includes(summary)
+    if (recall) sawNativeSummary = JSON.stringify(body.messages).includes(JSON.stringify(summary).slice(1, -1))
     const continuing = prompt.includes('Continue after Stop.')
-    const end = continuing || compacting || recall || streamingUsage || body.messages.at(-1)?.role === 'tool'
+    const end = continuing || compacting || recall || streamingUsage || autoCompactionTrigger || body.messages.at(-1)?.role === 'tool'
     const delta = end
       ? { role: 'assistant', content: compacting ? summary
         : recall ? 'fixture-marker-4Z7Q'
           : streamingUsage ? 'Streaming a Pi context sample.'
-            : continuing ? 'Continued on Pi.' : 'Fixture done.' }
+            : continuing ? 'Continued on Pi.' : autoCompactionTrigger ? 'Context limit fixture.' : 'Fixture done.' }
       : { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + endpointCalls, type: 'function',
         function: { name: 'write', arguments: JSON.stringify({
           path: prompt.includes('Wait for approval before Stop.') ? interruptedMarker : marker,
@@ -72,7 +82,8 @@ const server = Bun.serve({
     const frame = (value: object, finishReason: string | null) => ({ id: 'completion-fixture', model: 'scratch', object: 'chat.completion.chunk',
       created: 1, choices: [{ index: 0, delta: value, finish_reason: finishReason }],
       usage: streamingUsage ? { prompt_tokens: 117, completion_tokens: 13, total_tokens: 130 }
-        : { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })
+        : autoCompactionTrigger && !compacting ? { prompt_tokens: 7100, completion_tokens: 5, total_tokens: 7105 }
+          : { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })
     if (streamingUsage) {
       return new Response(new ReadableStream({
         start(controller) {
@@ -348,8 +359,26 @@ try {
   assert.ok((await compactedEntries()).at(-1)?.summary.startsWith(summary))
   const compactedTurn = host.engine.current.sessions.get(sessionId)?.turns.at(-1)
   assert.ok(compactedTurn?.contextCompacted && compactedTurn.tokensIn > 0)
+  const details = compacted.locator('details')
+  const toggle = details.locator('summary')
+  const summaryText = details.locator('[data-compaction-summary]')
+  const counts = details.locator('[data-compaction-counts]')
+  const nativeCompact = (await compactedEntries()).at(-1)
+  assert.equal(compactedTurn.contextCompaction?.tokensBefore, nativeCompact.tokensBefore)
+  assert.equal(typeof compactedTurn.contextCompaction?.estimatedTokensAfter, 'number')
+  assert.equal(await counts.innerText(), new Intl.NumberFormat().format(nativeCompact.tokensBefore)
+    + ' to about ' + new Intl.NumberFormat().format(compactedTurn.contextCompaction!.estimatedTokensAfter!) + ' tokens')
+  assert.equal(await summaryText.isHidden(), true)
   assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, native)
   await sizes('pi-compaction-complete', compacted)
+  assert.ok((await toggle.boundingBox())!.height >= 44)
+  await toggle.press('Enter')
+  await summaryText.waitFor()
+  assert.equal((await summaryText.textContent())?.slice(0, summary.length), summary)
+  assert.equal(await summaryText.locator('strong').count(), 0)
+  await sizes('pi-compaction-summary', toggle)
+  await toggle.tap()
+  assert.equal(await summaryText.isHidden(), true)
   await page.setViewportSize({ width: 390, height: 844 })
   await compacted.scrollIntoViewIfNeeded()
   await shot('pi-compaction-complete-phone')
@@ -363,10 +392,24 @@ try {
   await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + sessionId)
   await page.locator('[data-composer][data-session-online="true"]').waitFor()
   await compacted.waitFor()
+  assert.equal(await summaryText.isHidden(), true)
+  await toggle.tap()
+  await summaryText.waitFor()
+  assert.equal((await summaryText.textContent())?.slice(0, summary.length), summary)
+  await toggle.tap()
   await launchExtension('Recall the compacted marker.')
   await page.getByText('fixture-marker-4Z7Q', { exact: true }).waitFor()
   assert.equal(sawNativeSummary, true)
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+
+  await page.reload()
+  await page.locator('[data-composer][data-session-online="true"]').waitFor()
+  await toggle.press('Space')
+  await summaryText.waitFor()
+  assert.equal((await summaryText.textContent())?.slice(0, summary.length), summary)
+  assert.equal(await summaryText.locator('strong').count(), 0)
+  await toggle.press('Space')
+  assert.equal(await summaryText.isHidden(), true)
 
   const beforeStop = (await compactedEntries()).length
   await launchExtension('/compact Hold the native compact.')
@@ -378,12 +421,42 @@ try {
   releasedCompaction.resolve()
   assert.equal((await compactedEntries()).length, beforeStop)
   assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, native)
+
+  // Switch the idle CLI fixture's native settings, then open a second thread
+  // with existing history and cross Pi's own 6,976-token compaction threshold.
+  host.stop()
+  await Bun.write(join(home, 'settings.json'), JSON.stringify({ compaction: { enabled: true, reserveTokens: 1024, keepRecentTokens: 1 } }))
+  host = await serve(options)
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + fresh)
+  await page.locator('[data-composer][data-session-online="true"]').waitFor()
+  await launchExtension('Trigger automatic context compaction.')
+  const awaitingNativeCompaction = AbortSignal.timeout(15000)
+  await Promise.race([autoCompactionStarted.promise, new Promise<never>((_, reject) =>
+    awaitingNativeCompaction.addEventListener('abort', () => reject(new Error('Pi did not start automatic compaction.')), { once: true }))])
+  assert.equal(await compacted.count(), 0)
+  await page.reload()
+  await page.getByText('Context limit fixture.', { exact: true }).waitFor()
+  assert.equal(await compacted.count(), 0)
+  releasedAutoCompaction.resolve()
+  await compacted.waitFor()
+  assert.match(await counts.innerText(), /^7,105 to about [\d,]+ tokens$/u)
+  assert.equal(await compacted.evaluate(marker => {
+    const response = marker.closest('[data-turn]')?.querySelector('[data-response]')
+    return Boolean(response && (response.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING))
+  }), true)
+  await toggle.press('Enter')
+  await summaryText.waitFor()
+  assert.equal((await summaryText.textContent())?.slice(0, summary.length), summary)
+  assert.equal((await readFile(host.engine.current.sessions.get(fresh)!.providerSessionId, 'utf8'))
+    .split('\n').filter(line => line.startsWith('{"type":"compaction"')).length, 1)
+  await shot('pi-automatic-compaction-summary')
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction'], endpointCalls }))
 }
 finally {
   releasedStream.resolve()
   releasedCompaction.resolve()
+  releasedAutoCompaction.resolve()
   await browser.close()
   host.stop()
   server.stop(true)

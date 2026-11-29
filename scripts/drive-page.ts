@@ -3908,9 +3908,9 @@ check('the compact command does not claim success before a provider boundary',
   && !fixtureCodexTurns.some(input => input.text === '/compact'))
 await capture('compaction-running-phone')
 releaseCodexCompaction.resolve()
-await compactTurn.getByText('Context compacted', { exact: true }).waitFor()
+await compactTurn.locator('[data-context-compacted]').getByText('Context compacted', { exact: true }).filter({ visible: true }).waitFor()
 await page.reload()
-await compactTurn.getByText('Context compacted', { exact: true }).waitFor()
+await compactTurn.locator('[data-context-compacted]').getByText('Context compacted', { exact: true }).filter({ visible: true }).waitFor()
 check('compaction is recorded once on the existing provider conversation and survives reload',
   fixtureCodexCompactions.length === 1 && fixtureCodexCompactions[0] === 'ps-drive'
   && await page.getByText('Continue the Codex work with Claude.', { exact: true }).isVisible()
