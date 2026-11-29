@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { recentProjects } from '../src/recent-projects'
+import { scanProjectThreadImport } from '../src/project-history-import'
 import { workspaceGitEnvironment } from '../src/git-environment'
 
 it('discovers recent projects from native history without importing sessions', async () => {
@@ -132,6 +133,46 @@ it('identifies clones by their origin without returning remote credentials', asy
     expect(projects.get('workspace-ssh')).toEqual(projects.get('workspace-web'))
     expect(projects.get('workspace-web')?.key).toBe('bitbucket.org/fixture/workspace')
     expect(JSON.stringify(result)).not.toMatch(/opaque-token|query-secret/)
+  }
+  finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('reads Codex prompts once and imports only the active branch in Pi', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-import-project-')))
+  const project = join(root, 'project')
+  const codex = join(root, 'codex')
+  const pi = join(root, 'pi')
+  try {
+    for (const directory of [project, codex, pi]) mkdirSync(directory)
+    function jsonl(path: string, rows: object[]) {
+      writeFileSync(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+    }
+    jsonl(join(codex, 'rollout.jsonl'), [
+      { type: 'session_meta', payload: { id: 'codex-fixture', cwd: project } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Find the duplicate.' }] } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'Find the duplicate.' } },
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'One prompt.' }] } },
+    ])
+    jsonl(join(pi, 'session.jsonl'), [
+      { type: 'session', id: 'pi-fixture', cwd: project },
+      { type: 'message', id: 'a', parentId: null, message: { role: 'user', content: 'Which branch?' } },
+      { type: 'message', id: 'b', parentId: 'a', message: { role: 'assistant', content: 'Stale branch.' } },
+      { type: 'message', id: 'c', parentId: 'a', message: { role: 'assistant', content: 'Current branch.' } },
+    ])
+    jsonl(join(pi, 'other.jsonl'), [
+      { type: 'session', id: 'foreign', cwd: root },
+      { type: 'message', message: { role: 'user', content: 'Foreign prompt.' } },
+      { type: 'message', message: { role: 'assistant', content: 'Foreign reply.' } },
+    ])
+    const result = await scanProjectThreadImport([
+      { provider: 'codex', directories: [codex] },
+      { provider: 'pi', directories: [pi] },
+    ], project, AbortSignal.timeout(5_000))
+    expect(result.incomplete).toBe(false)
+    expect(result.threads.map(thread => [thread.provider, thread.history.turns]).sort()).toEqual([
+      ['codex', [{ prompt: 'Find the duplicate.', response: 'One prompt.' }]],
+      ['pi', [{ prompt: 'Which branch?', response: 'Current branch.' }]],
+    ])
   }
   finally { rmSync(root, { recursive: true, force: true }) }
 })

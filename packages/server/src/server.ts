@@ -660,18 +660,17 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }
   }
 
-  async function scanProjectHistory() {
-    const { recentProjects } = await import('./recent-projects')
+  function projectHistorySources(profileId?: number) {
     const codex = defaultHistoryHome('codex')
     const piHome = process.env.PI_CODING_AGENT_DIR?.trim()
     const piSessions = process.env.PI_CODING_AGENT_SESSION_DIR?.trim()
-    const registered = new Set([...engine.current.workspaces.values()].map(workspace => workspace.path))
     const claudeDirectories = new Set([join(defaultHistoryHome('claude'), 'projects')])
     const codexDirectories = new Set([join(codex, 'sessions'), join(codex, 'archived_sessions')])
     const piDirectories = new Set([piSessions
       ? providerConfigPath(process.cwd(), piSessions)
       : join(piHome ? providerConfigPath(process.cwd(), piHome) : join(homedir(), '.pi', 'agent'), 'sessions')])
-    for (const { kind, home } of savedHistoryHomes()) {
+    for (const { kind, home, profile } of savedHistoryHomes()) {
+      if (profileId !== undefined && profile !== profileId) continue
       if (kind === 'claude') claudeDirectories.add(join(home, 'projects'))
       else if (kind === 'codex') {
         codexDirectories.add(join(home, 'sessions'))
@@ -679,12 +678,42 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       }
       else if (kind === 'pi' && !piSessions) piDirectories.add(join(home, 'sessions'))
     }
-    return recentProjects([
-      { provider: 'claude', directories: [...claudeDirectories] },
-      { provider: 'codex', directories: [...codexDirectories] },
-      { provider: 'pi', directories: [...piDirectories] },
-    ], registered)
+    return [
+      { provider: 'claude' as const, directories: [...claudeDirectories] },
+      { provider: 'codex' as const, directories: [...codexDirectories] },
+      { provider: 'pi' as const, directories: [...piDirectories] },
+    ]
   }
+
+  async function scanProjectHistory() {
+    const { recentProjects } = await import('./recent-projects')
+    const registered = new Set([...engine.current.workspaces.values()].map(workspace => workspace.path))
+    return recentProjects(projectHistorySources(), registered)
+  }
+
+  async function importProjectHistory(workspace: { id: number, path: string, profileId: number }) {
+    const { scanProjectThreadImport } = await import('./project-history-import')
+    const { threads, skipped, incomplete } = await scanProjectThreadImport(
+      projectHistorySources(workspace.profileId), workspace.path, AbortSignal.timeout(10_000),
+    )
+    const sessions: number[] = []
+    for (const thread of threads) {
+      const current = engine.current.workspaces.get(workspace.id)
+      if (closing || !current?.trusted || current.path !== workspace.path || current.profileId !== workspace.profileId)
+        throw new InvalidCommand('The project changed during import. Check its trust settings and try again.')
+      const digest = new Bun.CryptoHasher('sha256').update(JSON.stringify([workspace.id, thread.provider, thread.id])).digest('hex')
+      const result = await engine.dispatchInternal({
+        id: 'history_import_' + digest, at: Date.now(),
+        command: { type: 'thread.history.import', workspaceId: workspace.id, driverKind: thread.provider, history: thread.history },
+      })
+      if (!result.replayed) broadcast(result.events)
+      const created = result.events.find(event => event.payload.type === 'session.created')
+      if (created && engine.current.sessions.has(created.sessionId)) sessions.push(created.sessionId)
+    }
+    return { sessions, skipped, incomplete }
+  }
+
+  const projectHistoryImports = new Map<number, ReturnType<typeof importProjectHistory>>()
   let projectHistory: ReturnType<typeof scanProjectHistory> | undefined
 
   async function readUsageHistory(params: URLSearchParams, now: number): Promise<NativeUsageFeed[]> {
@@ -2680,6 +2709,30 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         return projectHistory.then(
           results => Response.json(results, { headers }),
           () => Response.json({ error: 'Could not read recent folders.' }, { status: 503, headers }),
+        )
+      }
+
+      if (url.pathname === '/projects/import-history') {
+        const headers = { 'cache-control': 'private, no-store' }
+        const site = request.headers.get('sec-fetch-site')
+        if (!canUseHostPrivileges(request, url) || !isLoopbackHost(srv.requestIP(request)?.address ?? '')
+          || site === 'cross-site' || site === 'same-site') return new Response(null, { status: 403, headers })
+        if (request.method !== 'POST') return new Response(null, { status: 405, headers: { ...headers, allow: 'POST' } })
+        const workspace = engine.current.workspaces.get(Number(url.searchParams.get('workspace')))
+        if (!workspace?.trusted || workspace.scratch)
+          return Response.json({ error: 'Trust the project before importing thread history.' }, { status: 409, headers })
+        let pending = projectHistoryImports.get(workspace.id)
+        if (!pending) {
+          if (projectHistoryImports.size >= 2)
+            return Response.json({ error: 'Other history imports are running. Try again shortly.' }, { status: 429, headers })
+          pending = importProjectHistory({ id: workspace.id, path: workspace.path, profileId: workspace.profileId })
+            .finally(() => projectHistoryImports.delete(workspace.id))
+          projectHistoryImports.set(workspace.id, pending)
+        }
+        return pending.then(
+          result => Response.json(result, { headers }),
+          error => Response.json({ error: error instanceof InvalidCommand ? error.message : 'Could not import recent threads. Try again.' },
+            { status: error instanceof InvalidCommand ? 409 : 503, headers }),
         )
       }
 

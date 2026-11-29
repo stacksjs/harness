@@ -106,8 +106,14 @@ export interface ForkSource {
   providerSessionId?: string
 }
 
+export interface ImportedThreadHistory {
+  title?: string
+  lastActivityAt: number
+  turns: Array<{ prompt: string, response: string }>
+}
+
 export type EventPayload =
-  | { type: 'session.created', workspaceId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string, isolate?: boolean, worktree?: WorktreeSelection, forkFrom?: ForkSource, pullRequest?: PullRequestCheckout, issue?: IssueReference }
+  | { type: 'session.created', workspaceId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string, isolate?: boolean, worktree?: WorktreeSelection, forkFrom?: ForkSource, pullRequest?: PullRequestCheckout, issue?: IssueReference, importedHistory?: ImportedThreadHistory }
   | { type: 'session.stopped' }
   | { type: 'session.navigation-changed', changes: Partial<ThreadNavigation>, undo?: ThreadUndoRecord, undoScope?: ThreadUndoScopeUpdate }
   | { type: 'session.failed', message: string }

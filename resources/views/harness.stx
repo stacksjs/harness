@@ -1020,6 +1020,9 @@ defineClientPayload({
           <button type="button" data-workspace-editor-menu @click="chooseWorkspaceEditor($event)" aria-haspopup="dialog" :aria-keyshortcuts="shortcutKeys('editor.open')">
             <span class="size-4 i-hugeicons-source-code" aria-hidden="true"></span><span>Open in editor</span>
           </button>
+          <button type="button" data-project-history-import @click="openProjectHistoryImport($event)" aria-haspopup="dialog" aria-label="Import recent threads">
+            <span class="size-4 i-hugeicons-download-04" aria-hidden="true"></span><span>Import recent threads</span>
+          </button>
         @endif
         @if(activeWorkspaceId)
           @if(activeSession && workspaceEditorAllowed)
@@ -1116,6 +1119,24 @@ defineClientPayload({
   @includeWhen(activeSession && workspaceEditorAllowed, '../partials/harness-repository-sync')
   @includeWhen(activeSession && workspaceEditorAllowed, '../partials/harness-repository-pull-request')
   @include('../partials/harness-project-clone')
+
+  @if(workspaceEditorAllowed)
+    <dialog data-history-import-dialog ref="historyImportDialogBox" aria-labelledby="history-import-heading" aria-describedby="history-import-description" @cancel="cancelProjectHistoryImport" class="m-auto p-0 w-[min(440px,calc(100%_-_32px))] text-neutral-900 dark:text-neutral-100 bg-white dark:bg-neutral-900 border border-black/10 rounded-[14px] dark:border-white/15 shadow-xl">
+      <div class="flex flex-col gap-4 p-5">
+        <div class="flex flex-col gap-1">
+          <h2 id="history-import-heading" class="font-semibold text-[17px]">Import recent threads</h2>
+          <p id="history-import-description" class="text-[13px] text-neutral-600 dark:text-neutral-300">Copy recent Claude Code, Codex, and Pi conversations into {{ projectSettingsName }}. Imported threads use their history as context when you send a message.</p>
+        </div>
+        <p role="status" :if="historyImportStatus()" :text="historyImportStatus()" class="m-0 text-[13px] text-neutral-600 dark:text-neutral-300"></p>
+        <p role="alert" :if="historyImportError()" :text="historyImportError()" class="m-0 text-[13px] text-red-700 dark:text-red-300"></p>
+        <div class="flex flex-wrap gap-2 justify-end">
+          <button type="button" @click="closeProjectHistoryImport" :disabled="historyImportBusy()" :text="historyImportResult() ? 'Close' : 'Cancel'" class="px-3 h-11 text-[13px] border border-black/15 rounded-[8px] dark:border-white/20">Cancel</button>
+          <button :if="!historyImportResult()" type="button" @click="runProjectHistoryImport" :disabled="historyImportBusy()" :text="historyImportBusy() ? 'Importing…' : 'Import threads'" class="px-3 h-11 text-[13px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-[8px]">Import threads</button>
+          <a :if="historyImportResult()?.sessions.length" :href="'/s/' + historyImportResult().sessions[0]" class="inline-flex items-center px-3 h-11 text-[13px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-[8px]">Open most recent thread</a>
+        </div>
+      </div>
+    </dialog>
+  @endif
 
   <dialog data-project-dialog ref="projectDialogBox" aria-labelledby="project-dialog-heading" class="m-auto p-0 text-neutral-900 dark:text-neutral-100 bg-white dark:bg-neutral-900 border border-black/10 rounded-[14px] dark:border-white/15 shadow-xl" @cancel="cancelProjectPicker">
     <form class="flex flex-col gap-4 p-5" @submit.prevent="registerProject">
@@ -2701,6 +2722,18 @@ defineClientPayload({
     hasFolderPicker.set(typeof craft.dialog?.showOpenDialog === 'function')
   })
   const projectDialog = useRef('projectDialogBox')
+  const historyImportDialog = useRef('historyImportDialogBox')
+  const historyImportBusy = state(false)
+  const historyImportResult = state(null)
+  const historyImportError = state('')
+  const historyImportStatus = derived(() => {
+    if (historyImportBusy()) return 'Checking recent conversations…'
+    const result = historyImportResult()
+    if (!result) return ''
+    const count = result.sessions.length
+    const status = count ? count + (count === 1 ? ' thread available in this project.' : ' threads available in this project.') : 'No recent threads found for this project.'
+    return result.skipped || result.incomplete ? status + ' Some history was skipped.' : status
+  })
   const projectPath = useRef('projectPathBox')
   const projectTrust = useRef('projectTrustBox')
   const cloneDialog = useRef('projectCloneDialogBox')
@@ -4095,6 +4128,42 @@ defineClientPayload({
 
   let projectPickerTrigger = null
   let projectHistoryRequest = null
+  let projectHistoryImportTrigger = null
+
+  function openProjectHistoryImport(event) {
+    if (!workspaceEditorAllowed || !historyImportDialog.current || historyImportBusy()) return
+    projectHistoryImportTrigger = workspaceActionsOpen() ? workspaceActionsToggle.current : event.currentTarget
+    workspaceActionsOpen.set(false)
+    historyImportError.set('')
+    historyImportResult.set(null)
+    historyImportDialog.current.showModal()
+  }
+
+  function closeProjectHistoryImport() {
+    if (historyImportBusy()) return
+    historyImportDialog.current?.close()
+    projectHistoryImportTrigger?.focus()
+    projectHistoryImportTrigger = null
+  }
+
+  function cancelProjectHistoryImport(event) {
+    event.preventDefault()
+    closeProjectHistoryImport()
+  }
+
+  async function runProjectHistoryImport() {
+    if (!workspaceEditorAllowed || historyImportBusy() || historyImportResult()) return
+    historyImportBusy.set(true)
+    historyImportError.set('')
+    try {
+      const response = await fetch('/projects/import-history?workspace=' + projectWorkspaceId, { method: 'POST' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not import recent threads. Try again.')
+      historyImportResult.set(result)
+    }
+    catch (error) { historyImportError.set(error.message || 'Could not import recent threads. Try again.') }
+    finally { historyImportBusy.set(false) }
+  }
 
   function resetProjectTrust() {
     if (projectTrust.current) projectTrust.current.checked = false

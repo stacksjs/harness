@@ -2562,6 +2562,58 @@ describe('repository cloning', () => {
 })
 
 describe('recent native project history', () => {
+  it('imports one durable conversation into a trusted project and resists duplicate requests', async () => {
+    const databasePath = join(dir, 'import-history.sqlite')
+    const claude = join(dir, 'native-claude')
+    const project = realpathSync(dir)
+    const url = (host: HarnessServer) => `http://127.0.0.1:${host.server.port}/projects/import-history?workspace=${derivedId('history-project')}`
+    const request = (host: HarnessServer) => fetch(url(host), { method: 'POST' })
+    prepareDatabase(databasePath)
+    mkdirSync(join(claude, 'projects'), { recursive: true })
+    writeFileSync(join(claude, 'projects', 'history.jsonl'), [
+      { type: 'user', cwd: project, sessionId: 'history-fixture', message: { content: 'What did we decide?' } },
+      { type: 'assistant', cwd: project, sessionId: 'history-fixture', message: { content: [{ type: 'text', text: 'Use a separate fixture.' }] } },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n')
+    const options = { port: 0, databasePath, usageHistoryHomes: { claude, codex: join(dir, 'no-codex') } }
+    let host = await serve(options)
+    try {
+      const workspaceId = derivedId('history-project')
+      await host.engine.dispatch({ id: 'history-project', at: 42, command: { type: 'workspace.register', path: project, trusted: false } })
+      expect((await request(host)).status).toBe(409)
+      await host.engine.dispatch({ id: 'trust-history-project', at: 43, command: { type: 'workspace.trust', workspaceId, trusted: true } })
+      expect((await fetch(url(host), { method: 'POST', headers: { origin: 'https://untrusted.example', 'sec-fetch-site': 'cross-site' } })).status).toBe(403)
+      const db = new Database(databasePath)
+      try {
+        db.exec(`
+          CREATE TRIGGER fail_history_receipt BEFORE INSERT ON command_receipts
+          WHEN NEW.command_id LIKE 'history_import_%'
+          BEGIN SELECT RAISE(ABORT, 'import receipt interrupted'); END;
+        `)
+        expect((await request(host)).status).toBe(503)
+        expect(host.engine.current.sessions.size).toBe(0)
+        db.exec('DROP TRIGGER fail_history_receipt')
+      }
+      finally { db.close() }
+      const results = await Promise.all([request(host), request(host)])
+      expect(results.map(result => result.status)).toEqual([200, 200])
+      const reopened = await Promise.all(results.map(result => result.json() as Promise<{ sessions: number[] }>))
+      expect(reopened[0]?.sessions).toHaveLength(1)
+      expect(reopened[1]).toEqual(reopened[0])
+      expect(host.engine.current.sessions.size).toBe(1)
+
+      await host.stop()
+      host = await serve(options)
+      const retry = await request(host)
+      expect(await retry.json()).toEqual(reopened[0])
+      const [thread] = host.engine.current.sessions.values()
+      expect(thread?.turns).toMatchObject([{ prompt: 'What did we decide?', response: 'Use a separate fixture.', status: 'complete' }])
+      expect(thread?.state).toBe('idle')
+      expect(thread?.navigation?.settledAt).toBeGreaterThan(0)
+      expect(thread?.providerSessionId).toBe('')
+    }
+    finally { await host.stop() }
+  }, 30_000)
+
   it('keeps the host history endpoint unavailable to paired devices and accepts only reads', async () => {
     const databasePath = join(dir, 'recent-projects.sqlite')
     prepareDatabase(databasePath)
@@ -2575,6 +2627,7 @@ describe('recent native project history', () => {
       const cookie = pair.headers.get('set-cookie')!.split(';')[0]!
       const path = base + '/projects/recent'
       expect((await fetch(path, { headers: { cookie } })).status).toBe(403)
+      expect((await fetch(base + '/projects/import-history', { method: 'POST', headers: { cookie } })).status).toBe(403)
       const headers = { authorization: 'Bearer ' + remote.access!.localToken }
       expect((await fetch(path, { headers: { ...headers, 'sec-fetch-site': 'same-site' } })).status).toBe(403)
       expect((await fetch(path, { method: 'POST', headers })).status).toBe(405)

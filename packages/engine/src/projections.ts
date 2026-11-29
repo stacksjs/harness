@@ -602,7 +602,11 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
     case 'session.created': {
       const fork = p.forkFrom
       const source = fork && state.sessions.get(fork.sessionId)
-      const copied = source && fork ? structuredClone(source.turns.filter(turn => turn.id <= fork.turnId)) : []
+      const imported = p.importedHistory?.turns.map(({ prompt, response }, index): TurnState => ({
+        id: index + 1, role: 'user', status: response ? 'complete' : 'interrupted', prompt, response,
+        toolCalls: [], tokensIn: 0, tokensOut: 0, cost: 0,
+      }))
+      const copied = imported ?? (source && fork ? structuredClone(source.turns.filter(turn => turn.id <= fork.turnId)) : [])
       for (const turn of copied) {
         // Attachments are retained by the source session and its access route.
         for (const request of turn.inputRequests ?? []) delete request.attachments
@@ -631,6 +635,14 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
           navigation: { title: p.pullRequest.repository + '#' + p.pullRequest.number },
         }),
         ...(p.issue && { linkedIssues: [p.issue], navigation: { title: p.issue.repository + '#' + p.issue.number } }),
+        ...(p.importedHistory && imported?.length ? {
+          lastTurnId: imported.length,
+          navigation: {
+            title: threadDisplayTitle(p.importedHistory.title, imported[0]?.prompt),
+            settledAt: p.importedHistory.lastActivityAt,
+          },
+          handoff: { afterTurnId: imported.length, pending: true },
+        } : {}),
         state: 'idle',
         lastSeq: 0,
         turns: copied,
@@ -1200,7 +1212,8 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       const endedTurn = 'turnId' in p && p.turnId !== undefined && turn(session, p.turnId)
       const woke = p.type === 'session.navigation-changed' ? beforeNavigation?.snoozedUntil : undefined
       if ((p.type !== 'session.navigation-changed' || woke != null) && (!endedTurn || !endedTurn.automaticCompaction)) {
-        const activityAt = woke != null ? Math.min(observedAt, woke) : observedAt
+        const activityAt = p.type === 'session.created' && p.importedHistory ? p.importedHistory.lastActivityAt
+          : woke != null ? Math.min(observedAt, woke) : observedAt
         session.lastActivityAt = Math.max(session.lastActivityAt ?? activityAt, activityAt)
       }
     }

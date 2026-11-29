@@ -116,6 +116,7 @@ const backgroundSourceGate = Promise.withResolvers<void>()
 const referenceLink = '[parity-notes (draft).md](fixture%20context/parity-notes%20%28draft%29.md)'
 let fixtureMentionContents: string | undefined
 const fixtureHandoffs: StartTurnInput[] = []
+const importedHistoryFollowUps: StartTurnInput[] = []
 const handoffContextSample = 'Record context with room for text only.'
 let releaseSteering: (() => void) | undefined
 const steeringCalls: string[] = []
@@ -153,6 +154,13 @@ const instance: ProviderInstance = {
     yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0, contextCompacted: true }
   },
   async *startTurn(input) {
+    if (input.text.includes('Follow up on the imported fixture.')) {
+      importedHistoryFollowUps.push(input)
+      yield { type: 'session-bound', providerSessionId: 'import-history-follow-up' }
+      yield { type: 'assistant-delta', text: 'Continued with imported context.' }
+      yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+      return
+    }
     if (input.text.startsWith('Background fixture:')) {
       const count = backgroundLaunches.push(input)
       yield { type: 'session-bound', providerSessionId: `background-fixture-${count}` }
@@ -8550,6 +8558,56 @@ await plainDraftWorktree.locator('summary').click()
 await plainDraftWorktree.getByRole('option', { name: 'New worktree' }).waitFor({ state: 'attached' })
 check('the existing draft sees Git worktree options after setup',
   !await plainDraftWorktree.getByRole('option', { name: 'New worktree' }).isDisabled())
+
+async function driveProjectHistoryImport(projectId: number, project: string): Promise<void> {
+  const importPage = await browserContext.newPage()
+  importPage.on('pageerror', error => pageErrors.push(error.message))
+  const prompt = 'What did we decide about the imported fixture?'
+  const reply = 'The original agent wrote this response.'
+  writeFileSync(join(claudeHistory, 'projects', 'fixture', 'verified-history.jsonl'), [
+    { type: 'user', cwd: project, sessionId: 'verified-history', message: { content: prompt } },
+    { type: 'assistant', cwd: project, sessionId: 'verified-history', message: { content: reply } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  try {
+    await importPage.setViewportSize({ width: 390, height: 844 })
+    await importPage.goto(`${baseUrl}/?workspace=${projectId}`, { waitUntil: 'commit' })
+    const actions = importPage.getByRole('button', { name: 'Workspace actions', exact: true })
+    await actions.click()
+    const command = importPage.getByRole('button', { name: 'Import recent threads', exact: true })
+    await command.click()
+    const dialog = importPage.getByRole('dialog', { name: 'Import recent threads', exact: true })
+    await dialog.getByRole('button', { name: 'Import threads', exact: true }).waitFor()
+    const before = harness.engine.current.sessions.size
+    await importPage.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    check('canceling import preserves thread state and returns focus', harness.engine.current.sessions.size === before
+      && await actions.evaluate(element => element === document.activeElement))
+    await actions.click()
+    await command.click()
+    await capture('history-import-confirmation-mobile', importPage)
+    await dialog.getByRole('button', { name: 'Import threads', exact: true }).click()
+    const open = dialog.getByRole('link', { name: 'Open most recent thread', exact: true })
+    await open.waitFor()
+    await capture('history-import-complete-mobile', importPage)
+    await open.click()
+    await importPage.getByText(reply, { exact: true }).waitFor()
+    const imported = [...harness.engine.current.sessions.values()].find(thread => thread.turns.some(turn => turn.prompt === prompt))
+    check('importing a project transcript displays the saved exchange without starting an agent',
+      harness.engine.current.sessions.size === before + 1 && imported?.state === 'idle' && imported?.providerSessionId === ''
+      && importedHistoryFollowUps.length === 0)
+    await capture('history-import-transcript-mobile', importPage)
+    await importPage.locator('[data-prompt]').fill('Follow up on the imported fixture.')
+    await importPage.locator('[data-send]').click()
+    await importPage.getByText('Continued with imported context.', { exact: true }).waitFor()
+    const [followUp] = importedHistoryFollowUps
+    const delivery = followUp?.text + JSON.stringify(followUp?.historicalContext ?? {})
+    check('the first explicit follow-up transfers the saved context once into a new provider session',
+      importedHistoryFollowUps.length === 1 && followUp?.providerSessionId === undefined
+      && delivery.includes(prompt) && delivery.includes(reply))
+  }
+  finally { await importPage.close() }
+}
+await driveProjectHistoryImport(scopedDocs, scopedDocsFolder)
 
 check('browser reported no script errors', pageErrors.length === 0)
 for (const error of pageErrors) console.error('PAGEERROR:', error)

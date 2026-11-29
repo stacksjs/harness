@@ -779,6 +779,17 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       }]
     }
 
+    case 'thread.history.import': {
+      const workspace = state.workspaces.get(command.workspaceId)
+      if (!workspace?.trusted || workspace.scratch)
+        throw new InvalidCommand('Trust the project before importing thread history.')
+      const sessionId = derivedId(commandId)
+      if (state.sessions.has(sessionId)) throw new InvalidCommand('This imported thread ID is already in use.')
+      return [{ sessionId, commandId, at, payload: {
+        type: 'session.created', workspaceId: workspace.id, driverKind: command.driverKind, importedHistory: command.history,
+      } }]
+    }
+
     case 'session.create': {
       const workspace = state.workspaces.get(command.workspaceId)
       if (!workspace)

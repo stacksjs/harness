@@ -7,7 +7,7 @@ import { readNativeHistoryLines } from './native-usage'
 import { recentProjectOrigin, type RecentProjectOrigin } from './recent-project-origins'
 import { primaryLinkedCheckout } from './worktree'
 
-type ProjectHistoryProvider = HistoryProvider | 'pi'
+export type ProjectHistoryProvider = HistoryProvider | 'pi'
 export interface ProjectHistorySource {
   provider: ProjectHistoryProvider
   directories: string[]
@@ -25,7 +25,7 @@ interface RecentProject {
 
 type ProjectDirectory = Pick<RecentProject, 'path' | 'git'>
 type ProjectActivity = Omit<RecentProject, 'threadCount'> & { threadIds: Set<string> }
-interface HistoryMetadata {
+export interface HistoryMetadata {
   cwd: string
   id?: string
 }
@@ -39,46 +39,108 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-async function historyMetadata(path: string, provider: ProjectHistoryProvider, scan: { incomplete: boolean }): Promise<HistoryMetadata | undefined> {
+export function projectHistoryMetadata(row: Record<string, unknown>, provider: ProjectHistoryProvider): HistoryMetadata | null | undefined {
+  const metadata = provider === 'codex' ? object(row.payload) : row
+  if (provider === 'codex') {
+    if (row.type !== 'session_meta') return
+    if (object(metadata?.source)?.subagent) return null
+  }
+  if (provider === 'pi' && row.type !== 'session') return
+  if (provider === 'claude' && ((row.type !== 'user' && row.type !== 'assistant')
+    || row.isSidechain === true || row.isMeta === true || row.isCompactSummary === true)) return
+  if (typeof metadata?.cwd !== 'string') return
+  const candidate = provider === 'claude' ? row.sessionId : metadata.id
+  const id = typeof candidate === 'string' && candidate.length <= 128 ? candidate.trim() : undefined
+  return { cwd: metadata.cwd, id: id || undefined }
+}
+
+async function readProjectHistoryMetadata(path: string, provider: ProjectHistoryProvider, scan: { incomplete: boolean }): Promise<HistoryMetadata | undefined> {
   for await (const line of readNativeHistoryLines(path, scan, metadataBytes)) {
     if (!line.trim()) continue
     let row
     try { row = object(JSON.parse(line)) }
     catch { scan.incomplete = true; continue }
     if (!row) continue
-    const metadata = provider === 'codex' ? object(row.payload) : row
-    if (provider === 'codex') {
-      if (row.type !== 'session_meta') continue
-      if (object(metadata?.source)?.subagent) return
+    const metadata = projectHistoryMetadata(row, provider)
+    if (metadata !== undefined) return metadata ?? undefined
+  }
+}
+
+export interface RecentHistoryCandidate extends HistoryMetadata {
+  path: string
+  provider: ProjectHistoryProvider
+  lastActiveAt: number
+  size: number
+}
+
+export async function scanRecentHistory(
+  sources: ProjectHistorySource[],
+  now: number,
+  deadline: number,
+  scan: { incomplete: boolean },
+  visit: (candidate: RecentHistoryCandidate) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  const visited = new Set<string>()
+  let entries = 0
+  let files = 0
+
+  function limitReached(): boolean {
+    if (!signal?.aborted && entries < maxEntries && files < maxFiles && performance.now() < deadline) return false
+    scan.incomplete = true
+    return true
+  }
+
+  async function walk(directory: string, provider: ProjectHistoryProvider, depth = 0): Promise<void> {
+    if (limitReached() || depth > 4) return
+    try {
+      if (await realpath(directory) !== directory) return
+      for await (const entry of await opendir(directory)) {
+        if (limitReached()) break
+        entries++
+        const path = join(directory, entry.name)
+        if (entry.isDirectory()) await walk(path, provider, depth + 1)
+        if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
+        try {
+          if (await realpath(path) !== path) continue
+          const { mtimeMs, size } = await stat(path)
+          if (mtimeMs < now - 30 * oneDay) continue
+          files++
+          const metadata = await readProjectHistoryMetadata(path, provider, scan)
+          if (metadata) await visit({ ...metadata, path, provider, lastActiveAt: Math.min(now, mtimeMs), size })
+        }
+        catch { scan.incomplete = true }
+      }
     }
-    if (provider === 'pi' && row.type !== 'session') continue
-    if (provider === 'claude' && ((row.type !== 'user' && row.type !== 'assistant')
-      || row.isSidechain === true || row.isMeta === true || row.isCompactSummary === true)) continue
-    if (typeof metadata?.cwd !== 'string') continue
-    const candidate = provider === 'claude' ? row.sessionId : metadata.id
-    const id = typeof candidate === 'string' && candidate.length <= 128 ? candidate.trim() : undefined
-    return { cwd: metadata.cwd, id: id || undefined }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') scan.incomplete = true
+    }
+  }
+
+  for (const { provider, directories } of sources) {
+    for (const directory of directories) {
+      if (limitReached()) break
+      const canonical = await realpath(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') scan.incomplete = true
+        return null
+      })
+      if (!canonical) continue
+      const key = provider + '\0' + canonical
+      if (visited.has(key)) continue
+      visited.add(key)
+      await walk(canonical, provider)
+    }
   }
 }
 
 export async function recentProjects(sources: ProjectHistorySource[], registered: ReadonlySet<string>, now = Date.now()) {
   const result = new Map<string, ProjectActivity>()
   const checked = new Map<string, ProjectDirectory | null>()
-  const visited = new Set<string>()
   const home = await realpath(homedir()).catch(homedir)
   const temporary = await realpath(tmpdir()).catch(tmpdir)
   const excluded = [join(home, 'Downloads'), join(home, 'Documents', 'Codex')]
   const deadline = performance.now() + 4_000
   const scan = { incomplete: false }
-  let entries = 0
-  let files = 0
-
-  function limitReached(): boolean {
-    if (entries < maxEntries && files < maxFiles && performance.now() < deadline) return false
-    scan.incomplete = true
-    return true
-  }
-
   async function validDirectory(cwd: string): Promise<string | null> {
     if (!isAbsolute(cwd) || cwd.includes('\0')) return null
     const path = await realpath(cwd).catch(() => null)
@@ -96,7 +158,7 @@ export async function recentProjects(sources: ProjectHistorySource[], registered
     const path = await validDirectory(cwd)
     if (!path) return null
     const marker = await lstat(join(path, '.git')).catch(() => null)
-    if (marker?.isFile() && !limitReached()) {
+    if (marker?.isFile() && performance.now() < deadline) {
       const primary = await primaryLinkedCheckout(path, Math.max(1, Math.min(1000, deadline - performance.now())))
       const checkout = primary && await validDirectory(primary)
       if (checkout) return { path: checkout, git: true }
@@ -122,46 +184,7 @@ export async function recentProjects(sources: ProjectHistorySource[], registered
     if (id) activity.threadIds.add(provider + ':' + id)
   }
 
-  async function walk(directory: string, provider: ProjectHistoryProvider, depth = 0): Promise<void> {
-    if (limitReached() || depth > 4) return
-    try {
-      if (await realpath(directory) !== directory) return
-      for await (const entry of await opendir(directory)) {
-        if (limitReached()) break
-        entries++
-        const path = join(directory, entry.name)
-        if (entry.isDirectory()) await walk(path, provider, depth + 1)
-        if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
-        try {
-          if (await realpath(path) !== path) continue
-          const { mtimeMs } = await stat(path)
-          if (mtimeMs < now - 30 * oneDay) continue
-          files++
-          const metadata = await historyMetadata(path, provider, scan)
-          if (metadata) await add(metadata, provider, Math.min(now, mtimeMs))
-        }
-        catch { scan.incomplete = true }
-      }
-    }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') scan.incomplete = true
-    }
-  }
-
-  for (const { provider, directories } of sources) {
-    for (const directory of directories) {
-      if (limitReached()) break
-      const canonical = await realpath(directory).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') scan.incomplete = true
-        return null
-      })
-      if (!canonical) continue
-      const key = provider + '\0' + canonical
-      if (visited.has(key)) continue
-      visited.add(key)
-      await walk(canonical, provider)
-    }
-  }
+  await scanRecentHistory(sources, now, deadline, scan, candidate => add(candidate, candidate.provider, candidate.lastActiveAt))
   const projects: RecentProject[] = [...result.values()]
     .sort((a, b) => Number(b.git) - Number(a.git) || b.lastActiveAt - a.lastActiveAt || a.path.localeCompare(b.path))
     .slice(0, 20)

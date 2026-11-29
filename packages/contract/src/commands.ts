@@ -8,7 +8,7 @@
  * ordering and one audit trail rather than two.
  */
 
-import type { GitBranchAttempt, ProviderCompaction, ProviderContextUsage, PullRequestCheckout, RepositoryCheckpoint, RepositoryPullRequest, WorktreeIntent, WorktreeSelection } from './events'
+import type { GitBranchAttempt, ImportedThreadHistory, ProviderCompaction, ProviderContextUsage, PullRequestCheckout, RepositoryCheckpoint, RepositoryPullRequest, WorktreeIntent, WorktreeSelection } from './events'
 import type { SteeringOutcome } from './follow-ups'
 import type { ClaudeAccountCompaction, HostSettings } from './settings'
 import type { ProviderHandoff } from './provider-handoff'
@@ -193,6 +193,7 @@ export type ClientCommand =
  * authorisation to forge assistant text.
  */
 export type InternalCommand =
+  | { type: 'thread.history.import', workspaceId: number, driverKind: 'claude' | 'codex' | 'pi', history: ImportedThreadHistory }
   | { type: 'thread.turn.interrupt', sessionId: number, turnId: number }
   | { type: 'thread.snooze.elapsed', sessionId: number, until: number }
   | { type: 'thread.settle.inactive', sessionId: number }
