@@ -15,3 +15,5 @@ Restart the Harness host after changing this setting. An empty or unavailable ex
 Interactive fish starts with `no-query-term` to avoid waiting on terminal replies during startup. Include `query-term` or `no-query-term` in the host’s `fish_features` environment to choose this explicitly. Include any other fish flags you use in the same environment variable.
 
 Choose **Clear terminal output** from the terminal actions menu or use the eraser in the phone keyboard toolbar. The current pane’s displayed and saved output is cleared on every attached client. Its shell keeps running in the same directory, and other panes keep their output.
+
+Use **Cmd+K** on macOS or **Ctrl+L** on other platforms to ask the focused shell or program to redraw its screen. You can change **Redraw terminal** in Keyboard settings. Outside the terminal, **Cmd+K** opens thread search.

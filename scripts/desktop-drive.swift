@@ -113,12 +113,15 @@ case "focus-page", "focus-terminal":
         event.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.05)
     }
-case "toggle-terminal", "enter":
+case "toggle-terminal", "redraw-terminal", "enter":
     guard isForeground(), CGPreflightPostEventAccess() else { exit(1) }
+    let redraw = arguments[0] == "redraw-terminal"
+    let toggle = arguments[0] == "toggle-terminal"
+    let key: CGKeyCode = redraw ? 40 : toggle ? 50 : 36
     for down in [true, false] {
-        let toggle = arguments[0] == "toggle-terminal"
-        guard isForeground(), let event = CGEvent(keyboardEventSource: nil, virtualKey: toggle ? 50 : 36, keyDown: down) else { exit(1) }
+        guard isForeground(), let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { exit(1) }
         if toggle { event.flags = .maskControl }
+        if redraw { event.flags = .maskCommand }
         event.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.05)
     }

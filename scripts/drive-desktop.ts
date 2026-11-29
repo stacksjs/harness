@@ -125,6 +125,15 @@ try {
   run('/usr/bin/xcrun', ['swiftc', join(import.meta.dir, 'desktop-drive.swift'), '-o', helper])
   mkdirSync(retainedDirectory, { recursive: true })
   writeFileSync(join(projectDir, 'history-proof.txt'), historyText + '\n')
+  writeFileSync(join(projectDir, 'redraw-probe.sh'), [
+    'set -e',
+    'mode=$(stty -g)',
+    'stty -icanon -echo',
+    ': > ../redraw-ready',
+    'dd bs=1 count=1 of=../redraw-key.bin 2>/dev/null',
+    'stty "$mode"',
+    ': > ../redraw-restored',
+  ].join('\n') + '\n')
   run('git', ['-C', projectDir, 'init', '-q'])
   {
     using db = new Database(databasePath)
@@ -204,7 +213,17 @@ try {
   run(helper, ['foreground', reattached.owner])
   await waitForWindowText(reattached.owner, historyText)
   capture(reattached.windowId, 'craft-terminal-reattached.png')
-  run(helper, ['focus-terminal', reattached.owner])
+  run(helper, ['press-action', reattached.owner, 'Terminal actions'])
+  await waitForWindowText(reattached.owner, 'Jump to latest')
+  run(helper, ['press-action', reattached.owner, 'Jump to latest'])
+  typeCommand(reattached.owner, 'sh ../redraw-probe.sh')
+  await waitFor(() => existsSync(join(projectDir, 'redraw-ready')), 'the terminal program to await a key')
+  run(helper, ['redraw-terminal', reattached.owner])
+  await waitFor(() => {
+    const path = join(projectDir, 'redraw-key.bin')
+    return existsSync(join(projectDir, 'redraw-restored')) && existsSync(path) && readFileSync(path).equals(Buffer.from([12]))
+  }, 'Command+K to deliver one form feed to the live terminal')
+  console.log('Command+K delivered one form feed to the live terminal.')
   run(helper, ['press-action', reattached.owner, 'Terminal actions'])
   await waitForWindowText(reattached.owner, 'Clear terminal output')
   capture(reattached.windowId, 'craft-terminal-clear-action.png')
