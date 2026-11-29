@@ -936,13 +936,21 @@ try {
   await touchPrompt.press('Enter')
   check('software keyboard Return adds a line in the default mode',
     await touchPrompt.inputValue() === 'Draft with the phone keyboard open\n')
-  await touch.locator('[data-composer]').evaluate(form => form.addEventListener('submit', (event) => {
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    form.setAttribute('data-fixture-sent', 'yes')
-  }, { capture: true, once: true }))
-  await touch.locator('[data-send]').tap()
-  await touch.locator('[data-composer][data-fixture-sent="yes"]').waitFor()
+  const touchComposer = touch.locator('[data-composer]')
+  const touchSend = touch.locator('[data-send]')
+  async function expectTouchSend() {
+    await touchComposer.evaluate((form) => {
+      form.removeAttribute('data-fixture-sent')
+      form.addEventListener('submit', (event) => {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        form.setAttribute('data-fixture-sent', 'yes')
+      }, { capture: true, once: true })
+    })
+    await touchSend.tap()
+    await touchComposer.and(touch.locator('[data-fixture-sent="yes"]')).waitFor()
+  }
+  await expectTouchSend()
   check('tapping Send submits while the software keyboard is open', true)
   await touch.evaluate(() => {
     const view = window.visualViewport!
@@ -953,6 +961,25 @@ try {
   await touch.waitForFunction(() => (document.querySelector('[data-harness-shell]')?.getBoundingClientRect().height ?? 0) > 510)
   check('dismissing the composer keyboard restores the workspace origin', await touchTitle.evaluate(el =>
     el.getBoundingClientRect().top < 100))
+  await touchPrompt.fill('Draft in a resizing WebView')
+  await touchPrompt.press('End')
+  await touch.evaluate(() => {
+    const view = window.visualViewport!
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 510 })
+    Object.defineProperty(view, 'height', { configurable: true, value: 510 })
+    view.dispatchEvent(new Event('resize'))
+  })
+  await touchPrompt.press('Enter')
+  check('Return adds a line when the keyboard shrinks both Android viewports',
+    await touchPrompt.inputValue() === 'Draft in a resizing WebView\n')
+  await expectTouchSend()
+  check('Send stays tappable when the keyboard shrinks both Android viewports', true)
+  await touch.evaluate(() => {
+    const view = window.visualViewport!
+    Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    Reflect.deleteProperty(view, 'height')
+    view.dispatchEvent(new Event('resize'))
+  })
   await touchPrompt.fill('')
   await touch.locator('[data-header-terminal]').tap()
   const screen = touch.locator('[data-terminal-screen]')

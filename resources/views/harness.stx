@@ -7198,7 +7198,7 @@ defineClientPayload({
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
     if (fileMentionPicker?.keydown(event)) return
     const primary = event.metaKey || event.ctrlKey
-    if (event.key === 'Enter' && !primary && composerKeyboardViewport()) return
+    if (event.key === 'Enter' && !primary && composerSoftwareKeyboard) return
     const matched = matchedCommand(event, false, true)
     const command = sessionId && matched === 'composer.startBackground' ? null : matched
     if (command === 'composer.sendAndNewThread' || (!sessionId && command === 'composer.startBackground')) {
@@ -7430,6 +7430,9 @@ defineClientPayload({
   const composerKeyboardViewport = state(0)
   const composerKeyboardTop = state(0)
   const workspaceKeyboardViewport = derived(() => terminalKeyboardViewport() || composerKeyboardViewport())
+  let composerRestingHeight = 0
+  let composerViewportWidth = 0
+  let composerSoftwareKeyboard = false
   let terminalKeyboardRestingHeight = 0
   let terminalActionKey = ''
   let terminalActionOrigin = null
@@ -7611,26 +7614,35 @@ defineClientPayload({
     const input = promptRef.current
     const owner = input?.ownerDocument
     const view = owner?.defaultView?.visualViewport
-    const height = view && Math.round(view.height)
-    const keyboardVisible = input && owner.activeElement === input && view?.scale === 1
-      && owner.defaultView?.matchMedia('(pointer: coarse)').matches
-      && owner.documentElement.clientHeight - height > 100
-    composerKeyboardViewport.set(keyboardVisible ? height : 0)
-    // iOS can pan the visual viewport to reveal the focused composer before
-    // the page shrinks. Follow that offset while the keyboard owns the view.
-    composerKeyboardTop.set(keyboardVisible ? Math.max(0, Math.round(view.pageTop)) : 0)
+    if (!view) return
+    const height = Math.round(view.height)
+    const width = Math.round(view.width)
+    const layoutHeight = owner.documentElement.clientHeight
+    const focused = owner.activeElement === input
+    const touch = view.scale === 1 && owner.defaultView?.matchMedia('(pointer: coarse)').matches
+    if (touch) {
+      if (!focused || width !== composerViewportWidth) composerRestingHeight = layoutHeight
+      composerViewportWidth = width
+      composerRestingHeight = Math.max(composerRestingHeight, height)
+    }
+    // Android can resize the layout itself. Still recognize the keyboard, but
+    // only take over workspace geometry when the visual viewport needs it.
+    const needsInset = touch && focused && layoutHeight - height > 100
+    composerSoftwareKeyboard = Boolean(touch && focused && (needsInset || composerRestingHeight - height > 100))
+    composerKeyboardViewport.set(needsInset ? height : 0)
+    composerKeyboardTop.set(needsInset ? Math.max(0, Math.round(view.pageTop)) : 0)
   }
 
   function composerBlurred() {
+    composerSoftwareKeyboard = false
     composerKeyboardViewport.set(0)
     composerKeyboardTop.set(0)
     closeComposerFiles()
   }
 
   function keepComposerKeyboard(event) {
-    // Blurring the composer shrinks the keyboard inset and can move Send
-    // away from the pointer before the tap generates its click.
-    if (composerKeyboardViewport()) event.preventDefault()
+    // Blurring the composer can move Send before the tap generates its click.
+    if (composerSoftwareKeyboard) event.preventDefault()
   }
 
   onMount(() => {
@@ -7640,6 +7652,7 @@ defineClientPayload({
       useEventListener('resize', fitTerminalKeyboardViewport, { target: view })
       useEventListener('resize', fitComposerKeyboardViewport, { target: view })
       useEventListener('scroll', fitComposerKeyboardViewport, { target: view })
+      fitComposerKeyboardViewport()
     }
   })
 
