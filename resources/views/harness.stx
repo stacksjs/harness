@@ -779,7 +779,7 @@ defineClientPayload({
         </div>
         <span data-terminal-activity role="status" hidden :hidden="!terminalStatus()" :text="terminalStatus()" class="px-2 text-xs"></span>
         <div data-terminal-toolbar-controls class="flex items-center shrink-0">
-          <button type="button" data-terminal-restart hidden :hidden="!canRestartTerminal()" :disabled="terminalBusy() || !sessionOnline()" @click="restartTerminal" aria-label="Restart terminal" title="Restart terminal" class="px-2 h-8 text-xs rounded-md">
+          <button type="button" data-terminal-restart hidden :hidden="!canRestartTerminal()" :disabled="terminalBusy() || !sessionOnline()" @mousedown="keepTerminalKeyboard" @click="restartTerminal" aria-label="Restart terminal" title="Restart terminal" class="px-2 h-8 text-xs rounded-md">
             <span data-terminal-restart-icon class="size-4 i-hugeicons-refresh" aria-hidden="true"></span>
             <span data-terminal-restart-label>Restart terminal</span>
           </button>

@@ -1188,6 +1188,17 @@ try {
   await enter.tap()
   await screen.filter({ hasText: 'after-clear-27' }).waitFor()
   check('clearing output preserves the live shell', !(await screen.textContent())?.includes('paste-42'))
+  await touch.keyboard.insertText('exit 7')
+  await enter.tap()
+  await screen.filter({ hasText: '[exited (7)]' }).waitFor()
+  const restartWithKeyboard = touch.getByRole('button', { name: 'Restart terminal', exact: true })
+  check('pressing Restart keeps the phone keyboard focused until the click',
+    await restartWithKeyboard.evaluate(button =>
+      !button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      && document.activeElement?.matches('[data-terminal-keyboard-input]') === true))
+  await restartWithKeyboard.tap()
+  await screen.filter({ hasText: 'Harness test terminal' }).waitFor()
+  check('the phone can restart an exited terminal with one tap', !await restartWithKeyboard.isVisible())
 }
 finally { await terminalTouchContext.close() }
 await page.setViewportSize({ width: 1280, height: 800 })
