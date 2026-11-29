@@ -44,6 +44,13 @@ export interface ProviderModel {
   defaultSpeedTier?: string
 }
 
+export interface ProviderAgentOption {
+  id: string
+  label: string
+  description?: string
+  isDefault?: true
+}
+
 export interface ProviderUsageWindow {
   id: 'primary' | 'secondary' | 'individual'
   label: string
@@ -72,6 +79,7 @@ export interface ProbeResult {
   binaryPath?: string
   message?: string
   models?: ProviderModel[]
+  agents?: ProviderAgentOption[]
   usage?: ProviderUsage
 }
 

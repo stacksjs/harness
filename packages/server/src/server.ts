@@ -291,6 +291,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           ...(command.model ? { model: command.model } : {}),
           ...(command.codexTurnOptions === undefined ? {} : { codexTurnOptions: command.codexTurnOptions }),
           ...(command.reasoningEffort === undefined ? {} : { reasoningEffort: command.reasoningEffort }),
+          ...(command.kiroAgent === undefined ? {} : { kiroAgent: command.kiroAgent }),
         }
       }
       if (command.type === 'session.handoff' && !driverKinds().includes(command.driverKind))
@@ -465,31 +466,32 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }).catch(() => {})
   }
   const resolveDriver = options.resolveDriver ?? resolveRegisteredDriver
-  type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'models' | 'usage'>
-  const driverProbes = new Map<string, { at: number, result: Promise<PublicProbe> }>()
+  type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'models' | 'agents' | 'usage'>
+  const driverProbes = new Map<string, { at: number, refreshed: boolean, result: Promise<PublicProbe> }>()
 
-  function probeDriver(kind: DriverKind, config: DriverConfig, { includeModels, includeUsage }: DriverProbeOptions): Promise<PublicProbe> {
+  function probeDriver(kind: DriverKind, config: DriverConfig, { includeModels, includeUsage }: DriverProbeOptions, refresh = false): Promise<PublicProbe> {
     const key = JSON.stringify([kind, config.workspacePath, config.binaryPath, config.home, config.codexSharedHome, includeModels, includeUsage])
     const now = Date.now()
     for (const [key, value] of driverProbes) {
       if (now - value.at >= 30_000) driverProbes.delete(key)
     }
     const cached = config.chatGptPlan ? undefined : driverProbes.get(key)
-    if (cached) return cached.result
+    if (cached && (!refresh || (cached.refreshed && now - cached.at < 2000))) return cached.result
 
     const result = (async (): Promise<PublicProbe> => {
       const driver = resolveDriver(kind)
       if (!driver) return { status: 'unavailable' }
       try {
-        const { status, version, models, usage } = await driver.probe(config, { includeModels, includeUsage })
-        return { status, version, ...(includeModels && models ? { models } : {}), ...(includeUsage && usage ? { usage } : {}) }
+        const { status, version, models, agents, usage } = await driver.probe(config, { includeModels, includeUsage })
+        return { status, version, ...(includeModels && models ? { models } : {}),
+          ...(includeModels && agents ? { agents } : {}), ...(includeUsage && usage ? { usage } : {}) }
       }
       catch {
         return { status: 'failed' }
       }
     })()
     if (!config.chatGptPlan) {
-      const entry = { at: now, result }
+      const entry = { at: now, refreshed: refresh, result }
       driverProbes.set(key, entry)
       // Usage checks are explicit. Coalesce concurrent reads and let a check
       // after completion retry immediately when the account has changed.
@@ -2498,6 +2500,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const accountProjectPath = workspace?.trusted ? workspace.path : undefined
         const workspacePath = workspace?.trusted && !workspace.scratch ? workspace.path : tmpdir()
         const includeModels = url.searchParams.get('models') === '1'
+        const refresh = includeModels && url.searchParams.get('refresh') === 'kiro'
         const includeUsage = url.searchParams.get('usage') === '1'
         const hostPrivileges = canUseHostPrivileges(request, url)
         if (includeUsage && !hostPrivileges)
@@ -2506,7 +2509,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const probeOptions = (kind: DriverKind) => ({ includeModels, includeUsage: includeUsage && kind === 'codex' })
         const drivers = Promise.all(driverKinds().map(async kind => ({
           kind,
-          ...await probeDriver(kind, { workspacePath }, probeOptions(kind)),
+          ...await probeDriver(kind, { workspacePath }, probeOptions(kind), refresh && kind === 'kiro'),
         })))
         const accounts = accountProfileId !== undefined
           ? Promise.all(savedProviders.list(accountProfileId, accountProjectPath)
@@ -2515,7 +2518,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
                 const account = { id, kind, name, ...(launch.chatGptClientId ? { auth: 'chatgpt' } : {}) }
                 try {
                   const config = await providerLaunchConfig(chatGptCredentials, launch)
-                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind)) }
+                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind), refresh && kind === 'kiro') }
                 }
                 catch {
                   return { ...account, status: 'failed' }

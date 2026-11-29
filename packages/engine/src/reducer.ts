@@ -50,19 +50,28 @@ function validateReasoningEffort(effort: unknown): void {
     throw new InvalidCommand('Choose a valid reasoning effort.')
 }
 
-function sessionModel(command: { driverKind: unknown, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }): {
+function sessionModel(command: { driverKind: unknown, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }): {
   model?: string
   codexTurnOptions?: CodexTurnOptions
   reasoningEffort?: string
+  kiroAgent?: string
 } {
-  const model = command.model ? { model: command.model } : {}
+  const { kiroAgent } = command
+  if (kiroAgent !== undefined && (command.driverKind !== 'kiro' || typeof kiroAgent !== 'string' || !kiroAgent.trim()
+    || kiroAgent.trim() !== kiroAgent || kiroAgent.length > 200 || /[\r\n\0]/u.test(kiroAgent)))
+    throw new InvalidCommand('Choose a valid Kiro agent.')
+  const model = command.model ? { model: command.model } : kiroAgent ? { model: 'default' } : {}
   if (command.reasoningEffort !== undefined) {
     if (command.driverKind !== 'kiro' || typeof command.model !== 'string' || !command.model.trim() || command.model === 'default')
       throw new InvalidCommand('Choose a specific Kiro model to set reasoning effort.')
     validateReasoningEffort(command.reasoningEffort)
   }
   const options = command.codexTurnOptions
-  if (options === undefined) return command.reasoningEffort === undefined ? model : { ...model, reasoningEffort: command.reasoningEffort }
+  if (options === undefined) return {
+    ...model,
+    ...(command.reasoningEffort === undefined ? {} : { reasoningEffort: command.reasoningEffort }),
+    ...(kiroAgent === undefined ? {} : { kiroAgent }),
+  }
   if (command.driverKind !== 'codex' || typeof command.model !== 'string' || !command.model.trim()
     || !options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'effort' && key !== 'serviceTier'))
@@ -94,10 +103,16 @@ function requestedTurnSelections(session: SessionState, input: TurnSelections): 
   const selection = input.modelSelection
   if (session.driverKind !== 'kiro' || !selection || typeof selection.model !== 'string'
     || !selection.model.trim() || selection.model.length > 200
-    || Object.keys(selection).some(key => key !== 'model' && key !== 'effort'))
+    || Object.keys(selection).some(key => key !== 'model' && key !== 'effort' && key !== 'agent'))
     throw new InvalidCommand('Choose a model for this Kiro conversation.')
-  const { reasoningEffort } = sessionModel({ driverKind: session.driverKind, model: selection.model, reasoningEffort: selection.effort })
-  return { modelSelection: { model: selection.model, ...(reasoningEffort === undefined ? {} : { effort: reasoningEffort }) } }
+  const { reasoningEffort, kiroAgent } = sessionModel({
+    driverKind: session.driverKind, model: selection.model, reasoningEffort: selection.effort,
+    kiroAgent: selection.agent === undefined ? session.kiroAgent : selection.agent,
+  })
+  return { modelSelection: {
+    model: selection.model, ...(reasoningEffort === undefined ? {} : { effort: reasoningEffort }),
+    ...(kiroAgent === undefined ? {} : { agent: kiroAgent }),
+  } }
 }
 
 function turnStarted(session: SessionState, text: string, selections?: TurnSelections, queuedId?: string, freshContext = false, attachments?: ComposerAttachment[], terminalExcerpts?: TerminalExcerpt[]): Extract<EventPayload, { type: 'turn.started' }> {
@@ -106,12 +121,14 @@ function turnStarted(session: SessionState, text: string, selections?: TurnSelec
     throw new InvalidCommand('Write a message to start the fresh provider session.')
   const codexSelection = compaction ? undefined : selections?.codexSelection ?? (session.driverKind === 'codex' && session.model
     ? { model: session.model, ...session.codexTurnOptions } : undefined)
-  const modelSelection = compaction ? undefined : selections?.modelSelection ?? (session.driverKind === 'kiro' && session.model
+  const requestedModel = compaction ? undefined : selections?.modelSelection ?? (session.driverKind === 'kiro' && session.model
     ? { model: session.model, ...(session.reasoningEffort === undefined ? {} : { effort: session.reasoningEffort }) } : undefined)
+  const modelSelection = requestedModel && requestedModel.agent === undefined && session.kiroAgent !== undefined
+    ? { ...requestedModel, agent: session.kiroAgent } : requestedModel
   const modelChanged = session.turns.length > 0 && (codexSelection
     ? codexSelection.model !== session.model || codexSelection.effort !== session.codexTurnOptions?.effort
       || codexSelection.serviceTier !== session.codexTurnOptions?.serviceTier
-    : modelSelection && (modelSelection.model !== session.model || modelSelection.effort !== session.reasoningEffort))
+    : modelSelection && (modelSelection.model !== session.model || modelSelection.effort !== session.reasoningEffort || modelSelection.agent !== session.kiroAgent))
   return {
     type: 'turn.started', turnId: (session.lastTurnId ?? session.turns.at(-1)?.id ?? 0) + 1, role: 'user', text,
     ...(attachments?.length ? { attachments } : {}),
@@ -1081,7 +1098,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           ...model,
         } },
         { ...event, payload: {
-          ...turnStarted({ ...session, driverKind: command.driverKind, model: model.model ?? '', codexTurnOptions: model.codexTurnOptions, reasoningEffort: model.reasoningEffort }, command.text, undefined, undefined, command.freshContext === true, attachments, terminalExcerpts),
+          ...turnStarted({ ...session, driverKind: command.driverKind, model: model.model ?? '', codexTurnOptions: model.codexTurnOptions, reasoningEffort: model.reasoningEffort, kiroAgent: model.kiroAgent }, command.text, undefined, undefined, command.freshContext === true, attachments, terminalExcerpts),
           switchedProvider: command.driverKind,
         } },
       ]
@@ -1235,7 +1252,8 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         || selection.serviceTier !== session.codexTurnOptions?.serviceTier))
         throw new InvalidCommand('This message is queued for a different model or settings.')
       if ('modelSelection' in entry && entry.modelSelection
-        && (entry.modelSelection.model !== session.model || entry.modelSelection.effort !== session.reasoningEffort))
+        && (entry.modelSelection.model !== session.model || entry.modelSelection.effort !== session.reasoningEffort
+          || (entry.modelSelection.agent !== undefined && entry.modelSelection.agent !== session.kiroAgent)))
         throw new InvalidCommand('This message is queued for a different model or settings.')
       if ('attachments' in entry && entry.attachments?.length)
         throw new InvalidCommand('Messages with attachments wait for the current turn to finish.')

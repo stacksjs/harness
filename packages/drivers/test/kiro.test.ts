@@ -244,6 +244,38 @@ it('uses native Kiro status and skips model discovery for an unconfirmed login',
   finally { cli.cleanup() }
 })
 
+it('discovers account agents without a session and preserves the model when switching agents', async () => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, reasoning: 'accept', agents: [
+    { value: 'kiro_default', name: 'Default agent' },
+    { value: 'workspace-notes', name: 'Notes assistant', description: 'Summarizes notes.' },
+    { value: 'workspace-notes', name: 'Duplicate' },
+    { value: '', name: 'Invalid' },
+  ] })
+  const instance = await KiroDriver.create(config)
+  try {
+    expect((await KiroDriver.probe(config, { includeModels: true })).agents).toEqual([
+      { id: 'kiro_default', label: 'Default agent', isDefault: true },
+      { id: 'workspace-notes', label: 'Notes assistant', description: 'Summarizes notes.' },
+    ])
+    expect(calls(config.home).filter(frame => frame.method).map(frame => frame.method))
+      .toEqual(['initialize', '_kiro/config/template'])
+    for (const agent of ['workspace-notes', 'removed-agent', 'kiro_default']) {
+      const events = await collect(instance.startTurn({ text: agent, modelSelection: { model: 'default', agent } }))
+      expect(events.at(-1)?.type).toBe('turn-complete')
+    }
+    expect(calls(config.home).filter(frame => frame.method === 'session/set_config_option')
+      .map(frame => [frame.params.configId, frame.params.value])).toEqual([
+      ['autopilot', 'off'], ['mode', 'workspace-notes'], ['model', 'auto'], ['mode', 'kiro_default'], ['model', 'auto'],
+    ])
+    expect(calls(config.home).filter(frame => frame.method === 'session/new')).toHaveLength(1)
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
 it('keeps Identity Center account setup out of the transcript and preserves ordinary tools', async () => {
   const cli = testCli()
   const config = cli.home('account', { ...available, cloudConfig: true })

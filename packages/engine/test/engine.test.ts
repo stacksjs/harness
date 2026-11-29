@@ -262,6 +262,30 @@ describe('Engine — the M1 exit criterion', () => {
     expect(session.turns.at(-1)).toMatchObject({ replacesTurnId: 1, attachments: [file] })
   })
 
+  it('keeps a queued Kiro agent change scoped to the next prompt after replay', async () => {
+    const { engine, store } = await bootedEngine()
+    const { workspaceId } = await withWorkspace(engine)
+    const create = envelope({ type: 'session.create', workspaceId, driverKind: 'kiro', kiroAgent: 'notes' })
+    const sessionId = derivedId(create.id)
+    await engine.dispatch(create)
+    await engine.dispatch(envelope({ type: 'session.turn.start', sessionId, text: 'Use notes' }))
+    await engine.dispatchInternal(envelope({ type: 'thread.steer.ready', sessionId, turnId: 1 }))
+    const queued = envelope({ type: 'session.queue.add', sessionId, text: 'Plan next', modelSelection: { model: 'default', agent: 'plan' } })
+    await engine.dispatch(queued)
+    await expect(engine.dispatch(envelope({ type: 'session.turn.steer', sessionId, turnId: 1, id: queued.id })))
+      .rejects.toThrow('queued for a different model or settings')
+    expect(engine.current.sessions.get(sessionId)?.kiroAgent).toBe('notes')
+    await engine.dispatchInternal(envelope({ type: 'thread.turn.complete', sessionId, turnId: 1, tokensIn: 0, tokensOut: 0, cost: 0 }))
+
+    const reopened = new Engine({ store, reducer: reduce })
+    await reopened.hydrate()
+    const result = await reopened.dispatch(envelope({ type: 'session.queue.send', sessionId, id: queued.id }))
+    expect(result.events[0]?.payload).toMatchObject({ type: 'turn.started', modelChanged: true, modelSelection: { model: 'default', agent: 'plan' } })
+    expect(reopened.current.sessions.get(sessionId)?.kiroAgent).toBe('plan')
+    await expect(reopened.dispatch(envelope({ type: 'session.create', workspaceId, driverKind: 'codex', kiroAgent: 'notes' })))
+      .rejects.toThrow('Choose a valid Kiro agent')
+  })
+
   it('replays Kiro reasoning, applies a queued selection and clears it on the provider default', async () => {
     const { engine, store } = await bootedEngine()
     const { workspaceId } = await withWorkspace(engine)

@@ -51,11 +51,18 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
   }
   let activeModel = 'auto'
   let activeEffort = 'medium'
+  let activeAgent = 'kiro_default'
+  let autopilot = 'on'
+  const agentOption = () => ({ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: activeAgent, options: account.agents })
   const configOptions = () => [
-    { id: 'model', type: 'select', currentValue: activeModel },
-    { id: 'effortLevel', type: 'select', currentValue: activeEffort, options: [
-      { value: 'medium' },
-      { group: 'More', options: [{ value: 'high' }, { value: 'xhigh' }] },
+    ...(account.agents ? [agentOption()] : []),
+    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: activeModel,
+      options: (account.models ?? []).map(model => ({ value: model.model_id, name: model.model_name })) },
+    { id: 'autopilot', name: 'Autopilot', type: 'select', currentValue: autopilot,
+      options: [{ value: 'on', name: 'On' }, { value: 'off', name: 'Off' }] },
+    { id: 'effortLevel', name: 'Reasoning', type: 'select', currentValue: activeEffort, options: [
+      { group: 'default', name: 'Default', options: [{ value: 'medium', name: 'Medium' }] },
+      { group: 'more', name: 'More', options: [{ value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra high' }] },
     ] },
   ]
   const advertise = () => send({ method: 'session/update', params: { sessionId, update: {
@@ -73,6 +80,10 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
         _meta: { kiro: { extensionMethods, sessionList: Boolean(account.steering) } },
       } } })
     }
+    else if (method === '_kiro/config/template') {
+      if (account.agents) send({ id, result: { configOptions: [agentOption()] } })
+      else send({ id, error: { code: -32601, message: 'Configuration unavailable' } })
+    }
     else if (method === 'session/new') {
       if (account.cloudConfig) {
         send({ method: 'session/update', params: { sessionId, update: {
@@ -81,12 +92,12 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
           rawInput: { private: 'fixture account configuration' },
         } } })
       }
-      send({ id, result: { sessionId, ...(account.reasoning ? { configOptions: configOptions() } : {}) } })
+      send({ id, result: { sessionId, ...(account.reasoning || account.agents ? { configOptions: configOptions() } : {}) } })
     }
     else if (method === 'session/load' && (params.sessionId === originalId || Object.hasOwn(readHistories(), params.sessionId))) {
       sessionId = params.sessionId
       chunk('history already shown')
-      send({ id, result: {} })
+      send({ id, result: account.agents ? { configOptions: configOptions() } : {} })
     }
     else if (method === 'session/load') send({ id, error: { code: -32602, message: 'Unknown conversation' } })
     else if (method === 'session/fork') {
@@ -103,8 +114,17 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       send({ id, result: { sessionId: forkId } })
     }
     else if (method === 'session/set_config_option') {
-      if (account.reasoning && params.configId === 'model') {
-        send({ id, result: {} })
+      if (params.configId === 'autopilot') {
+        autopilot = params.value
+        send({ id, result: account.reasoning || account.agents ? { configOptions: configOptions() } : {} })
+      }
+      else if (account.agents && params.configId === 'mode') {
+        activeAgent = params.value
+        activeModel = 'agent-specific-model'
+        send({ id, result: { configOptions: configOptions() } })
+      }
+      else if (account.reasoning && params.configId === 'model') {
+        send({ id, result: { configOptions: configOptions() } })
         setTimeout(() => {
           activeModel = params.value
           activeEffort = 'medium'
@@ -209,6 +229,16 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       if (text === 'Hold for steering.' || text === 'Hold before image follow-up.') {
         promptId = id
         startHeldPrompt()
+      }
+      else if (text === 'Hold for agent selection.') {
+        promptId = id
+        startHeldPrompt()
+        startGate = setInterval(() => {
+          if (!existsSync(join(home, 'finish-agent-turn'))) return
+          clearInterval(startGate)
+          update('tool_call_update', { toolCallId: 'steer-tool', status: 'completed' })
+          success(id)
+        }, 25)
       }
       else if (text === 'Hold before activity.' || text === 'Hold without activity.') {
         promptId = id

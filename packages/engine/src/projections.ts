@@ -45,6 +45,7 @@ export interface SessionState {
   model: string
   codexTurnOptions?: CodexTurnOptions
   reasoningEffort?: string
+  kiroAgent?: string
   providerSessionId: string
   /** Last confirmed native conversation and coverage for each provider account. */
   providerConversations?: Record<string, ProviderConversation>
@@ -612,6 +613,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         model: p.model ?? '',
         ...(p.codexTurnOptions ? { codexTurnOptions: p.codexTurnOptions } : {}),
         ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
+        ...(p.kiroAgent ? { kiroAgent: p.kiroAgent } : {}),
         providerSessionId: '',
         ...(fork ? {
           fork: { ...fork, state: fork.providerSessionId ? 'pending' : 'ready' },
@@ -749,6 +751,8 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       else session.codexTurnOptions = p.codexTurnOptions
       if (p.reasoningEffort === undefined) delete session.reasoningEffort
       else session.reasoningEffort = p.reasoningEffort
+      if (p.kiroAgent === undefined) delete session.kiroAgent
+      else session.kiroAgent = p.kiroAgent
       if (continuation && session.providerConversations)
         session.providerConversations[providerConversationKey(session)] = continuation
       if (!resumeNative) session.providerSessionId = ''
@@ -829,6 +833,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         session.model = p.modelSelection.model
         if (p.modelSelection.effort === undefined) delete session.reasoningEffort
         else session.reasoningEffort = p.modelSelection.effort
+        if (p.modelSelection.agent !== undefined) session.kiroAgent = p.modelSelection.agent
       }
       if (session.navigation?.settledAt || session.navigation?.snoozedUntil) {
         session.navigation.settledAt = null

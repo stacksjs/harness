@@ -289,6 +289,7 @@ export function viewProps(state: HarnessState, options: {
           model: active.model,
           codexTurnOptions: active.codexTurnOptions,
           reasoningEffort: active.reasoningEffort,
+          kiroAgent: active.kiroAgent,
           providerInstanceId: active.providerInstanceId,
           contextUsage: activeContextUsage(active),
           idleCompaction: claudeIdleCompaction(active, Date.now()),

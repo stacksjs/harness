@@ -27,14 +27,15 @@ export interface CodexTurnOptions {
 export interface ModelTurnSelection {
   model: string
   effort?: string
+  agent?: string
 }
 
-export type CodexTurnSelection = ModelTurnSelection & CodexTurnOptions
+export type CodexTurnSelection = Omit<ModelTurnSelection, 'agent'> & CodexTurnOptions
 
 export function modelSelectionLabel(selection: ModelTurnSelection & { serviceTier?: string }): string {
-  const { model, effort, serviceTier } = selection
+  const { model, effort, serviceTier, agent } = selection
   const display = (value: string) => value.charAt(0).toUpperCase() + value.slice(1)
-  return [model, effort && (effort === 'xhigh' ? 'Extra high' : display(effort)), serviceTier && display(serviceTier)]
+  return [model, agent, effort && (effort === 'xhigh' ? 'Extra high' : display(effort)), serviceTier && display(serviceTier)]
     .filter(Boolean).join(' · ')
 }
 
@@ -92,6 +93,7 @@ export type ClientCommand =
       model?: string
       codexTurnOptions?: CodexTurnOptions
       reasoningEffort?: string
+      kiroAgent?: string
       /**
        * Run this session in a git worktree of its own.
        *
@@ -103,9 +105,9 @@ export type ClientCommand =
       providerInstanceId?: number
       issue?: IssueReference
     }
-  | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, label: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
+  | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, label: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
   | { type: 'session.fork', sessionId: number, turnId: number }
-  | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, text: string, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
+  | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string, text: string, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[], replacesTurnId?: number }
   | { type: 'session.turn.interrupt', sessionId: number }
   | { type: 'session.queue.add', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
@@ -198,7 +200,7 @@ export type InternalCommand =
   | { type: 'thread.queue.advance', sessionId: number }
   | { type: 'thread.compact.idle', sessionId: number, afterTurnId: number }
   | { type: 'thread.queue.hold', sessionId: number }
-  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, path: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
+  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, path: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
   | { type: 'thread.message.assistant.delta', sessionId: number, turnId: number, text: string }
   | { type: 'thread.message.assistant.complete', sessionId: number, turnId: number }
   | { type: 'thread.tool.call.begin', sessionId: number, turnId: number, callId: string, toolName: string, args: unknown }

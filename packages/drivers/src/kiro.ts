@@ -1,5 +1,5 @@
-import type { Driver, ProviderModel } from './types'
-import { createAcpDriver } from './acp'
+import type { Driver, ProviderAgentOption, ProviderModel } from './types'
+import { createAcpDriver, probeKiroConfigTemplate } from './acp'
 import { probeBinary, runQuiet } from './cli-driver'
 
 // CLI arguments and configuration keys follow T3 Code's Kiro ACP v3 adapter
@@ -8,6 +8,8 @@ const binary = 'kiro-cli'
 const defaultModelId = 'default'
 const compactMethod = '_kiro/session/compact'
 const steerMethod = '_session/steer'
+const acpArgs = ['acp', '--agent-engine=v3', '--auth-method=cli']
+const agentConfigId = 'mode'
 const modelListArgs = ['chat', '--list-models', '--format', 'json']
 
 // Capability table from T3 Code at the revision above. See ../T3CODE-LICENSE.md.
@@ -41,7 +43,7 @@ const KIRO_MODEL_EFFORT: Readonly<
 const transport = createAcpDriver({
   kind: 'kiro',
   binary,
-  acpArgs: () => ['acp', '--agent-engine=v3', '--auth-method=cli'],
+  acpArgs: () => acpArgs,
   sessionBehavior: {
     oneTimeAutoApproval: true,
     createUpdateFilter: () => {
@@ -110,6 +112,7 @@ const transport = createAcpDriver({
         return modelDefault(catalog.ok ? readJson(catalog.output) : undefined)
       },
       effortOption: 'effortLevel',
+      agentOption: agentConfigId,
     },
   },
 })
@@ -205,6 +208,28 @@ function modelCatalog(output: string): ProviderModel[] {
   return models
 }
 
+function agentCatalog(template: unknown): ProviderAgentOption[] | undefined {
+  if (!template || typeof template !== 'object' || !('configOptions' in template) || !Array.isArray(template.configOptions)) return
+  const option = template.configOptions.find(option => option?.id === agentConfigId && option.type === 'select')
+  if (!Array.isArray(option?.options)) return
+  const agents = new Map<string, ProviderAgentOption>()
+  const add = (entries: unknown[]) => {
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || !('value' in entry) || typeof entry.value !== 'string') continue
+      const id = entry.value.trim()
+      if (!id || id.length > 200 || agents.has(id)) continue
+      const label = 'name' in entry && typeof entry.name === 'string' ? entry.name.trim() : ''
+      const description = 'description' in entry && typeof entry.description === 'string' ? entry.description.trim() : ''
+      agents.set(id, {
+        id, label: (label || id).slice(0, 200), ...(description ? { description: description.slice(0, 500) } : {}),
+        ...(id === option.currentValue ? { isDefault: true } : {}),
+      })
+    }
+  }
+  for (const entry of option.options) add(Array.isArray(entry?.options) ? entry.options : [entry])
+  if (agents.size) return [...agents.values()]
+}
+
 export const KiroDriver: Driver = {
   ...transport,
   async probe(config, options) {
@@ -221,7 +246,11 @@ export const KiroDriver: Driver = {
     // Listing models while signed out opens a login flow. Probe only after
     // whoami succeeds and expose only the catalog, never identity details.
     if (!options?.includeModels) return installed
-    const available = await runQuiet(executable, modelListArgs, config.home)
-    return { ...installed, models: modelCatalog(available.ok ? available.output : '') }
+    const [available, template] = await Promise.all([
+      runQuiet(executable, modelListArgs, config.home),
+      probeKiroConfigTemplate(executable, acpArgs, config).catch(() => undefined),
+    ])
+    const agents = agentCatalog(template)
+    return { ...installed, models: modelCatalog(available.ok ? available.output : ''), ...(agents ? { agents } : {}) }
   },
 }

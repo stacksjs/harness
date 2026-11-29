@@ -19,7 +19,7 @@
  * CLI's model flag and auth-state reporting.
  */
 
-import type { ApprovalSelection, DriverKind, InputAnswer, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
+import type { ApprovalSelection, DriverKind, InputAnswer, ModelTurnSelection, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
 import { offeredToolApproval } from '@harness/contract'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ResolvedMcpServer, StartTurnInput } from './types'
@@ -242,6 +242,7 @@ interface AcpSessionBehavior {
   modelConfiguration?: {
     defaultModel: (config: DriverConfig) => Promise<string>
     effortOption: string
+    agentOption?: string
   }
   oneTimeAutoApproval?: boolean
   createUpdateFilter?: () => AcpUpdateFilter
@@ -662,15 +663,39 @@ class AcpInstance implements ProviderInstance {
     return this.configOptions.find(option => option.id === 'model' || option.category === 'model')
   }
 
+  async readConfigTemplate(): Promise<unknown> {
+    const timeout = Promise.withResolvers<undefined>()
+    const timer = setTimeout(() => timeout.resolve(undefined), 3500)
+    try {
+      const request = this.ensureProcess().then(() => this.request('_kiro/config/template', {}))
+      return (await Promise.race([request, timeout.promise]))?.result
+    }
+    finally {
+      clearTimeout(timer)
+      await this.stop()
+    }
+  }
+
   private async applyModelSelection(input: StartTurnInput, queue: EventQueue, config: NonNullable<AcpSessionBehavior['modelConfiguration']>): Promise<void> {
-    const selection = input.modelSelection ?? { model: this.config.model ?? 'default', effort: this.config.reasoningEffort }
+    const selection: ModelTurnSelection = input.modelSelection ?? { model: this.config.model ?? 'default', effort: this.config.reasoningEffort }
+    const agent = config.agentOption && this.configOptions.find(option => option.id === config.agentOption)
+    const switchAgent = Boolean(agent && selection.agent && selection.agent !== agent.currentValue
+      && acpOptionOffers(agent, selection.agent))
+    if (agent && selection.agent && switchAgent) {
+      const result = await this.setConfigOption(agent.id, selection.agent)
+      if (queue.closed || this.queue !== queue) return
+      if (result.error) throw new Error(readableAcpError(result.error))
+      // The agent choice can set its own model. Reapply the thread's model,
+      // even if it was already selected before the switch.
+      this.selectedModel = undefined
+    }
     const option = this.modelOption()
     const currentModel = this.selectedModel ?? option?.currentValue
     const useDefault = selection.model === 'default'
-    if (useDefault && currentModel === undefined) return
+    if (useDefault && currentModel === undefined && !switchAgent) return
     const model = useDefault ? await (this.defaultModel ??= config.defaultModel(this.config)) : selection.model
     if (queue.closed || this.queue !== queue) return
-    if (model !== currentModel) {
+    if (switchAgent || model !== currentModel) {
       const result = await this.setConfigOption(option?.id ?? 'model', model)
       if (queue.closed || this.queue !== queue) return
       if (result.error) throw new Error(readableAcpError(result.error))
@@ -684,9 +709,7 @@ class AcpInstance implements ProviderInstance {
     while (!queue.closed && this.queue === queue) {
       const option = this.configOptions.find(option => option.id === config.effortOption)
       if (this.modelOption()?.currentValue === model && option) {
-        const supportsEffort = Array.isArray(option.options) && option.options.some(choice =>
-          choice?.value === selection.effort || (Array.isArray(choice?.options) && choice.options.some(item => item?.value === selection.effort)))
-        if (supportsEffort && option.currentValue !== selection.effort)
+        if (acpOptionOffers(option, selection.effort) && option.currentValue !== selection.effort)
           await this.setConfigOption(config.effortOption, selection.effort)
         return
       }
@@ -959,6 +982,15 @@ class AcpInstance implements ProviderInstance {
     this.pending.clear()
     child?.kill()
   }
+}
+
+function acpOptionOffers(option: AcpSelectOption, value: string): boolean {
+  return Array.isArray(option.options) && option.options.some(choice =>
+    choice?.value === value || (Array.isArray(choice?.options) && choice.options.some(item => item?.value === value)))
+}
+
+export function probeKiroConfigTemplate(binary: string, args: string[], config: DriverConfig): Promise<unknown> {
+  return new AcpInstance(binary, args, { ...config, workspacePath: process.cwd() }, {}).readConfigTemplate()
 }
 
 /**
