@@ -315,6 +315,7 @@ export class ProviderRuntime {
     if (!session || turn?.id !== turnId || turn.status !== 'running') return
     const compaction = turn.compaction === true
     const promptText = textWithTerminalExcerpts(text, turn.terminalExcerpts)
+    const attachments = turn.attachments
 
     if (!this.options.engine.current.workspaces.get(session.workspaceId)?.trusted) {
       await this.emit({ type: 'thread.error', sessionId, turnId, message: 'Trust this workspace before sending a message.' })
@@ -349,14 +350,15 @@ export class ProviderRuntime {
           usedTokens: saved?.usage.usedTokens ?? estimateNativeContext(turns, returning.throughTurnId),
           ...(maxTokens === undefined ? {} : { maxTokens }),
         } : undefined
+        const request = { text: promptText, attachments }
         try {
-          history = historicalContext(turns, handoff.afterTurnId, promptText, returning?.throughTurnId, occupancy)
+          history = historicalContext(turns, handoff.afterTurnId, request, returning?.throughTurnId, occupancy)
         }
         catch (error) {
           if (!returning || !(error instanceof HandoffCapacityError)) throw error
           // The existing conversation cannot hold the delta. Rebuild context
           // for the same model in a fresh provider thread before dispatching.
-          history = historicalContext(turns, handoff.afterTurnId, promptText, 0, { usedTokens: 0, maxTokens })
+          history = historicalContext(turns, handoff.afterTurnId, request, 0, { usedTokens: 0, maxTokens })
           returning = undefined
         }
         // A failed handoff can have bound a native session and consumed some
@@ -407,7 +409,6 @@ export class ProviderRuntime {
       const claudeConversation = session.driverKind === 'claude' ? returning ?? providerConversation(session) : undefined
       const resumeSessionAt = providerSessionId && claudeConversation?.providerSessionId === providerSessionId ? claudeConversation.resumeSessionAt : undefined
       const claudeResume = resumeSessionAt ? { ...forkResume, resumeSessionAt } : forkResume
-      const attachments = session.turns.at(-1)?.attachments
       const nativeImages: string[] = []
       const acpImages: NonNullable<StartTurnInput['acpImages']> = []
       const fileReferences: string[] = []

@@ -1,4 +1,4 @@
-import type { ProviderContextUsage } from '@harness/contract'
+import type { ComposerAttachment, ProviderContextUsage } from '@harness/contract'
 import type { HistoricalContext } from '@harness/drivers'
 import type { TurnState } from '@harness/engine'
 import { textWithTerminalExcerpts } from '@harness/contract'
@@ -10,11 +10,18 @@ interface HistoricalItem {
   status?: TurnState['status']
 }
 
-const historyLimit = 16_000
+const defaultHistoryLimit = 16_000
+const maxHistoryBytes = 64_000
 const defaultContextWindow = 128_000
+
+function historyLimit(): number {
+  const configured = Number(process.env.HARNESS_CONTEXT_HANDOFF_TOKEN_CAP?.trim() || defaultHistoryLimit)
+  return Number.isSafeInteger(configured) ? Math.max(1_024, Math.min(maxHistoryBytes, configured)) : defaultHistoryLimit
+}
+
 export class HandoffCapacityError extends Error {
   constructor() {
-    super('This message leaves too little room for the provider handoff. Shorten the message and try again.')
+    super('This message leaves too little room for the provider handoff. Shorten the message, remove attachments, or select a model with a larger context window.')
   }
 }
 
@@ -35,7 +42,13 @@ function responseItem(role: 'user' | 'assistant', text: string): HistoricalConte
 }
 
 /** Keep prior messages attributable and separate from the new request. */
-export function historicalContext(turns: readonly TurnState[], beforeTurn: number, text: string, throughTurn = 0, usage?: ProviderContextUsage): HistoricalContext | undefined {
+export function historicalContext(
+  turns: readonly TurnState[],
+  beforeTurn: number,
+  request: { text: string, attachments?: readonly ComposerAttachment[] },
+  throughTurn = 0,
+  usage?: ProviderContextUsage,
+): HistoricalContext | undefined {
   const items: HistoricalItem[] = []
   for (const turn of turns) {
     if (turn.id > beforeTurn) break
@@ -54,7 +67,9 @@ export function historicalContext(turns: readonly TurnState[], beforeTurn: numbe
   const separator = '\n\nNew user request:\n'
   const window = usage?.maxTokens ?? defaultContextWindow
   const workReserve = Math.min(Math.max(16_000, Math.ceil(window / 4)), Math.ceil(window / 2))
-  const available = Math.min(historyLimit, window - (usage?.usedTokens ?? 0) - workReserve - Buffer.byteLength(JSON.stringify(text)))
+  const attachments = request.attachments?.reduce((tokens, file) => tokens + (file.image ? 8_192 : 4_096), 0) ?? 0
+  const current = Buffer.byteLength(JSON.stringify(request.text)) + attachments
+  const available = Math.min(historyLimit(), window - (usage?.usedTokens ?? 0) - workReserve - current)
   const overheadText = `${prefix}${items.length} historical items omitted.`
   const overhead = Math.max(Buffer.byteLength(`${overheadText}\n[]${separator}`), Buffer.byteLength(JSON.stringify([responseItem('user', overheadText)])))
   if (available < overhead) throw new HandoffCapacityError()
@@ -63,7 +78,7 @@ export function historicalContext(turns: readonly TurnState[], beforeTurn: numbe
   let remaining = available - overhead
   const include = (index: number) => {
     const item = items[index]
-    if (!item || Buffer.byteLength(item.text) > remaining) return
+    if (!item || selected.has(index) || Buffer.byteLength(item.text) > remaining) return
     const inline = JSON.stringify(item)
     const native = responseItem(item.role === 'user' ? 'user' : 'assistant', inline)
     const size = Math.max(Buffer.byteLength(inline), Buffer.byteLength(JSON.stringify(native))) + 1
@@ -71,13 +86,15 @@ export function historicalContext(turns: readonly TurnState[], beforeTurn: numbe
     selected.set(index, { inline, native })
     remaining -= size
   }
-  include(0)
-  for (let index = items.length - 1; index > 0; index--) include(index)
+  include(items.findLastIndex(item => item.role === 'user'))
+  include(items.findLastIndex(item => item.role === 'assistant'))
+  include(items.findIndex(item => item.role === 'user'))
+  for (let index = items.length - 1; index >= 0; index--) include(index)
   if (!selected.size && throughTurn) throw new HandoffCapacityError()
   const messages = [...selected.entries()].sort(([left], [right]) => left - right).map(([, message]) => message)
   const description = `${prefix}${items.length - selected.size} historical items omitted.`
   return {
     items: [responseItem('user', description), ...messages.map(message => message.native)],
-    inlinePrompt: `${description}\n[${messages.map(message => message.inline).join(',')}]${separator}${text}`,
+    inlinePrompt: `${description}\n[${messages.map(message => message.inline).join(',')}]${separator}${request.text}`,
   }
 }
