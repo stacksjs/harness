@@ -999,6 +999,23 @@ try {
   await touch.waitForFunction(() => document.querySelector('[data-terminal-screen]')?.textContent?.split('\n').some(row => row.trim() === 'touch-24'))
   check('touch terminal Return runs the edited line and keeps keyboard focus', await input.evaluate(element => element === document.activeElement))
   await capture('terminal-touch-keyboard-open', touch)
+  await touch.keyboard.insertText('echo repeated-backspaceXY')
+  for (let i = 0; i < 2; i++) {
+    await input.evaluate(element => {
+      const input = element as HTMLTextAreaElement
+      input.value = ''
+      input.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true }))
+      // Emulate the native caret update after the input listener returns.
+      input.setSelectionRange(0, 0)
+    })
+    await touch.waitForFunction(() => {
+      const input = document.querySelector<HTMLTextAreaElement>('[data-terminal-keyboard-input]')
+      return input?.value === ' ' && input.selectionStart === 1
+    })
+  }
+  check('repeated software Backspace restores the placeholder caret', true)
+  await enter.tap()
+  await touch.waitForFunction(() => document.querySelector('[data-terminal-screen]')?.textContent?.split('\n').some(row => row.trim() === 'repeated-backspace'))
   await keyboard.tap()
   check('closing the touch keyboard restores terminal scrollback focus', !await enter.isVisible()
     && await touch.locator('[data-terminal-host]').evaluate(element => element === document.activeElement))

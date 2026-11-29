@@ -8323,7 +8323,14 @@ defineClientPayload({
     const text = input.value.startsWith(' ') ? input.value.slice(1) : input.value
     input.value = ' '
     input.setSelectionRange(1, 1)
-    if (event.inputType === 'deleteContentBackward') terminalKeyboardSend('\x7f')
+    if (event.inputType === 'deleteContentBackward') {
+      terminalKeyboardSend('\x7f')
+      // Android can apply its native caret update after the input handler.
+      // Leave the caret after the placeholder so the next Backspace can fire.
+      useTimeout(() => {
+        if (terminalKeyboardOpen() && input === input.ownerDocument.activeElement && input.value === ' ') input.setSelectionRange(1, 1)
+      }, 0)
+    }
     else if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') terminalKeyboardSend('\r')
     else if (event.inputType === 'insertFromPaste') {
       const tab = activeTerminalTab()
