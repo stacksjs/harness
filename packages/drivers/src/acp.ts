@@ -22,7 +22,7 @@
 import type { ApprovalSelection, DriverKind, InputAnswer, ToolApprovalChoice } from '@harness/contract'
 import { offeredToolApproval } from '@harness/contract'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import type { Driver, DriverConfig, ProbeResult, ProviderEvent, ProviderInstance, ResolvedMcpServer, StartTurnInput } from './types'
+import type { Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, ResolvedMcpServer, StartTurnInput } from './types'
 import { spawn } from 'node:child_process'
 import { probeBinary, runQuiet } from './cli-driver'
 import { createLineReader } from './codex'
@@ -247,11 +247,23 @@ interface AcpSessionBehavior {
     method: string
     advertised: (result: Frame['result']) => boolean
   }
+  fork?: {
+    advertised: (result: Frame['result']) => boolean
+    turnId: (update: AcpUpdate) => string | undefined
+    metadata: (turnId: string) => Record<string, unknown>
+  }
+}
+
+interface AcpUpdate {
+  sessionUpdate?: string
+  toolCallId?: string
+  status?: string
+  _meta?: unknown
 }
 
 type AcpUpdateFilter = (params?: {
   sessionId?: string
-  update?: { sessionUpdate?: string, toolCallId?: string, status?: string, _meta?: unknown }
+  update?: AcpUpdate
 }) => boolean
 
 interface AcpSelectOption {
@@ -264,6 +276,7 @@ interface AcpSelectOption {
 
 class AcpInstance implements ProviderInstance {
   readonly compact?: ProviderInstance['compact']
+  readonly fork?: ProviderInstance['fork']
   private child: ChildProcessWithoutNullStreams | null = null
   private nextId = 0
   private readonly pending = new Map<number | string, (frame: Frame) => void>()
@@ -278,6 +291,8 @@ class AcpInstance implements ProviderInstance {
   private defaultModel: Promise<string> | undefined
   private compactionSupported = false
   private compacting = false
+  private forkSupported = false
+  private activePrompt?: { queue: EventQueue, providerTurnId?: string }
   private queue: EventQueue | null = null
   /**
    * `session/load` replays the whole conversation as `session/update`
@@ -299,6 +314,8 @@ class AcpInstance implements ProviderInstance {
         return this.runOperation(queue => this.runCompaction(providerSessionId, compaction.method, queue))
       }
     }
+    const fork = behavior.fork
+    if (fork) this.fork = input => this.forkConversation(input, fork)
   }
 
   private async ensureProcess(): Promise<void> {
@@ -334,6 +351,7 @@ class AcpInstance implements ProviderInstance {
       this.sessionId = null
       this.sessionConfigured = false
       this.compactionSupported = false
+      this.forkSupported = false
       this.inputs.clear()
       this.permissions.clear()
       const error = { message }
@@ -351,8 +369,10 @@ class AcpInstance implements ProviderInstance {
     const initialized = await this.request('initialize', initializeParams())
     if (initialized.error)
       throw new Error(readableAcpError(initialized.error))
-    if (this.child === child)
+    if (this.child === child) {
       this.compactionSupported = this.behavior.compaction?.advertised(initialized.result) ?? false
+      this.forkSupported = this.behavior.fork?.advertised(initialized.result) ?? false
+    }
   }
 
   private onLine(line: string, shouldIgnoreUpdate?: AcpUpdateFilter): void {
@@ -448,6 +468,9 @@ class AcpInstance implements ProviderInstance {
     // Internal tool calls can start during replay and finish during a new turn.
     if (shouldIgnoreUpdate?.(frame.params)) return
     if (this.replaying || this.compacting) return
+    const prompt = this.activePrompt
+    if (prompt && this.queue === prompt.queue && !prompt.queue.closed && frame.params?.sessionId === this.sessionId && update)
+      prompt.providerTurnId ??= this.behavior.fork?.turnId(update)
     for (const event of translateUpdate(update)) this.queue?.push(event)
   }
 
@@ -581,6 +604,25 @@ class AcpInstance implements ProviderInstance {
     queue.finish({ type: 'turn-complete', tokensIn: 0, tokensOut: 0, costMicros: 0, contextCompacted: true })
   }
 
+  private async forkConversation(input: ForkInput, fork: NonNullable<AcpSessionBehavior['fork']>): Promise<ForkResult | null> {
+    if (!input.providerTurnId) return null
+    await this.ensureProcess()
+    if (!this.forkSupported) return null
+
+    const result = await this.request('session/fork', {
+      sessionId: input.providerSessionId,
+      cwd: this.config.workspacePath,
+      mcpServers: mcpServersParam(this.config.mcpServers),
+      _meta: fork.metadata(input.providerTurnId),
+    })
+    if (result.error?.code === -32601) return null
+    if (result.error) throw new Error(readableAcpError(result.error))
+    const providerSessionId = result.result?.sessionId
+    if (typeof providerSessionId !== 'string' || !providerSessionId || providerSessionId === input.providerSessionId)
+      throw new Error('The agent did not create a separate conversation for this fork.')
+    return { providerSessionId }
+  }
+
   private async run(input: StartTurnInput, queue: EventQueue): Promise<void> {
     await this.ensureProcess()
     if (queue.closed || this.queue !== queue) return
@@ -638,16 +680,22 @@ class AcpInstance implements ProviderInstance {
       }
       if (queue.closed || this.queue !== queue) return
     }
+    const prompt: NonNullable<AcpInstance['activePrompt']> = { queue }
+    this.activePrompt = prompt
     const done = await this.request('session/prompt', {
       sessionId: this.sessionId,
       prompt: [{ type: 'text', text: input.text }],
     })
+    if (this.activePrompt === prompt) this.activePrompt = undefined
     this.cancelInputs()
     if (done.error) {
       queue.finish({ type: 'error', message: readableAcpError(done.error) })
       return
     }
-    queue.finish(terminalOf(done.result))
+    const terminal = terminalOf(done.result)
+    if (terminal.type === 'turn-complete' && done.result?.stopReason === 'end_turn' && prompt.providerTurnId)
+      terminal.providerTurnId = prompt.providerTurnId
+    queue.finish(terminal)
   }
 
   async interrupt(): Promise<void> {
@@ -707,6 +755,8 @@ class AcpInstance implements ProviderInstance {
     this.compactionSupported = false
     this.compacting = false
     this.configuringModel = false
+    this.forkSupported = false
+    this.activePrompt = undefined
     for (const resolve of this.pending.values()) resolve({ error: { message: 'The agent stopped.' } })
     this.pending.clear()
     child?.kill()

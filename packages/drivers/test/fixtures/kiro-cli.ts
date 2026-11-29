@@ -1,5 +1,5 @@
 export const kiroCliFixture = `
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -27,8 +27,12 @@ else if (args === 'chat --list-models --format json') {
 }
 else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
   const send = value => console.log(JSON.stringify({ jsonrpc: '2.0', ...value }))
-  const sessionId = account.scratchRoot && process.cwd().startsWith(account.scratchRoot)
+  const originalId = account.scratchRoot && process.cwd().startsWith(account.scratchRoot)
     ? 'kiro-native-scratch' : 'kiro-native-fixture'
+  let sessionId = originalId
+  const historyPath = join(home, 'native-history.json')
+  const readHistories = () => existsSync(historyPath) ? JSON.parse(readFileSync(historyPath, 'utf8')) : {}
+  const persist = histories => writeFileSync(historyPath, JSON.stringify(histories))
   const chunk = text => send({ method: 'session/update', params: { sessionId, update: {
     sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
   } } })
@@ -52,7 +56,8 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
     record(frame)
     if (method === 'initialize') {
       const extensionMethods = account.compaction ? ['_kiro/session/compact'] : []
-      send({ id, result: { protocolVersion: 1, agentCapabilities: { _meta: { kiro: { extensionMethods } } } } })
+      const sessionCapabilities = account.fork ? { fork: { _meta: { kiro: { messageId: true } } } } : {}
+      send({ id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities, _meta: { kiro: { extensionMethods } } } } })
     }
     else if (method === 'session/new') {
       if (account.cloudConfig) {
@@ -64,11 +69,25 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       }
       send({ id, result: { sessionId, ...(account.reasoning ? { configOptions: configOptions() } : {}) } })
     }
-    else if (method === 'session/load' && params.sessionId === sessionId) {
+    else if (method === 'session/load' && (params.sessionId === originalId || Object.hasOwn(readHistories(), params.sessionId))) {
+      sessionId = params.sessionId
       chunk('history already shown')
       send({ id, result: {} })
     }
     else if (method === 'session/load') send({ id, error: { code: -32602, message: 'Unknown conversation' } })
+    else if (method === 'session/fork') {
+      const histories = readHistories()
+      const history = histories[params.sessionId]
+      const boundary = history?.findIndex(turn => turn.id === params._meta?.kiro?.messageId)
+      if (boundary === undefined || boundary < 0) {
+        send({ id, error: { code: -32602, message: 'Unknown fork boundary' } })
+        return
+      }
+      const forkId = 'kiro-native-fork'
+      histories[forkId] = history.slice(0, boundary + 1)
+      persist(histories)
+      send({ id, result: { sessionId: forkId } })
+    }
     else if (method === 'session/set_config_option') {
       if (account.reasoning && params.configId === 'model') {
         send({ id, result: {} })
@@ -92,6 +111,23 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       if (account.compaction !== 'wait') send({ id, result: { success: account.compaction === 'confirmed' } })
     }
     else if (method === 'session/prompt') {
+      if (account.fork) {
+        const histories = readHistories()
+        const history = histories[sessionId] ??= []
+        if (params.prompt[0].text === 'Recall fork context.')
+          chunk('Native history: ' + history.map(turn => turn.text).join(' / '))
+        const update = (sessionUpdate, fields) => send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } })
+        if (history.length) {
+          update('agent_message_chunk', {
+            content: { type: 'text', text: 'late duplicate from native replay' },
+            _meta: { kiro: { replay: true } },
+          })
+        }
+        const userMessageId = sessionId + '-turn-' + (history.length + 1)
+        history.push({ id: userMessageId, text: params.prompt[0].text })
+        persist(histories)
+        update('session_info_update', { _meta: { kiro: { kind: 'user_message_id_assigned', userMessageId } } })
+      }
       if (account.cloudConfig) {
         const toolUpdate = update => send({ method: 'session/update', params: { sessionId, update: {
           toolCallId: 'fixture-tool', ...update,
@@ -110,7 +146,7 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
         } })
       }
       else {
-        chunk('ok')
+        if (params.prompt[0]?.text !== 'Recall fork context.') chunk('ok')
         success(id)
       }
     }

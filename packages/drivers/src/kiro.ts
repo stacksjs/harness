@@ -49,11 +49,12 @@ const transport = createAcpDriver({
       const cloudConfigCalls = new Set<string>()
       return (params) => {
         const update = params?.update
+        const metadata = update?._meta as { kiro?: { replay?: unknown, toolId?: unknown } } | undefined
+        if (metadata?.kiro?.replay === true) return true
         if (!params?.sessionId || !update?.toolCallId) return false
         const type = update.sessionUpdate
         if (type !== 'tool_call' && type !== 'tool_call_update' && type !== 'tool_call_content_chunk') return false
         const key = JSON.stringify([params.sessionId, update.toolCallId])
-        const metadata = update._meta as { kiro?: { toolId?: unknown } } | undefined
         if (type === 'tool_call' && metadata?.kiro?.toolId === 'fetch_cloud_config')
           cloudConfigCalls.add(key)
         if (!cloudConfigCalls.has(key)) return false
@@ -68,6 +69,17 @@ const transport = createAcpDriver({
         const extensions = result?.agentCapabilities?._meta?.kiro?.extensionMethods
         return Array.isArray(extensions) && extensions.includes(compactMethod)
       },
+    },
+    fork: {
+      advertised: result => result?.agentCapabilities?.sessionCapabilities?.fork?._meta?.kiro?.messageId === true,
+      turnId: (update) => {
+        if (update.sessionUpdate !== 'session_info_update') return undefined
+        const metadata = update._meta as { kiro?: { kind?: unknown, userMessageId?: unknown } } | undefined
+        const kiro = metadata?.kiro
+        return kiro?.kind === 'user_message_id_assigned' && typeof kiro.userMessageId === 'string'
+          ? kiro.userMessageId : undefined
+      },
+      metadata: messageId => ({ kiro: { messageId } }),
     },
     configure: config => [{ configId: 'autopilot', value: config.autoApprove ? 'on' : 'off' }],
     modelConfiguration: {

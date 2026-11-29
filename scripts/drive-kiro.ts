@@ -1,7 +1,7 @@
 /**
  * Kiro browser parity using a scripted CLI over the real ACP wire.
  *
- * HARNESS_SCREENSHOT_DIR=/tmp/harness-kiro bun --config=/dev/null scripts/drive-kiro-reasoning.ts
+ * HARNESS_SCREENSHOT_DIR=/tmp/harness-kiro bun --config=/dev/null scripts/drive-kiro.ts
  * Set HARNESS_BROWSER=webkit to use the installed Playwright WebKit build.
  */
 import { Database } from 'bun:sqlite'
@@ -37,6 +37,7 @@ writeFileSync(join(defaultHome, 'account.json'), JSON.stringify('signed-out'))
 writeFileSync(join(readyHome, 'account.json'), JSON.stringify({
   default_model: 'auto',
   reasoning: 'accept',
+  fork: true,
   scratchRoot: scratchDirectory,
   models: [{ model_id: 'auto', model_name: 'Auto' }, { model_id: 'claude-opus-5.5', model_name: 'Fixture Opus' }, { model_id: 'claude-sonnet-5.5', model_name: 'Fixture Sonnet' }],
 }))
@@ -156,6 +157,42 @@ try {
     ['autopilot', 'off'], ['model', 'claude-opus-5.5'], ['effortLevel', 'high'], ['model', 'claude-sonnet-5.5'], ['effortLevel', 'xhigh'],
     ['autopilot', 'off'], ['model', 'claude-sonnet-5.5'], ['effortLevel', 'xhigh'], ['model', 'auto'],
   ])
+  assert.equal(await page.getByText('late duplicate from native replay').count(), 0)
+  await page.locator('[data-fork-response]:visible').first().click()
+  await page.waitForURL(url => /^\/s\/\d+$/u.test(url.pathname) && url.pathname !== '/s/' + sessionId)
+  const forkId = Number(new URL(page.url()).pathname.slice(3))
+  await page.locator('[data-response]').getByText('once', { exact: true }).waitFor()
+  assert.equal(await page.getByText('Run the queued model next.', { exact: true }).count(), 0)
+  await send.waitFor({ state: 'hidden' })
+  for (let attempt = 0; attempt < 120 && host.engine.current.sessions.get(forkId)?.fork?.state === 'pending'; attempt++)
+    await Bun.sleep(25)
+  assert.equal(host.engine.current.sessions.get(forkId)?.providerSessionId, 'kiro-native-fork')
+  host.stop()
+  host = await serve({ port: 0, ...hostOptions })
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + forkId)
+  await draft.fill('Recall fork context.')
+  await send.click()
+  await page.getByText('Native history: approve once', { exact: true }).waitFor()
+  assert.equal(await page.locator('[data-model-picker-label]').textContent(), 'Kiro default')
+  assert.equal(host.engine.current.sessions.get(forkId)?.turns.length, 2)
+  assert.equal(host.engine.current.sessions.get(forkId)?.providerInstanceId, accountId)
+  assert.equal(host.engine.current.sessions.get(sessionId)?.turns.length, 4)
+  await shot('kiro-native-fork-phone')
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await shot('kiro-native-fork-desktop')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + sessionId)
+  await draft.fill('Recall fork context.')
+  await send.click()
+  await page.getByText('Native history: approve once / Run the queued model next. / Continue after restarting the host. / Return to the account default.', { exact: true }).waitFor()
+  assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, 'kiro-native-fixture')
+  assert.equal(host.engine.current.sessions.get(forkId)?.turns.length, 2)
+  const forkWire = readFileSync(join(readyHome, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(forkWire.filter(entry => entry.method === 'session/fork').map(entry => [entry.params.sessionId, entry.params._meta.kiro.messageId]), [
+    ['kiro-native-fixture', 'kiro-native-fixture-turn-1'],
+  ])
+  assert.equal(forkWire.filter(entry => entry.method === 'session/load' && entry.params.sessionId === 'kiro-native-fork').length, 1)
+  assert.equal(forkWire.filter(entry => entry.method === 'session/new').length, 1)
   await page.goto('http://127.0.0.1:' + host.server.port + '/?profile=' + profile + '&project=none')
   await choose('Fixture Opus', 'High')
   await shot('reasoning-projectless-account')
@@ -186,7 +223,7 @@ try {
   if (captureDirectory) await touch.screenshot({ path: join(captureDirectory, 'reasoning-picker-touch-360.png'), animations: 'disabled' })
   await touch.close()
   assert.deepEqual(errors, [])
-  console.log('KIRO REASONING PASS', browserName, 'queued model change, late ACP options, same native session, account default and projectless account')
+  console.log('KIRO PARITY PASS', browserName, 'reasoning, account default, native fork and projectless account')
 }
 finally {
   await browser.close()

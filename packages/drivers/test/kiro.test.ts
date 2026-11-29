@@ -77,6 +77,54 @@ it('keeps Identity Center account setup out of the transcript and preserves ordi
   }
 })
 
+it('forks at the selected Kiro response and ignores late native history replay', async () => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, fork: true })
+  const source = await KiroDriver.create(config)
+  const fork = await KiroDriver.create(config)
+  const reopened = await KiroDriver.create(config)
+  try {
+    const first = await collect(source.startTurn({ text: 'First prompt' }))
+    const second = await collect(source.startTurn({ text: 'Later prompt' }))
+    expect(first.at(-1)).toMatchObject({ type: 'turn-complete', providerTurnId: 'kiro-native-fixture-turn-1' })
+    expect(second.map(event => event.type)).toEqual(['assistant-delta', 'turn-complete'])
+    expect(second.at(-1)).toMatchObject({ type: 'turn-complete', providerTurnId: 'kiro-native-fixture-turn-2' })
+    const target = { providerSessionId: 'kiro-native-fixture', providerTurnId: 'kiro-native-fixture-turn-1', prompt: 'First prompt', response: 'ok' }
+    expect(await fork.fork!(target)).toEqual({ providerSessionId: 'kiro-native-fork' })
+    const continuation = await collect(reopened.startTurn({ text: 'Recall fork context.', providerSessionId: 'kiro-native-fork', requireResume: true }))
+    expect(continuation).toMatchObject([
+      { type: 'assistant-delta', text: 'Native history: First prompt' },
+      { type: 'turn-complete', providerTurnId: 'kiro-native-fork-turn-2' },
+    ])
+    const frames = calls(config.home)
+    expect(frames.find(entry => entry.method === 'session/fork').params).toEqual({
+      sessionId: target.providerSessionId,
+      cwd: config.workspacePath,
+      mcpServers: [],
+      _meta: { kiro: { messageId: target.providerTurnId } },
+    })
+    expect(frames.filter(entry => entry.method === 'session/new')).toHaveLength(1)
+  }
+  finally {
+    await Promise.all([source.stop(), fork.stop(), reopened.stop()])
+    cli.cleanup()
+  }
+})
+
+it('uses portable history when Kiro does not advertise the message boundary', async () => {
+  const cli = testCli()
+  const config = cli.home('account', available)
+  const fork = await KiroDriver.create(config)
+  try {
+    expect(await fork.fork!({ providerSessionId: 'kiro-native-fixture', providerTurnId: 'unavailable', prompt: 'Earlier', response: 'ok' })).toBeNull()
+    expect(calls(config.home).some(entry => entry.method === 'session/fork')).toBe(false)
+  }
+  finally {
+    await fork.stop()
+    cli.cleanup()
+  }
+})
+
 it('lists reasoning for known non-default models only', async () => {
   const cli = testCli()
   try {

@@ -4278,8 +4278,10 @@ defineClientPayload({
     const model = selectedDraftModel()
     const effort = draftEffort()
     const speed = model?.speedTiers.find(tier => tier.id === draftSpeed())?.name
+    const modelId = draftModel()
+    const fallbackName = draftIsKiro() && modelId === 'default' ? 'Kiro default' : modelId
     return model ? [model.name, effort ? pickerEffortLabel(effort) : '', speed].filter(Boolean).join(' · ')
-      : draftModel() ? [draftModel(), effort ? pickerEffortLabel(effort) : '', draftSpeed()].filter(Boolean).join(' · ')
+      : fallbackName ? [fallbackName, effort ? pickerEffortLabel(effort) : '', draftSpeed()].filter(Boolean).join(' · ')
         : selectedDraftAccount()?.name || DRIVER_LABELS[draftProvider().split(':')[0]]
   })
 

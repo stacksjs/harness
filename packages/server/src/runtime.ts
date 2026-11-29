@@ -381,8 +381,8 @@ export class ProviderRuntime {
         throw new Error('Trust this workspace before sending a message.')
       const nativeHistory = running.instance.acceptsHistoricalContext ? history : undefined
       const providerSessionId = running.providerSessionId ?? (session.providerSessionId || undefined)
-      const claudeFork = session.driverKind === 'claude' && Boolean(providerSessionId && session.fork?.nativeSessionId === providerSessionId)
-      const forkResume = claudeFork && session.worktreePath ? { forkAcrossWorktrees: true as const } : undefined
+      const nativeFork = Boolean(providerSessionId && session.fork?.nativeSessionId === providerSessionId)
+      const forkResume = nativeFork && session.driverKind === 'claude' && session.worktreePath ? { forkAcrossWorktrees: true as const } : undefined
       const claudeConversation = session.driverKind === 'claude' ? returning ?? providerConversation(session) : undefined
       const resumeSessionAt = providerSessionId && claudeConversation?.providerSessionId === providerSessionId ? claudeConversation.resumeSessionAt : undefined
       const claudeResume = resumeSessionAt ? { ...forkResume, resumeSessionAt } : forkResume
@@ -407,7 +407,7 @@ export class ProviderRuntime {
         // undefined, so an empty string must not be passed through as a resume
         // target.
         providerSessionId,
-        ...(returning || claudeFork || resumeSessionAt ? { requireResume: true } : {}),
+        ...(returning || nativeFork || resumeSessionAt ? { requireResume: true } : {}),
         ...claudeResume,
       })
       if (!events) throw new Error('This provider does not support manual compaction in Harness.')

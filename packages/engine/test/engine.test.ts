@@ -205,6 +205,31 @@ describe('Engine — the M1 exit criterion', () => {
     expect(current.followUps.entries).toEqual([])
   })
 
+  it('keeps Kiro fork boundaries scoped to the session that reported their IDs', async () => {
+    const { engine, store } = await bootedEngine()
+    const { workspaceId } = await withWorkspace(engine)
+    const create = envelope({ type: 'session.create', workspaceId, driverKind: 'kiro' })
+    const sessionId = derivedId(create.id)
+    await engine.dispatch(create)
+    await engine.dispatchInternal(envelope({ type: 'thread.session.set', sessionId, providerSessionId: 'kiro-source' }))
+    await engine.dispatch(envelope({ type: 'session.turn.start', sessionId, text: 'First' }))
+    await engine.dispatchInternal(envelope({ type: 'thread.message.assistant.delta', sessionId, turnId: 1, text: 'Reply' }))
+    await engine.dispatchInternal(envelope({ type: 'thread.turn.complete', sessionId, turnId: 1, tokensIn: 0, tokensOut: 0, cost: 0, providerTurnId: 'source-message' }))
+    const firstFork = envelope({ type: 'session.fork', sessionId, turnId: 1 })
+    const forkId = derivedId(firstFork.id)
+    await engine.dispatch(firstFork)
+    expect(engine.current.sessions.get(forkId)?.fork?.providerSessionId).toBe('kiro-source')
+    await engine.dispatchInternal(envelope({ type: 'thread.fork.finished', sessionId: forkId, providerSessionId: 'kiro-fork' }))
+
+    const restarted = new Engine({ store, reducer: reduce })
+    await restarted.hydrate()
+    expect(restarted.current.sessions.get(sessionId)?.turns[0]?.nativeFork?.providerSessionId).toBe('kiro-source')
+    expect(restarted.current.sessions.get(forkId)?.turns[0]?.nativeFork).toBeUndefined()
+    const nested = envelope({ type: 'session.fork', sessionId: forkId, turnId: 1 })
+    await restarted.dispatch(nested)
+    expect(restarted.current.sessions.get(derivedId(nested.id))?.fork?.providerSessionId).toBeUndefined()
+  })
+
   it('replays Kiro reasoning, applies a queued selection and clears it on the provider default', async () => {
     const { engine, store } = await bootedEngine()
     const { workspaceId } = await withWorkspace(engine)
