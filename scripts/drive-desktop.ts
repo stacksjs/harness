@@ -185,6 +185,24 @@ try {
     return proof?.[1] ?? ''
   }, 'the terminal command output')
   if (shell === 'den' && basename(executablePath) !== 'den') throw new Error('The terminal command ran under ' + executablePath)
+  run(helper, ['foreground', owner])
+  execFileSync('/usr/bin/osascript', {
+    input: [
+      'tell application "System Events"',
+      'keystroke ' + JSON.stringify('echo AXB > fd.txt'),
+      'repeat ' + 'XB > fd.txt'.length + ' times',
+      'key code 123',
+      'end repeat',
+      'key code 117',
+      'end tell',
+    ].join('\n'),
+    timeout: 15_000,
+  })
+  run(helper, ['enter', owner])
+  const deleteMarker = join(projectDir, 'fd.txt')
+  await waitFor(() => existsSync(deleteMarker) && readFileSync(deleteMarker, 'utf8').trim() === 'AB',
+    'Forward Delete to remove the character under the cursor')
+  console.log('Forward Delete removed the character under the cursor in Craft.')
   capture(windowId, 'craft-terminal.png')
 
   typeCommand(owner, 'cd retained && cat ../history-proof.txt && stty size > ../size-before.txt')

@@ -76,6 +76,12 @@ try {
   }
 
   await pane.focus()
+  await page.keyboard.type("printf 'FORWARD_DELETE_%s\\n' AXB")
+  await pane.press('ArrowLeft')
+  await pane.press('ArrowLeft')
+  await pane.press('Delete')
+  await pane.press('Enter')
+  await content.filter({ hasText: 'FORWARD_DELETE_AB' }).waitFor()
   await page.keyboard.type('export HARNESS_FONT_FIXTURE=preserved')
   await pane.press('Enter')
   const before = await measure('BEFORE_FONT')

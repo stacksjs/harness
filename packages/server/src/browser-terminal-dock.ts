@@ -60,7 +60,7 @@ const terminalHistory = { scrollback: 5000, scrollbackBytes: 8 * 1024 * 1024 }
 const keys: Record<string, string> = {
   Enter: '\r', Backspace: '\x7F', Tab: '\t', Escape: '\x1B',
   ArrowUp: '\x1B[A', ArrowDown: '\x1B[B', ArrowRight: '\x1B[C', ArrowLeft: '\x1B[D',
-  Home: '\x1B[H', End: '\x1B[F', PageUp: '\x1B[5~', PageDown: '\x1B[6~',
+  Delete: '\x1B[3~', Home: '\x1B[H', End: '\x1B[F', PageUp: '\x1B[5~', PageDown: '\x1B[6~',
 }
 const navigationCodes: Record<string, string> = { Home: '1H', End: '1F', PageUp: '5~', PageDown: '6~' }
 
