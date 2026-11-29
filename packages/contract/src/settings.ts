@@ -99,7 +99,7 @@ export interface HostSettings {
   snoozePresets: readonly SnoozePreset[]
 }
 
-const DRIVER_KINDS: readonly DriverKind[] = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'kiro']
+const DRIVER_KINDS: readonly DriverKind[] = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'kiro', 'pi']
 const FOLLOW_UP_BEHAVIORS: readonly FollowUpBehavior[] = ['queue', 'steer']
 
 export const defaultHostSettings: Readonly<HostSettings> = Object.freeze({

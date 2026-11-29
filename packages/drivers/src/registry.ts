@@ -15,6 +15,8 @@ import { CursorDriver, GrokDriver, OpenCodeDriver } from './acp'
 import { ClaudeDriver } from './claude'
 import { CodexDriver } from './codex'
 import { KiroDriver } from './kiro'
+import { probePi } from './pi-discovery'
+import { PiSession } from './pi-session'
 
 export const registry: Record<DriverKind, Driver> = {
   claude: ClaudeDriver,
@@ -23,6 +25,19 @@ export const registry: Record<DriverKind, Driver> = {
   grok: GrokDriver,
   opencode: OpenCodeDriver,
   kiro: KiroDriver,
+  pi: {
+    kind: 'pi',
+    async probe(config, options) {
+      const probe = await probePi(config, options)
+      // The speed picker requires the session-level service-tier bridge.
+      for (const model of probe.models ?? []) {
+        model.speedTiers = []
+        delete model.defaultSpeedTier
+      }
+      return probe
+    },
+    create: config => Promise.resolve(new PiSession(config)),
+  },
 }
 
 export function resolveDriver(kind: DriverKind): Driver | null {

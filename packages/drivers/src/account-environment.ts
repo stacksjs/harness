@@ -1,6 +1,7 @@
 import type { DriverConfig } from './types'
 import process from 'node:process'
 import { providerConfigPath } from './cli-driver'
+import { piBinary, piEnvironment } from './pi-discovery'
 
 // Ported from apps/server/src/provider/Drivers/ClaudeHome.ts in T3 Code at
 // 431da7f4e55b82b386e68a9f32c543fac2efedf5. See T3CODE-LICENSE.md.
@@ -61,10 +62,11 @@ export function kiroEnvironment(config: DriverConfig, host: NodeJS.ProcessEnv = 
   return env
 }
 
-export function nativeProviderAuth(kind: 'claude' | 'codex' | 'kiro', config: DriverConfig, action: 'login' | 'logout') {
+export function nativeProviderAuth(kind: 'claude' | 'codex' | 'kiro' | 'pi', config: DriverConfig, action: 'login' | 'logout') {
   if (kind === 'claude') {
     return { argv: [config.binaryPath ?? 'claude', 'auth', action], env: claudeEnvironment(config) }
   }
   if (kind === 'kiro') return { argv: [config.binaryPath ?? 'kiro-cli', action], env: kiroEnvironment(config) }
+  if (kind === 'pi') return { argv: [piBinary(config)], env: piEnvironment(config), instruction: `Enter /${action} in Pi.` }
   return { argv: [config.binaryPath ?? 'codex', ...codexAccountArgs(config), action], env: codexEnvironment(config) }
 }

@@ -61,7 +61,7 @@ export async function createPiToolPolicy(fullAccess = false) {
       const toolName = event.title.slice(stamp.length + 1)
       if (!toolName) return undefined
       const detail = typeof event.message === 'string' ? event.message : ''
-      return { requestId: event.id, toolName, args: { input: detail } }
+      return { requestId: event.id, toolName, args: { input: detail }, ...(detail ? { detail } : {}) }
     },
     dispose,
   }

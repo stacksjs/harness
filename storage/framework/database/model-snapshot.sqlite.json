@@ -538,7 +538,8 @@
               "cursor",
               "opencode",
               "grok",
-              "kiro"
+              "kiro",
+              "pi"
             ]
           },
           {
@@ -670,7 +671,8 @@
               "cursor",
               "opencode",
               "grok",
-              "kiro"
+              "kiro",
+              "pi"
             ]
           },
           {
@@ -995,7 +997,7 @@
       }
     ]
   },
-  "hash": "d046110a9b0a77390cc8b4a8f25a29c3cc6c613f20f13c2ed57dab88cca2bc4a",
+  "hash": "78fab32dfedf3fdc5a7471389356cc85032e50f482d54e7f3fc8358e608a0bbd",
   "dialect": "sqlite",
-  "updatedAt": "2026-11-29T05:15:40.889Z"
+  "updatedAt": "2026-11-29T07:48:19.345Z"
 }

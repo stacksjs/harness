@@ -146,11 +146,12 @@ export default function (cli: CLI) {
           throw new Error('Use harness:provider-chatgpt-connect or harness:provider-chatgpt-disconnect for this account.')
         if (account.launch.kiroCredentialId)
           throw new Error('Manage this Kiro API key in Harness Settings.')
-        if (account.kind !== 'claude' && account.kind !== 'codex' && account.kind !== 'kiro')
+        if (account.kind !== 'claude' && account.kind !== 'codex' && account.kind !== 'kiro' && account.kind !== 'pi')
           throw new Error('Use the provider’s own login command for this account.')
         const config = { ...account.launch, workspacePath: workspace.path, ...(account.kind === 'kiro' ? { kiroApiKey: null } : {}) }
         if (account.kind === 'codex' && config.codexSharedHome) await prepareCodexHome(config)
         const command = nativeProviderAuth(account.kind, config, options.logout ? 'logout' : 'login')
+        if (command.instruction) console.log(command.instruction)
         const child = Bun.spawn(command.argv, { cwd: workspace.path, env: command.env, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' })
         process.exitCode = await child.exited
       }

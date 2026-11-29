@@ -50,6 +50,10 @@ function validateReasoningEffort(effort: unknown): void {
     throw new InvalidCommand('Choose a valid reasoning effort.')
 }
 
+function supportsModelSelection(driverKind: unknown): boolean {
+  return driverKind === 'kiro' || driverKind === 'pi'
+}
+
 function sessionModel(command: { driverKind: unknown, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }): {
   model?: string
   codexTurnOptions?: CodexTurnOptions
@@ -62,8 +66,10 @@ function sessionModel(command: { driverKind: unknown, model?: string, codexTurnO
     throw new InvalidCommand('Choose a valid Kiro agent.')
   const model = command.model ? { model: command.model } : kiroAgent ? { model: 'default' } : {}
   if (command.reasoningEffort !== undefined) {
-    if (command.driverKind !== 'kiro' || typeof command.model !== 'string' || !command.model.trim() || command.model === 'default')
-      throw new InvalidCommand('Choose a specific Kiro model to set reasoning effort.')
+    if (!supportsModelSelection(command.driverKind) || typeof command.model !== 'string' || !command.model.trim() || command.model === 'default') {
+      const provider = command.driverKind === 'pi' ? 'Pi' : 'Kiro'
+      throw new InvalidCommand(`Choose a specific ${provider} model to set reasoning effort.`)
+    }
     validateReasoningEffort(command.reasoningEffort)
   }
   const options = command.codexTurnOptions
@@ -101,10 +107,10 @@ function requestedTurnSelections(session: SessionState, input: TurnSelections): 
   if (input.modelSelection === undefined) return codexSelection ? { codexSelection } : {}
 
   const selection = input.modelSelection
-  if (session.driverKind !== 'kiro' || !selection || typeof selection.model !== 'string'
+  if (!supportsModelSelection(session.driverKind) || !selection || typeof selection.model !== 'string'
     || !selection.model.trim() || selection.model.length > 200
     || Object.keys(selection).some(key => key !== 'model' && key !== 'effort' && key !== 'agent'))
-    throw new InvalidCommand('Choose a model for this Kiro conversation.')
+    throw new InvalidCommand(session.driverKind === 'pi' ? 'Choose a model for this Pi conversation.' : 'Choose a model for this Kiro conversation.')
   const { reasoningEffort, kiroAgent } = sessionModel({
     driverKind: session.driverKind, model: selection.model, reasoningEffort: selection.effort,
     kiroAgent: selection.agent === undefined ? session.kiroAgent : selection.agent,
@@ -121,7 +127,7 @@ function turnStarted(session: SessionState, text: string, selections?: TurnSelec
     throw new InvalidCommand('Write a message to start the fresh provider session.')
   const codexSelection = compaction ? undefined : selections?.codexSelection ?? (session.driverKind === 'codex' && session.model
     ? { model: session.model, ...session.codexTurnOptions } : undefined)
-  const requestedModel = compaction ? undefined : selections?.modelSelection ?? (session.driverKind === 'kiro' && session.model
+  const requestedModel = compaction ? undefined : selections?.modelSelection ?? (supportsModelSelection(session.driverKind) && session.model
     ? { model: session.model, ...(session.reasoningEffort === undefined ? {} : { effort: session.reasoningEffort }) } : undefined)
   const modelSelection = requestedModel && requestedModel.agent === undefined && session.kiroAgent !== undefined
     ? { ...requestedModel, agent: session.kiroAgent } : requestedModel
