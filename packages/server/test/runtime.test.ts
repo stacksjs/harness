@@ -1397,6 +1397,16 @@ describe('a turn drives the provider', () => {
       expect(withModels.accounts.map((account: { id: number, models?: Array<{ id: string }> }) => [account.id, account.models?.map(model => model.id)]))
         .toEqual([[1, ['fixture-work']], [2, undefined], [4, undefined]])
       expect(JSON.stringify(withModels)).not.toContain('/fixture/')
+      const scratchCatalog = await fetch(`http://127.0.0.1:${port}/drivers?workspace=0&profile=${profileId}&scope=scratch&models=1`)
+        .then(response => response.json())
+      expect(scratchCatalog.accounts).toEqual([{ id: 2, kind: 'claude', name: 'Personal', status: 'ready' }])
+      expect(JSON.stringify(scratchCatalog)).not.toContain('/fixture/')
+      for (const providerInstanceId of [1, 3, 4, 99]) {
+        await expect(harness.engine.dispatch({
+          id: `invalid-scratch-account-${providerInstanceId}`, at: 4,
+          command: { type: 'session.scratch.create', profileId, driverKind: 'claude', providerInstanceId, label: 'Unavailable' },
+        })).rejects.toThrow('saved account in this profile')
+      }
       expect(usageHomes).toEqual([])
       const usage = await fetch(`http://127.0.0.1:${port}/drivers?profile=${otherProfileId}&workspace=${workspaceId}&usage=1`)
         .then(response => response.json())
@@ -1523,6 +1533,16 @@ describe('a turn drives the provider', () => {
       expect(listed.accounts).toEqual([{ id: accountId, kind: 'codex', name: 'Fixture plan', status: 'ready', auth: 'chatgpt' }])
       expect(JSON.stringify(listed)).not.toContain(clientId)
       expect((await catalog(paired.token)).accounts).toEqual([])
+      const scratchCatalog = (token: string) => fetch(`http://127.0.0.1:${port}/drivers?profile=${workspaceId}&scope=scratch`, {
+        headers: { authorization: `Bearer ${token}` },
+      }).then(response => response.json())
+      expect((await scratchCatalog(access.localToken)).accounts).toEqual(listed.accounts)
+      expect((await scratchCatalog(paired.token)).accounts).toEqual([])
+      const scratch = { type: 'session.scratch.create', profileId: workspaceId, driverKind: 'codex', providerInstanceId: accountId, label: 'Managed account' }
+      device.send({ t: 'dispatch', envelope: { id: 'device-scratch', at: 2, command: scratch } })
+      expect(await device.waitForRejection('device-scratch')).toMatchObject({ message: expect.stringContaining('only on the Harness host') })
+      crossSite.send({ t: 'dispatch', envelope: { id: 'cross-site-scratch', at: 2, command: scratch } })
+      expect(await crossSite.waitForRejection('cross-site-scratch')).toMatchObject({ message: expect.stringContaining('only on the Harness host') })
       const usageUrl = `http://127.0.0.1:${port}/drivers?workspace=${workspaceId}&usage=1`
       expect((await fetch(usageUrl, { headers: { authorization: `Bearer ${paired.token}` } })).status).toBe(403)
       expect((await fetch(usageUrl, { headers: { authorization: `Bearer ${access.localToken}`, origin: 'https://outside.example' } })).status).toBe(403)

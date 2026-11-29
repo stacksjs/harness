@@ -6,7 +6,7 @@
  */
 import { Database } from 'bun:sqlite'
 import { strict as assert } from 'node:assert'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, webkit } from 'playwright-core'
@@ -21,6 +21,7 @@ const root = mkdtempSync(join(tmpdir(), 'kiro-browser-'))
 const workspacePath = join(root, 'fixture-project')
 const defaultHome = join(root, 'default-home')
 const readyHome = join(root, 'work-home')
+const scratchDirectory = join(realpathSync(root), 'scratch')
 const dbPath = join(root, 'test.sqlite')
 process.once('exit', () => rmSync(root, { force: true, recursive: true }))
 {
@@ -36,6 +37,7 @@ writeFileSync(join(defaultHome, 'account.json'), JSON.stringify('signed-out'))
 writeFileSync(join(readyHome, 'account.json'), JSON.stringify({
   default_model: 'auto',
   reasoning: 'accept',
+  scratchRoot: scratchDirectory,
   models: [{ model_id: 'auto', model_name: 'Auto' }, { model_id: 'claude-opus-5.5', model_name: 'Fixture Opus' }, { model_id: 'claude-sonnet-5.5', model_name: 'Fixture Sonnet' }],
 }))
 const binary = join(root, 'kiro-cli')
@@ -46,7 +48,7 @@ const driver: Driver = {
 }
 const hostOptions: ServeOptions = {
   databasePath: dbPath,
-  scratchDirectory: join(root, 'scratch'),
+  scratchDirectory,
   resolveDriver: kind => kind === 'kiro' ? driver : null,
 }
 let host = await serve({ port: 0, ...hostOptions })
@@ -154,6 +156,23 @@ try {
     ['autopilot', 'off'], ['model', 'claude-opus-5.5'], ['effortLevel', 'high'], ['model', 'claude-sonnet-5.5'], ['effortLevel', 'xhigh'],
     ['autopilot', 'off'], ['model', 'claude-sonnet-5.5'], ['effortLevel', 'xhigh'], ['model', 'auto'],
   ])
+  await page.goto('http://127.0.0.1:' + host.server.port + '/?profile=' + profile + '&project=none')
+  await choose('Fixture Opus', 'High')
+  await shot('reasoning-projectless-account')
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+  await draft.fill('Start a projectless Kiro thread.')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await page.waitForURL(url => /^\/s\/\d+$/u.test(url.pathname))
+  await page.locator('[data-response]').getByText('ok', { exact: true }).waitFor()
+  const scratch = host.engine.current.sessions.get(Number(new URL(page.url()).pathname.slice(3)))!
+  assert.equal(scratch.providerInstanceId, accountId)
+  assert.equal(scratch.providerSessionId, 'kiro-native-scratch')
+  assert.equal(scratch.reasoningEffort, 'high')
+  assert.equal(host.engine.current.workspaces.get(scratch.workspaceId)?.scratch, true)
+  await page.reload()
+  await trigger.click()
+  await picker.getByRole('button', { name: 'Kiro · Work', exact: true }).waitFor()
+  await options.getByRole('button', { name: 'High', exact: true }).waitFor()
   const touch = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true, colorScheme: process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light' })
   await touch.goto('http://127.0.0.1:' + host.server.port + route)
   await touch.locator('[data-model-picker-trigger]').tap()
@@ -167,7 +186,7 @@ try {
   if (captureDirectory) await touch.screenshot({ path: join(captureDirectory, 'reasoning-picker-touch-360.png'), animations: 'disabled' })
   await touch.close()
   assert.deepEqual(errors, [])
-  console.log('KIRO REASONING PASS', browserName, 'draft and queued model change, late ACP options, same native session, restored account default')
+  console.log('KIRO REASONING PASS', browserName, 'queued model change, late ACP options, same native session, account default and projectless account')
 }
 finally {
   await browser.close()

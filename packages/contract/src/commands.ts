@@ -103,7 +103,7 @@ export type ClientCommand =
       providerInstanceId?: number
       issue?: IssueReference
     }
-  | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, label: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
+  | { type: 'session.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, label: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
   | { type: 'session.fork', sessionId: number, turnId: number }
   | { type: 'session.handoff', sessionId: number, afterTurnId: number, driverKind: DriverKind, providerInstanceId?: number, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, text: string, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
   | { type: 'session.turn.start', sessionId: number, text: string, codexSelection?: CodexTurnSelection, modelSelection?: ModelTurnSelection, compactAfterTurnId?: number, freshContext?: true, uploads?: ComposerUploads, terminalExcerpts?: TerminalExcerpt[] }
@@ -198,7 +198,7 @@ export type InternalCommand =
   | { type: 'thread.queue.advance', sessionId: number }
   | { type: 'thread.compact.idle', sessionId: number, afterTurnId: number }
   | { type: 'thread.queue.hold', sessionId: number }
-  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, path: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
+  | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, providerInstanceId?: number, path: string, model?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string }
   | { type: 'thread.message.assistant.delta', sessionId: number, turnId: number, text: string }
   | { type: 'thread.message.assistant.complete', sessionId: number, turnId: number }
   | { type: 'thread.tool.call.begin', sessionId: number, turnId: number, callId: string, toolName: string, args: unknown }

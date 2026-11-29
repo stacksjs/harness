@@ -698,6 +698,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
             type: 'session.created',
             workspaceId: sessionId,
             driverKind: command.driverKind,
+            ...(command.providerInstanceId === undefined ? {} : { providerInstanceId: command.providerInstanceId }),
             ...sessionModel(command),
           },
         },

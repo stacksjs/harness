@@ -27,7 +27,8 @@ else if (args === 'chat --list-models --format json') {
 }
 else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
   const send = value => console.log(JSON.stringify({ jsonrpc: '2.0', ...value }))
-  const sessionId = 'kiro-native-fixture'
+  const sessionId = account.scratchRoot && process.cwd().startsWith(account.scratchRoot)
+    ? 'kiro-native-scratch' : 'kiro-native-fixture'
   const chunk = text => send({ method: 'session/update', params: { sessionId, update: {
     sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
   } } })

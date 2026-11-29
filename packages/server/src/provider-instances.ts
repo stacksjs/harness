@@ -4,7 +4,7 @@ import { providerConfigPath } from '@harness/drivers'
 import { Database } from 'bun:sqlite'
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 
 export type SavedProviderLaunch = Pick<DriverConfig, 'binaryPath' | 'home' | 'codexSharedHome'> & { chatGptClientId?: string }
 
@@ -42,17 +42,26 @@ interface ProviderAccountInput {
   chatGptClientId?: string
 }
 
-function launchConfig(row: ProviderRow, workspacePath: string): SavedProviderLaunch {
+function resolveAccountPath(path: string, workspacePath?: string): string | undefined {
+  if (workspacePath || isAbsolute(path) || path === '~' || path.startsWith('~/') || path.startsWith('~\\'))
+    return providerConfigPath(workspacePath ?? '.', path)
+}
+
+function launchConfig(row: ProviderRow, workspacePath?: string): SavedProviderLaunch | null {
   const { chatGptClientId, codexSharedHome } = providerSettings(row)
   if (typeof chatGptClientId === 'string' && /^oaiapp_[\w-]+$/u.test(chatGptClientId)) return { chatGptClientId }
   const binary = row.binary_path?.trim()
   const home = row.resolved_home?.trim()
+  const shared = typeof codexSharedHome === 'string' ? codexSharedHome.trim() : ''
+  const binaryPath = binary && (/[/\\]/.test(binary) ? resolveAccountPath(binary, workspacePath) : binary)
+  const resolvedHome = home && resolveAccountPath(home, workspacePath)
+  const sharedHome = shared && resolveAccountPath(shared, workspacePath)
+  if ((binary && !binaryPath) || (home && !resolvedHome) || (shared && !sharedHome)) return null
+
   return {
-    ...(binary ? { binaryPath: /[/\\]/.test(binary) ? providerConfigPath(workspacePath, binary) : binary } : {}),
-    ...(home ? { home: providerConfigPath(workspacePath, home) } : {}),
-    ...(typeof codexSharedHome === 'string' && codexSharedHome.trim()
-      ? { codexSharedHome: providerConfigPath(workspacePath, codexSharedHome.trim()) }
-      : {}),
+    ...(binaryPath ? { binaryPath } : {}),
+    ...(resolvedHome ? { home: resolvedHome } : {}),
+    ...(sharedHome ? { codexSharedHome: sharedHome } : {}),
   }
 }
 
@@ -104,7 +113,7 @@ export class SavedProviderInstances {
     return hasProviderTable(db) ? db : null
   }
 
-  find(instanceId: number, profileId: number, driver: DriverKind, workspacePath: string): SavedProviderLaunch | null {
+  find(instanceId: number, profileId: number, driver: DriverKind, workspacePath?: string): SavedProviderLaunch | null {
     if (!Number.isSafeInteger(instanceId) || instanceId <= 0) return null
 
     const row = this.table()?.query<ProviderRow, [number, number, DriverKind]>(
@@ -114,13 +123,16 @@ export class SavedProviderInstances {
     return row ? launchConfig(row, workspacePath) : null
   }
 
-  list(profileId: number, workspacePath: string): Array<{ id: number, kind: DriverKind, name: string, launch: SavedProviderLaunch }> {
+  list(profileId: number, workspacePath?: string): Array<{ id: number, kind: DriverKind, name: string, launch: SavedProviderLaunch }> {
     const rows = this.table()?.query<ListedProviderRow, [number]>(
       `SELECT id, driver_kind, config, binary_path, resolved_home FROM provider_instances
        WHERE profile_id = ? AND driver_kind IS NOT NULL ORDER BY id`,
     ).all(profileId) ?? []
 
-    return rows.map(row => ({ id: row.id, kind: row.driver_kind, name: accountName(row), launch: launchConfig(row, workspacePath) }))
+    return rows.flatMap((row) => {
+      const launch = launchConfig(row, workspacePath)
+      return launch ? [{ id: row.id, kind: row.driver_kind, name: accountName(row), launch }] : []
+    })
   }
 
   close(): void {

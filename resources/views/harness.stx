@@ -4593,7 +4593,8 @@ defineClientPayload({
     if (workspaceStatusPaused) return
     const workspace = Number(activeWorkspaceId) || draftProject?.id || 0
     const modelsQuery = canCompose && (!activeSessionId || draftPickerOpen()) ? '&models=1' : ''
-    const url = `/drivers?workspace=${workspace}&profile=${Number(activeProfile) || 0}${modelsQuery}`
+    const scratchQuery = !workspace && draftWithoutProject ? '&scope=scratch' : ''
+    const url = `/drivers?workspace=${workspace}&profile=${Number(activeProfile) || 0}${modelsQuery}${scratchQuery}`
     if (providerCatalogRequest?.url === url && !providerCatalogRequest.controller.signal.aborted) return
     providerCatalogRequest?.controller.abort()
     const controller = new AbortController()
@@ -7382,7 +7383,7 @@ defineClientPayload({
         }, selectedDraftModel())
         if (draftWithoutProject) {
           const profileId = Number(activeProfile) || undefined
-          await sendCommand({ type: 'session.scratch.create', profileId, label: text || files[0]?.name, ...options }, commandId)
+          await sendCommand({ type: 'session.scratch.create', profileId, label: text || files[0]?.name, ...options, ...(providerInstanceId !== undefined ? { providerInstanceId } : {}) }, commandId)
         }
         else {
           const worktree = draftUsesWorktree() ? draftWorktreeSelection() : undefined

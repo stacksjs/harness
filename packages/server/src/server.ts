@@ -279,11 +279,15 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       }
       if (command.type === 'session.scratch.create') {
         if (!driverKinds().includes(command.driverKind)) throw new Error('Choose an available agent to start this session.')
+        if (command.providerInstanceId !== undefined && (command.profileId === undefined
+          || !savedProviders.find(command.providerInstanceId, command.profileId, command.driverKind)))
+          throw new Error('Choose a saved account in this profile with paths that work without a project.')
         return {
           type: 'thread.scratch.create',
           profileId: command.profileId,
           driverKind: command.driverKind,
           path: scratchWorkspacePath(scratchDirectory, envelope.id, command.label),
+          ...(command.providerInstanceId === undefined ? {} : { providerInstanceId: command.providerInstanceId }),
           ...(command.model ? { model: command.model } : {}),
           ...(command.codexTurnOptions === undefined ? {} : { codexTurnOptions: command.codexTurnOptions }),
           ...(command.reasoningEffort === undefined ? {} : { reasoningEffort: command.reasoningEffort }),
@@ -2119,16 +2123,17 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             const session = 'sessionId' in command ? engine.current.sessions.get(command.sessionId) : undefined
             const workspaceId = command.type === 'session.create' ? command.workspaceId : session?.workspaceId
             const workspace = workspaceId === undefined ? undefined : engine.current.workspaces.get(workspaceId)
+            const profileId = command.type === 'session.scratch.create' ? command.profileId : workspace?.profileId
             const selections: Array<{ driverKind: DriverKind, providerInstanceId?: number }> = []
             if (session) selections.push(session)
-            if (command.type === 'session.create' || command.type === 'session.handoff') selections.push(command)
+            if (command.type === 'session.create' || command.type === 'session.scratch.create' || command.type === 'session.handoff') selections.push(command)
             if (command.type === 'session.fork') {
               const target = forkResponsePoint(session, command.turnId)?.nativeFork
               if (target) selections.push(target)
             }
             for (const selection of selections) {
-              if (!workspace || selection?.providerInstanceId === undefined) continue
-              const launch = savedProviders.find(selection.providerInstanceId, workspace.profileId, selection.driverKind, workspace.path)
+              if (profileId === undefined || selection.providerInstanceId === undefined) continue
+              const launch = savedProviders.find(selection.providerInstanceId, profileId, selection.driverKind, workspace?.path)
               if (launch?.chatGptClientId) throw new Error('This ChatGPT plan is available only on the Harness host.')
             }
           }
@@ -2483,8 +2488,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       // provider CLIs, so results are held briefly — a dropdown opened twice
       // should not fork ten processes.
       if (url.pathname === '/drivers') {
-        const workspace = engine.current.workspaces.get(Number(url.searchParams.get('workspace')))
+        const workspaceId = Number(url.searchParams.get('workspace'))
+        const workspace = engine.current.workspaces.get(workspaceId)
         const profile = engine.current.profiles.get(workspace?.profileId ?? Number(url.searchParams.get('profile')))
+        const scratchDraft = workspaceId === 0 && url.searchParams.get('scope') === 'scratch'
+        const accountProfileId = workspace?.trusted ? workspace.profileId : scratchDraft ? profile?.id : undefined
+        const accountProjectPath = workspace?.trusted ? workspace.path : undefined
         const workspacePath = workspace?.trusted && !workspace.scratch ? workspace.path : tmpdir()
         const includeModels = url.searchParams.get('models') === '1'
         const includeUsage = url.searchParams.get('usage') === '1'
@@ -2497,14 +2506,14 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           kind,
           ...await probeDriver(kind, { workspacePath }, probeOptions(kind)),
         })))
-        const accounts = workspace?.trusted && !workspace.scratch
-          ? Promise.all(savedProviders.list(workspace.profileId, workspace.path)
+        const accounts = accountProfileId !== undefined
+          ? Promise.all(savedProviders.list(accountProfileId, accountProjectPath)
               .filter(({ launch }) => !launch.chatGptClientId || hostPrivileges)
               .map(async ({ id, kind, name, launch }) => {
                 const account = { id, kind, name, ...(launch.chatGptClientId ? { auth: 'chatgpt' } : {}) }
                 try {
                   const config = await providerLaunchConfig(chatGptCredentials, launch)
-                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath }, probeOptions(kind)) }
+                  return { ...account, ...await probeDriver(kind, { ...config, workspacePath: accountProjectPath ?? workspacePath }, probeOptions(kind)) }
                 }
                 catch {
                   return { ...account, status: 'failed' }
