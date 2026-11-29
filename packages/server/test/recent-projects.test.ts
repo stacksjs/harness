@@ -25,12 +25,14 @@ it('discovers recent projects from native history without importing sessions', a
       utimesSync(path, new Date(now - age), new Date(now - age))
       return path
     }
-    history('claude/project/repository.jsonl', { type: 'user', cwd: alias, message: 'private prompt' }, 2_000)
+    history('claude/project/repository.jsonl', { type: 'user', cwd: alias, sessionId: 'fixture-repeated', message: 'private prompt' }, 2_000)
+    history('claude/backup/repository.jsonl', { type: 'user', cwd: repo, sessionId: 'fixture-repeated' }, 3_000)
+    history('claude/project/sidechain.jsonl', { type: 'user', cwd: repo, sessionId: 'fixture-sidechain', isSidechain: true }, 0)
     history('claude/project/registered.jsonl', { type: 'user', cwd: registered }, 0)
     history('claude/project/old.jsonl', { type: 'user', cwd: old }, 31 * 86_400_000)
-    history('codex/2026/11/29/repository.jsonl', { type: 'session_meta', payload: { cwd: repo } }, 1_000)
+    history('codex/2026/11/29/repository.jsonl', { type: 'session_meta', payload: { cwd: repo, id: 'fixture-repeated' } }, 1_000)
     history('codex/2026/11/29/deleted.jsonl', { type: 'session_meta', payload: { cwd: join(root, 'deleted') } }, 0)
-    history('pi/folder.jsonl', { type: 'session', cwd: folder }, 0)
+    history('pi/folder.jsonl', { type: 'session', cwd: folder, id: 'fixture-pi' }, 0)
     const other = history('outside/external.jsonl', { type: 'session', cwd: external }, 0)
     symlinkSync(other, join(root, 'pi', 'linked.jsonl'))
     writeFileSync(join(root, 'pi', 'broken.jsonl'), '{malformed}\n')
@@ -46,6 +48,8 @@ it('discovers recent projects from native history without importing sessions', a
       { path: folder, name: 'folder', providers: ['pi'], git: false },
     ])
     expect(JSON.stringify(result)).not.toContain('private prompt')
+    expect(result.projects.map(project => project.threadCount)).toEqual([2, 1])
+    expect(JSON.stringify(result)).not.toContain('fixture-repeated')
   }
   finally { rmSync(root, { recursive: true, force: true }) }
 })

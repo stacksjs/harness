@@ -19,10 +19,16 @@ interface RecentProject {
   providers: ProjectHistoryProvider[]
   lastActiveAt: number
   git: boolean
+  threadCount: number
   repository?: RecentProjectOrigin
 }
 
 type ProjectDirectory = Pick<RecentProject, 'path' | 'git'>
+type ProjectActivity = Omit<RecentProject, 'threadCount'> & { threadIds: Set<string> }
+interface HistoryMetadata {
+  cwd: string
+  id?: string
+}
 
 const oneDay = 86_400_000
 const maxEntries = 5_000
@@ -33,27 +39,30 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-async function historyDirectory(path: string, provider: ProjectHistoryProvider, scan: { incomplete: boolean }): Promise<string | undefined> {
+async function historyMetadata(path: string, provider: ProjectHistoryProvider, scan: { incomplete: boolean }): Promise<HistoryMetadata | undefined> {
   for await (const line of readNativeHistoryLines(path, scan, metadataBytes)) {
     if (!line.trim()) continue
     let row
     try { row = object(JSON.parse(line)) }
     catch { scan.incomplete = true; continue }
     if (!row) continue
+    const metadata = provider === 'codex' ? object(row.payload) : row
     if (provider === 'codex') {
       if (row.type !== 'session_meta') continue
-      const payload = object(row.payload)
-      if (object(payload?.source)?.subagent) return
-      return typeof payload?.cwd === 'string' ? payload.cwd : undefined
+      if (object(metadata?.source)?.subagent) return
     }
     if (provider === 'pi' && row.type !== 'session') continue
-    if (provider === 'claude' && row.type !== 'user' && row.type !== 'assistant') continue
-    if (typeof row.cwd === 'string') return row.cwd
+    if (provider === 'claude' && ((row.type !== 'user' && row.type !== 'assistant')
+      || row.isSidechain === true || row.isMeta === true || row.isCompactSummary === true)) continue
+    if (typeof metadata?.cwd !== 'string') continue
+    const candidate = provider === 'claude' ? row.sessionId : metadata.id
+    const id = typeof candidate === 'string' && candidate.length <= 128 ? candidate.trim() : undefined
+    return { cwd: metadata.cwd, id: id || undefined }
   }
 }
 
 export async function recentProjects(sources: ProjectHistorySource[], registered: ReadonlySet<string>, now = Date.now()) {
-  const result = new Map<string, RecentProject>()
+  const result = new Map<string, ProjectActivity>()
   const checked = new Map<string, ProjectDirectory | null>()
   const visited = new Set<string>()
   const home = await realpath(homedir()).catch(homedir)
@@ -95,7 +104,7 @@ export async function recentProjects(sources: ProjectHistorySource[], registered
     return { path, git: Boolean(marker?.isDirectory() || marker?.isFile()) }
   }
 
-  async function add(cwd: string, provider: ProjectHistoryProvider, lastActiveAt: number): Promise<void> {
+  async function add({ cwd, id }: HistoryMetadata, provider: ProjectHistoryProvider, lastActiveAt: number): Promise<void> {
     let project = checked.get(cwd)
     if (project === undefined) {
       project = await projectDirectory(cwd)
@@ -103,12 +112,14 @@ export async function recentProjects(sources: ProjectHistorySource[], registered
     }
     if (!project || registered.has(project.path)) return
     const { path, git } = project
-    const previous = result.get(path)
-    if (previous) {
-      if (!previous.providers.includes(provider)) previous.providers.push(provider)
-      previous.lastActiveAt = Math.max(lastActiveAt, previous.lastActiveAt)
+    let activity = result.get(path)
+    if (!activity) {
+      activity = { path, name: basename(path) || path, providers: [], lastActiveAt, git, threadIds: new Set() }
+      result.set(path, activity)
     }
-    else result.set(path, { path, name: basename(path) || path, providers: [provider], lastActiveAt, git })
+    if (!activity.providers.includes(provider)) activity.providers.push(provider)
+    activity.lastActiveAt = Math.max(lastActiveAt, activity.lastActiveAt)
+    if (id) activity.threadIds.add(provider + ':' + id)
   }
 
   async function walk(directory: string, provider: ProjectHistoryProvider, depth = 0): Promise<void> {
@@ -126,8 +137,8 @@ export async function recentProjects(sources: ProjectHistorySource[], registered
           const { mtimeMs } = await stat(path)
           if (mtimeMs < now - 30 * oneDay) continue
           files++
-          const cwd = await historyDirectory(path, provider, scan)
-          if (cwd) await add(cwd, provider, Math.min(now, mtimeMs))
+          const metadata = await historyMetadata(path, provider, scan)
+          if (metadata) await add(metadata, provider, Math.min(now, mtimeMs))
         }
         catch { scan.incomplete = true }
       }
@@ -151,7 +162,10 @@ export async function recentProjects(sources: ProjectHistorySource[], registered
       await walk(canonical, provider)
     }
   }
-  const projects = [...result.values()].sort((a, b) => Number(b.git) - Number(a.git) || b.lastActiveAt - a.lastActiveAt || a.path.localeCompare(b.path)).slice(0, 20)
+  const projects: RecentProject[] = [...result.values()]
+    .sort((a, b) => Number(b.git) - Number(a.git) || b.lastActiveAt - a.lastActiveAt || a.path.localeCompare(b.path))
+    .slice(0, 20)
+    .map(({ threadIds, ...project }) => ({ ...project, threadCount: threadIds.size }))
   const originTimeout = Math.min(1000, Math.floor(deadline - performance.now()))
   if (originTimeout > 0) {
     await Promise.all(projects.filter(project => project.git).map(async (project) => {

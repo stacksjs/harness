@@ -1142,15 +1142,19 @@ defineClientPayload({
             <p role="status" :if="!recentProjectChoices().length" class="text-[13px] text-neutral-600 dark:text-neutral-300">No recent folders found.</p>
             <ul :if="recentProjectChoices().length" data-project-recent-list class="overflow-y-auto m-0 p-0 max-h-48 list-none border border-black/10 rounded-[8px] dark:border-white/15">
               <li :for="group in recentProjectGroups()" :key="group.key">
-                <button :if="group.collapsible" type="button" data-project-recent-group :aria-expanded="!collapsedRecentGroups().includes(group.key)" @click="toggleRecentProjectGroup(group.key)" class="flex gap-2 items-center px-3 min-h-11 w-full font-medium text-[12px] text-neutral-600 text-start dark:text-neutral-300">
+                <button :if="group.collapsible" type="button" data-project-recent-group :aria-label="group.label" :aria-description="group.threadLabel || null" :aria-expanded="!collapsedRecentGroups().includes(group.key)" @click="toggleRecentProjectGroup(group.key)" class="flex gap-2 items-center px-3 min-h-11 w-full font-medium text-[12px] text-neutral-600 text-start dark:text-neutral-300">
                   <span aria-hidden="true" :class="collapsedRecentGroups().includes(group.key) ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'" class="inline-block shrink-0 size-3"></span>
-                  <span :text="group.label" class="min-w-0 break-words"></span>
+                  <span :text="group.label" class="grow min-w-0 break-words"></span>
+                  <span :if="group.threadLabel" data-project-group-thread-count class="shrink-0 font-normal text-[11px]" :text="group.threadLabel"></span>
                 </button>
                 <p :if="group.label && !group.collapsible" data-project-recent-group :text="group.label" class="m-0 pt-2 px-3 break-words font-medium text-[12px] text-neutral-600 dark:text-neutral-300"></p>
                 <ul :hidden="collapsedRecentGroups().includes(group.key)" :aria-label="group.label || null" class="m-0 p-0 list-none">
                   <li :for="folder in group.folders" :key="folder.path">
-                    <button type="button" :disabled="projectBusy()" :aria-label="'Use folder ' + folder.name" :aria-description="folder.path" :title="folder.path" @click="chooseRecentProject(folder.path)" class="flex flex-col gap-0.5 px-3 py-2 min-h-11 w-full text-start hover:bg-black/5 dark:hover:bg-white/10">
-                      <span class="w-full font-medium text-[13px] truncate" :text="folder.name"></span>
+                    <button type="button" :disabled="projectBusy()" :aria-label="'Use folder ' + folder.name" :aria-description="folder.threadLabel ? folder.path + '. ' + folder.threadLabel : folder.path" :title="folder.path" @click="chooseRecentProject(folder.path)" class="flex flex-col gap-0.5 px-3 py-2 min-h-11 w-full text-start hover:bg-black/5 dark:hover:bg-white/10">
+                      <span class="flex gap-2 items-baseline justify-between w-full">
+                        <span class="min-w-0 font-medium text-[13px] truncate" :text="folder.name"></span>
+                        <span :if="folder.threadLabel" data-project-thread-count class="shrink-0 text-[11px] text-neutral-600 dark:text-neutral-300" :text="folder.threadLabel"></span>
+                      </span>
                       <span class="w-full font-mono text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="folder.caption"></span>
                     </button>
                   </li>
@@ -2668,17 +2672,24 @@ defineClientPayload({
   const projectHistoryState = state('idle')
   const recentProjectChoices = state([])
   const collapsedRecentGroups = state([])
+  function recentThreadLabel(count) {
+    return count > 0 ? count + (count === 1 ? ' recent thread' : ' recent threads') : ''
+  }
   const recentProjectGroups = derived(() => {
     const groups = new Map()
     for (const folder of recentProjectChoices()) {
       const key = folder.repository ? 'remote:' + folder.repository.key : folder.git ? 'path:' + folder.path : 'folders'
       const group = groups.get(key)
       const caption = folder.path.length > 34 ? '…' + folder.path.slice(-33) : folder.path
-      const choice = { ...folder, caption }
+      const choice = { ...folder, caption, threadLabel: recentThreadLabel(folder.threadCount) }
       if (group) group.folders.push(choice)
       else groups.set(key, { key, label: folder.repository?.label || (folder.git ? '' : 'Other folders'), folders: [choice] })
     }
-    return [...groups.values()].map(group => ({ ...group, collapsible: group.key === 'folders' || group.folders.length > 1 }))
+    return [...groups.values()].map(group => ({
+      ...group,
+      collapsible: group.key === 'folders' || group.folders.length > 1,
+      threadLabel: recentThreadLabel(group.folders.reduce((count, folder) => count + (folder.threadCount || 0), 0)),
+    }))
   })
   const projectHistoryIncomplete = state(false)
   const gitInitialized = state(false)

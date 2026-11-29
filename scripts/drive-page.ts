@@ -71,15 +71,16 @@ mkdirSync(dir)
 mkdirSync(secondProject)
 mkdirSync(join(claudeHistory, 'projects', 'fixture'), { recursive: true })
 mkdirSync(join(codexHistory, 'sessions'), { recursive: true })
-writeFileSync(join(codexHistory, 'sessions', 'docs.jsonl'), JSON.stringify({ type: 'session_meta', payload: { cwd: secondProject } }) + '\n')
+writeFileSync(join(codexHistory, 'sessions', 'docs.jsonl'), JSON.stringify({ type: 'session_meta', payload: { cwd: secondProject, id: 'fixture-docs-thread' } }) + '\n')
 writeFileSync(join(dir, 'notes.txt'), 'original\n')
 execSync('git init -q && git add notes.txt && git -c user.email=t@t -c user.name=t commit -q -m init', { cwd: dir })
 execFileSync('git', ['worktree', 'add', '-q', '--detach', historyCheckout], { cwd: dir })
 execFileSync('git', ['clone', '-q', '--local', '--', dir, notesCopy])
 execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/Fixture/notebook.git'], { cwd: dir })
 execFileSync('git', ['remote', 'set-url', 'origin', 'git@github.com:fixture/notebook.git'], { cwd: notesCopy })
-writeFileSync(join(claudeHistory, 'projects', 'fixture', 'notes.jsonl'), JSON.stringify({ type: 'user', cwd: historyCheckout }) + '\n')
-writeFileSync(join(claudeHistory, 'projects', 'fixture', 'notes-copy.jsonl'), JSON.stringify({ type: 'user', cwd: notesCopy }) + '\n')
+for (const [name, cwd] of [['notes', historyCheckout], ['notes-second', historyCheckout], ['notes-copy', notesCopy]]) {
+  writeFileSync(join(claudeHistory, 'projects', 'fixture', name + '.jsonl'), JSON.stringify({ type: 'user', cwd, sessionId: name }) + '\n')
+}
 
 // --- db schema
 const { Database } = await import('bun:sqlite')
@@ -590,12 +591,16 @@ await originGroup.getByRole('button', { name: 'Use folder notes-copy', exact: tr
 check('the picker groups two origin spellings while keeping each checkout selectable',
   await originGroup.getByRole('button', { name: 'Use folder notes-app', exact: true }).count() === 1
   && await recentFolders.getByRole('list', { name: 'Other folders', exact: true }).getByRole('button', { name: 'Use folder docs-site', exact: true }).count() === 1)
+check('the picker shows the recent thread count for each local checkout',
+  (await recentNotes.locator('[data-project-thread-count]').textContent()) === '2 recent threads'
+  && (await originGroup.getByRole('button', { name: 'Use folder notes-copy', exact: true }).locator('[data-project-thread-count]').textContent()) === '1 recent thread')
 const toggleOriginGroup = recentFolders.getByRole('button', { name: 'fixture/notebook', exact: true })
 await toggleOriginGroup.focus()
 await toggleOriginGroup.press('Space')
 await originGroup.waitFor({ state: 'hidden' })
 check('the repository group can collapse while its toggle retains focus',
-  await toggleOriginGroup.getAttribute('aria-expanded') === 'false' && await toggleOriginGroup.evaluate(el => el === document.activeElement))
+  await toggleOriginGroup.getAttribute('aria-expanded') === 'false' && await toggleOriginGroup.evaluate(el => el === document.activeElement)
+  && (await toggleOriginGroup.locator('[data-project-group-thread-count]').textContent()) === '3 recent threads')
 await toggleOriginGroup.press('Enter')
 await originGroup.waitFor()
 check('recent history from a linked checkout is offered under its main project',
