@@ -1,21 +1,24 @@
-/** Reproduce an omitted history read with installed Claude Code and a local model fixture. */
+/** Reproduce an omitted history read with an installed provider and a local model fixture. */
 import type { DriverConfig, ProviderEvent } from '../packages/drivers/src/types'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { chromium, webkit } from 'playwright-core'
 import { ClaudeDriver } from '../packages/drivers/src/claude'
+import { CodexDriver } from '../packages/drivers/src/codex'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/server'
 
-const binaryPath = Bun.which('claude')
-assert.ok(binaryPath, 'Install Claude Code for this drive.')
+const target = process.env.HARNESS_HANDOFF_PROVIDER === 'codex' ? CodexDriver : ClaudeDriver
+const source = target.kind === 'codex' ? 'claude' : 'codex'
+const binaryPath = Bun.which(target.kind)
+assert.ok(binaryPath, `Install ${target.kind} for this drive.`)
 const root = mkdtempSync(join(tmpdir(), 'harness-handoff-history-'))
 const databasePath = join(root, 'fixture.sqlite')
 const projectPath = join(root, 'project')
-const home = join(root, 'claude')
+const home = join(root, target.kind)
 const omitted = 'A' + '🧪'.repeat(6000)
 const firstText = omitted.slice(0, 1023)
 const prompt = 'Recover the omitted history.'
@@ -23,11 +26,64 @@ const reply = 'Recovered the saved history through the tool.'
 const calls: string[] = []
 let messageCount = 0
 let checkedPrompt = false
+
+function checkHandoff(messages: string): void {
+  assert.ok(messages.includes('Recent omitted IDs: 1:reply.'))
+  assert.ok(!messages.includes(firstText))
+  checkedPrompt = true
+}
+
+async function codexResponse(request: Request): Promise<Response> {
+  const body = await request.json() as {
+    input: Array<{ type: string, role?: string, output?: unknown, content?: unknown }>
+    tools?: Array<{ type: string, name: string, tools?: Array<{ name: string }> }>
+  }
+  const namespace = body.tools?.find(tool => tool.type === 'namespace' && tool.tools?.some(entry => entry.name === 'read_thread_history'))
+  const flat = body.tools?.find(tool => tool.type === 'function' && tool.name.endsWith('__read_thread_history'))
+  const name = namespace ? 'read_thread_history' : flat?.name
+  const latestPrompt = body.input.findLastIndex(item => item.type === 'message' && item.role === 'user' && JSON.stringify(item.content ?? '').includes(prompt))
+  const result = body.input.slice(latestPrompt + 1).filter(item => item.type === 'function_call_output').map(item => JSON.stringify(item.output))
+    .find(output => output.includes(firstText))
+  if (result) calls.push(result)
+  const requestMessages = JSON.stringify(body.input)
+  const toolUse = name && !result && latestPrompt >= 0
+  if (toolUse && !checkedPrompt) checkHandoff(requestMessages)
+  const id = `resp_fixture_${++messageCount}`
+  const text = result ? reply : 'The fixture has no history result yet.'
+  const item = toolUse
+    ? { id: `fc_${id}`, type: 'function_call', status: 'completed', name, ...(namespace ? { namespace: namespace.name } : {}),
+        call_id: `call_${id}`, arguments: JSON.stringify({ itemId: '1:reply' }) }
+    : { id: `msg_${id}`, type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text, annotations: [] }] }
+  const usage = { input_tokens: 100, output_tokens: 20, total_tokens: 120,
+    input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } }
+  const response = { id, object: 'response', created_at: 1, model: 'gpt-5.4', status: 'completed', error: null, output: [item], usage }
+  const location = { item_id: item.id, output_index: 0, content_index: 0 }
+  const events = [
+    { type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
+    { type: 'response.output_item.added', output_index: 0,
+      item: toolUse ? { ...item, status: 'in_progress', arguments: '' } : { ...item, status: 'in_progress', content: [] } },
+    ...(!toolUse ? [
+      { type: 'response.content_part.added', ...location, part: { type: 'output_text', text: '', annotations: [] } },
+      { type: 'response.output_text.delta', ...location, delta: text },
+      { type: 'response.output_text.done', ...location, text },
+    ] : []),
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response },
+  ]
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
+}
+
 const model = Bun.serve({
   hostname: '127.0.0.1',
   port: 0,
   async fetch(request) {
     const path = new URL(request.url).pathname
+    if (target.kind === 'codex') {
+      if (path === '/v1/responses' && request.method === 'POST') return codexResponse(request)
+      if (path === '/v1/models') return Response.json({ object: 'list', data: [] })
+      return new Response(null, { status: 404 })
+    }
     if (path === '/v1/messages/count_tokens') return Response.json({ input_tokens: 100 })
     if (path !== '/v1/messages') return new Response(null, { status: 404 })
     const body = await request.json() as {
@@ -42,11 +98,7 @@ const model = Bun.serve({
     const result = historyResults.find(block => block.includes(firstText))
     const requestMessages = JSON.stringify(body.messages)
     const toolUse = name && !result && requestMessages.includes(prompt)
-    if (toolUse) {
-      assert.ok(requestMessages.includes('Recent omitted IDs: 1:reply.'))
-      assert.ok(!requestMessages.includes(firstText))
-      checkedPrompt = true
-    }
+    if (toolUse) checkHandoff(requestMessages)
     if (result) calls.push(result)
     const content = toolUse
       ? { type: 'tool_use', id: 'toolu_history_fixture', name, input: { itemId: '1:reply' } }
@@ -67,17 +119,58 @@ const model = Bun.serve({
   },
 })
 // The native CLI only sees the local model fixture and a disposable account directory.
-Object.assign(process.env, { ANTHROPIC_API_KEY: 'fixture-api-key', ANTHROPIC_BASE_URL: model.url.origin, ENABLE_CLAUDEAI_MCP_SERVERS: 'false', DISABLE_TELEMETRY: '1' })
-delete process.env.ANTHROPIC_AUTH_TOKEN
-delete process.env.CLAUDE_CODE_USE_BEDROCK
-delete process.env.CLAUDE_CODE_USE_VERTEX
-delete process.env.CLAUDE_CODE_USE_FOUNDRY
+if (target.kind === 'claude') {
+  Object.assign(process.env, { ANTHROPIC_API_KEY: 'fixture-api-key', ANTHROPIC_BASE_URL: model.url.origin, ENABLE_CLAUDEAI_MCP_SERVERS: 'false', DISABLE_TELEMETRY: '1' })
+  delete process.env.ANTHROPIC_AUTH_TOKEN
+  delete process.env.CLAUDE_CODE_USE_BEDROCK
+  delete process.env.CLAUDE_CODE_USE_VERTEX
+  delete process.env.CLAUDE_CODE_USE_FOUNDRY
+}
+else {
+  delete process.env.OPENAI_API_KEY
+  delete process.env.OPENAI_BASE_URL
+  delete process.env.OPENAI_IDENTITY_TOKEN_FILE
+  delete process.env.ACCESS_TOKEN
+  mkdirSync(home)
+  writeFileSync(join(home, 'config.toml'), `model = "gpt-5.4"
+model_provider = "fixture"
+check_for_update_on_startup = false
+
+[model_providers.fixture]
+name = "Local fixture"
+base_url = "${model.url.origin}/v1"
+wire_api = "responses"
+`)
+}
 const configure = (config: DriverConfig) => ({ ...config, binaryPath, home })
 const browserType = process.env.HARNESS_BROWSER === 'webkit' ? webkit : chromium
 const colorScheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
 const captures = process.env.HARNESS_SCREENSHOT_DIR
 let host: Awaited<ReturnType<typeof serve>> | undefined
 let browser: Awaited<ReturnType<typeof browserType.launch>> | undefined
+const startHost = () => serve({
+  port: 0,
+  databasePath,
+  resolveDriver: (kind) => {
+    if (kind === target.kind) return { ...target, probe: (config, options) => target.probe(configure(config), options), create: config => target.create(configure(config)) }
+    if (kind !== source) return null
+    return {
+      kind: source,
+      async probe() { return { status: 'ready' } },
+      async create() {
+        return {
+          async *startTurn(): AsyncIterable<ProviderEvent> {
+            yield { type: 'assistant-delta', text: omitted }
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+          async interrupt() {},
+          async respondApproval() {},
+          async stop() {},
+        }
+      },
+    }
+  },
+})
 try {
   mkdirSync(projectPath)
   if (captures) mkdirSync(captures, { recursive: true })
@@ -88,34 +181,12 @@ try {
     db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
     db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
   }
-  host = await serve({
-    port: 0,
-    databasePath,
-    resolveDriver: (kind) => {
-      if (kind === 'claude') return { ...ClaudeDriver, probe: (config, options) => ClaudeDriver.probe(configure(config), options), create: config => ClaudeDriver.create(configure(config)) }
-      if (kind !== 'codex') return null
-      return {
-        kind: 'codex',
-        async probe() { return { status: 'ready' } },
-        async create() {
-          return {
-            async *startTurn(): AsyncIterable<ProviderEvent> {
-              yield { type: 'assistant-delta', text: omitted }
-              yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
-            },
-            async interrupt() {},
-            async respondApproval() {},
-            async stop() {},
-          }
-        },
-      }
-    },
-  })
+  host = await startHost()
   const workspaceId = derivedId('history-project')
   const sessionId = derivedId('history-session')
   const at = 1770000000000
   await host.engine.dispatch({ id: 'history-project', at, command: { type: 'workspace.register', path: projectPath, trusted: true } })
-  await host.engine.dispatch({ id: 'history-session', at, command: { type: 'session.create', workspaceId, driverKind: 'codex' } })
+  await host.engine.dispatch({ id: 'history-session', at, command: { type: 'session.create', workspaceId, driverKind: source } })
   browser = await browserType.launch()
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme, reducedMotion: 'reduce' })
   await page.clock.setFixedTime(at)
@@ -129,12 +200,16 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
   await page.locator('[data-model-picker-trigger]').click()
   const picker = page.getByRole('dialog', { name: 'Agent and model' })
-  await picker.getByRole('button', { name: /^Claude Code/u }).click()
+  await picker.getByRole('button', { name: target.kind === 'codex' ? /^Codex/u : /^Claude Code/u }).click()
   await picker.getByRole('button', { name: 'Provider default', exact: true }).click()
   await page.locator('[data-prompt]').fill(prompt)
   await page.locator('[data-send]').click()
   const handoff = page.locator('[data-turn="2"]')
   const approval = handoff.locator('[data-approval]').filter({ hasText: 'Read saved conversation history' })
+  if (captures) {
+    await approval.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(captures, 'handoff-history-approval.png'), animations: 'disabled' })
+  }
   await approval.getByRole('button', { name: 'Allow', exact: true }).click()
   await handoff.getByText(reply, { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
@@ -148,8 +223,27 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
     if (captures) await page.screenshot({ path: join(captures, `handoff-history-${width}x${height}.png`), animations: 'disabled' })
   }
+  if (target.kind === 'codex') {
+    const providerSessionId = host.engine.current.sessions.get(sessionId)?.providerSessionId
+    assert.ok(providerSessionId)
+    const callCount = calls.length
+    host.stop()
+    host = await startHost()
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(`http://127.0.0.1:${host.server.port}/s/${sessionId}`)
+    await handoff.getByText(reply, { exact: true }).waitFor()
+    await page.locator('[data-prompt]').fill(prompt)
+    await page.locator('[data-send]').click()
+    const continued = page.locator('[data-turn="3"]')
+    await continued.locator('[data-approval]').filter({ hasText: 'Read saved conversation history' })
+      .getByRole('button', { name: 'Allow', exact: true }).click()
+    await continued.getByText(reply, { exact: true }).waitFor()
+    await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+    assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, providerSessionId)
+    assert.equal(calls.length, callCount + 1)
+  }
   assert.deepEqual(errors, [])
-  console.log(`HANDOFF HISTORY DRIVE: PASS (${browserType.name()}, ${colorScheme})`)
+  console.log(`HANDOFF HISTORY DRIVE: PASS (${target.kind}, ${browserType.name()}, ${colorScheme})`)
 }
 finally {
   await browser?.close()
