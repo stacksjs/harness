@@ -992,6 +992,7 @@ try {
   const enter = touch.getByRole('button', { name: 'Return', exact: true })
   await enter.waitFor()
   check('touch terminal opens the editable keyboard input', await input.evaluate(element => element === document.activeElement))
+  await touch.locator('[data-keyboard-focus="true"] [data-terminal-cursor]').waitFor()
   await touch.keyboard.insertText('echo "touch-$((15+9))"x')
   await touch.keyboard.press('Backspace')
   await enter.tap()
@@ -1130,10 +1131,51 @@ if (screenshotDir) {
   }
 }
 await page.setViewportSize({ width: 1280, height: 720 })
+const terminalHost = page.locator('[data-terminal-host]')
+const terminalCaret = terminalHost.locator('[data-terminal-cursor]')
+const caretProgram = join(fixtureBin, 'terminal-caret.sh')
+writeFileSync(caretProgram, [
+  "printf '\\033[?1049h\\033[2J\\033[HCaret fixture\\033[3;6H\\033[6 q'",
+  'read -r line',
+  "printf '\\033[?25l'",
+  'read -r line',
+  "printf '\\033[?1049l\\033[0 q\\033[?25h'",
+].join('\n') + '\n')
+await terminalHost.focus()
+await page.keyboard.type('sh "' + caretProgram + '"')
+await page.keyboard.press('Enter')
+await waitForTerminalLine('Caret fixture')
+await terminalHost.focus()
+await page.waitForFunction(() => {
+  const caret = document.querySelector<HTMLElement>('[data-terminal-cursor][data-shape="bar"]')
+  const grid = caret?.parentElement
+  if (!caret || caret.hidden || !grid) return false
+  const bounds = caret.getBoundingClientRect()
+  const origin = grid.getBoundingClientRect()
+  const cellWidth = grid.parentElement!.querySelector('[data-term-metric]')!.getBoundingClientRect().width / 10
+  return bounds.width === 2
+    && grid.parentElement!.scrollHeight <= grid.parentElement!.clientHeight
+    && Math.abs(origin.y - grid.parentElement!.getBoundingClientRect().y - 8) < 1
+    && Math.abs(bounds.x - origin.x - 5 * cellWidth) < 1
+    && Math.abs(bounds.y - origin.y - 2 * bounds.height) < 1
+})
+await capture('terminal-caret-alternate-screen')
+await page.reload()
+await waitForTerminalLine('Caret fixture')
+await terminalHost.focus()
+await terminalHost.locator('[data-terminal-cursor][data-shape="bar"][data-blink="false"]').waitFor()
+check('terminal caret position and style survive reconnect', await terminalCaret.evaluate(caret =>
+  caret.style.getPropertyValue('--terminal-cursor-column') === '5' && caret.style.getPropertyValue('--terminal-cursor-row') === '2'))
+await terminalHost.press('Enter')
+await terminalCaret.waitFor({ state: 'hidden' })
+await terminalHost.press('Enter')
+await terminalHost.locator('[data-terminal-cursor][data-shape="block"]').waitFor()
+await waitForTerminalLine('still-44')
+check('terminal restores its caret and main buffer after an alternate program exits', true)
+await terminalHost.focus()
 await page.keyboard.type('for i in $(seq 1 35); do echo "history-$i"; done')
 await page.keyboard.press('Enter')
 await waitForTerminalLine('history-35')
-const terminalHost = page.locator('[data-terminal-host]')
 const terminalShortcut = async (label: string): Promise<string> => {
   const chord = (await page.getByRole('button', { name: label, exact: true }).getAttribute('aria-keyshortcuts'))?.split(' ')[0]
   if (!chord) throw new Error(`Missing advertised shortcut for ${label}`)
@@ -1160,6 +1202,7 @@ check('terminal Select all scopes the selection to its retained output',
     return Boolean(selection && host.contains(selection.anchorNode) && host.contains(selection.focusNode)
       && selection.toString().includes('history-1') && selection.toString().includes('latest-45'))
   }))
+await terminalCaret.waitFor({ state: 'hidden' })
 const excerptComposer = page.locator('[data-composer-terminal-excerpts]')
 const composerEditor = page.locator('[data-prompt]')
 const beforeTerminalExcerpt = await composerEditor.inputValue()

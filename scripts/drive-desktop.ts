@@ -134,6 +134,11 @@ try {
     'stty "$mode"',
     ': > ../redraw-restored',
   ].join('\n') + '\n')
+  writeFileSync(join(projectDir, 'caret-probe.sh'), [
+    "printf '\\033[?1049h\\033[2J\\033[HCaret fixture\\033[3;6H\\033[6 q'",
+    'read -r line',
+    "printf '\\033[?1049l\\033[0 q\\033[?25h'",
+  ].join('\n') + '\n')
   run('git', ['-C', projectDir, 'init', '-q'])
   {
     using db = new Database(databasePath)
@@ -234,6 +239,11 @@ try {
   const directoryProof = join(projectDir, 'directory-after.txt')
   await waitFor(() => existsSync(directoryProof) && readFileSync(directoryProof, 'utf8').trim() === retainedDirectory,
     'the reattached shell to retain its working directory')
+  typeCommand(reattached.owner, 'sh ../caret-probe.sh')
+  await waitForWindowText(reattached.owner, 'Caret fixture')
+  capture(reattached.windowId, 'craft-terminal-caret-alternate.png')
+  run(helper, ['enter', reattached.owner])
+  await waitFor(() => !windowHasText(reattached.owner, 'Caret fixture'), 'the main terminal screen to return')
   typeCommand(reattached.owner, 'exit 7')
   await waitForWindowText(reattached.owner, 'exited (7)', 'Restart terminal')
   capture(reattached.windowId, 'craft-terminal-exited.png')
