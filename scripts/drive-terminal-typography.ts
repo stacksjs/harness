@@ -84,7 +84,9 @@ try {
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
   async function openAppearance() {
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
-    await settings.getByRole('button', { name: 'Appearance', exact: true }).click()
+    const search = settings.getByRole('searchbox', { name: 'Search settings sections', exact: true })
+    await search.fill('terminal font size')
+    await search.press('Enter')
     await page.waitForURL(url => url.pathname === '/settings/appearance')
   }
   const preview = settings.locator('[data-terminal-font-preview]')
