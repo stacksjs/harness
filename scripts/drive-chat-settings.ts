@@ -120,7 +120,12 @@ try {
     await page.getByRole('button', { name: 'Send', exact: true }).click()
   }
 
-  await page.goto(settings)
+  await page.goto(settings.replace('/settings/chat', '/settings/general'))
+  const settingsSearch = page.getByRole('searchbox', { name: 'Search settings sections' })
+  await settingsSearch.fill('tool calls')
+  await page.getByRole('button', { name: 'General', exact: true }).waitFor({ state: 'hidden' })
+  await settingsSearch.press('Enter')
+  await page.waitForURL(settings)
   await visibility.waitFor()
   assert.deepEqual(await visibility.locator('option').allTextContents(), ['Show all', 'Hide successful', 'Hide all', 'Zen'])
   for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const) {

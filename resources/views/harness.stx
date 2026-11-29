@@ -2779,7 +2779,7 @@ defineClientPayload({
     const query = settingsQuery().trim().toLowerCase()
     return settingsSections.filter(section => section.label.toLowerCase().includes(query) || section.id.includes(query)
       || (section.id === 'threads' && ['snooze options', 'auto-settle inactive threads'].some(label => label.includes(query)))
-      || (section.id === 'chat' && ['composer', 'send shortcut'].some(label => label.includes(query))))
+      || (section.id === 'chat' && ['composer', 'send shortcut', 'follow-up behavior', 'activity', 'tool calls in chat', 'zen'].some(label => label.includes(query))))
   })
   const settingsSelectionLabel = derived(() => settingsSections.find(section => section.id === settingsSelection())?.label || 'General')
 
