@@ -238,9 +238,14 @@ interface PendingPermission {
 interface AcpSessionBehavior {
   configure?: (config: DriverConfig) => ReadonlyArray<{ configId: string, value: string }>
   oneTimeAutoApproval?: boolean
+  compaction?: {
+    method: string
+    advertised: (result: Frame['result']) => boolean
+  }
 }
 
 class AcpInstance implements ProviderInstance {
+  readonly compact?: ProviderInstance['compact']
   private child: ChildProcessWithoutNullStreams | null = null
   private nextId = 0
   private readonly pending = new Map<number | string, (frame: Frame) => void>()
@@ -248,6 +253,8 @@ class AcpInstance implements ProviderInstance {
   private readonly inputs = new Map<string, { rpcId: number | string, form: NonNullable<ReturnType<typeof acpInputForm>> }>()
   private sessionId: string | null = null
   private sessionConfigured = false
+  private compactionSupported = false
+  private compacting = false
   private queue: EventQueue | null = null
   /**
    * `session/load` replays the whole conversation as `session/update`
@@ -261,7 +268,15 @@ class AcpInstance implements ProviderInstance {
     private readonly args: string[],
     private readonly config: DriverConfig,
     private readonly behavior: AcpSessionBehavior,
-  ) {}
+  ) {
+    const compaction = behavior.compaction
+    if (compaction) {
+      this.compact = (providerSessionId) => {
+        this.compacting = true
+        return this.runOperation(queue => this.runCompaction(providerSessionId, compaction.method, queue))
+      }
+    }
+  }
 
   private async ensureProcess(): Promise<void> {
     if (this.child) return
@@ -277,7 +292,9 @@ class AcpInstance implements ProviderInstance {
     }) as ChildProcessWithoutNullStreams
     this.child = child
 
-    const read = createLineReader(line => this.onLine(line))
+    const read = createLineReader((line) => {
+      if (this.child === child) this.onLine(line)
+    })
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => read(chunk))
     // stderr is the agent's own tracing, not part of the protocol; it must not
@@ -289,6 +306,7 @@ class AcpInstance implements ProviderInstance {
       this.child = null
       this.sessionId = null
       this.sessionConfigured = false
+      this.compactionSupported = false
       this.inputs.clear()
       this.permissions.clear()
       const error = { message }
@@ -306,6 +324,8 @@ class AcpInstance implements ProviderInstance {
     const initialized = await this.request('initialize', initializeParams())
     if (initialized.error)
       throw new Error(readableAcpError(initialized.error))
+    if (this.child === child)
+      this.compactionSupported = this.behavior.compaction?.advertised(initialized.result) ?? false
   }
 
   private onLine(line: string): void {
@@ -338,7 +358,7 @@ class AcpInstance implements ProviderInstance {
   private onServerRequest(frame: Frame): void {
     if (frame.method === 'elicitation/create') {
       const form = acpInputForm(frame.params?.requestedSchema, frame.params?.message)
-      if (!this.queue || this.queue.closed || this.replaying || !form
+      if (!this.queue || this.queue.closed || this.replaying || this.compacting || !form
         || (frame.params?.mode !== undefined && frame.params.mode !== 'form')
         || (frame.params?.sessionId !== undefined && frame.params.sessionId !== this.sessionId)) {
         this.respond(frame.id!, { action: 'decline' })
@@ -366,7 +386,7 @@ class AcpInstance implements ProviderInstance {
       : offered
     const requestId = String(frame.id)
     const choices = acpApprovalChoices(options)
-    if (!this.queue || this.queue.closed || this.replaying || !choices.length
+    if (!this.queue || this.queue.closed || this.replaying || this.compacting || !choices.length
       || (frame.params?.sessionId !== undefined && frame.params.sessionId !== this.sessionId)) {
       this.respond(frame.id!, { outcome: { outcome: 'cancelled' } })
       return
@@ -397,7 +417,7 @@ class AcpInstance implements ProviderInstance {
     if (frame.method !== 'session/update') return
     // Replayed history (during session/load) and frames for a session this
     // instance no longer owns must not land in the current turn.
-    if (this.replaying) return
+    if (this.replaying || this.compacting) return
     if (this.sessionId && frame.params?.sessionId && frame.params.sessionId !== this.sessionId) return
     for (const event of translateUpdate(frame.params?.update)) this.queue?.push(event)
   }
@@ -423,15 +443,58 @@ class AcpInstance implements ProviderInstance {
   }
 
   startTurn(input: StartTurnInput): AsyncIterable<ProviderEvent> {
+    this.compacting = false
+    return this.runOperation(queue => this.run(input, queue))
+  }
+
+  private runOperation(run: (queue: EventQueue) => Promise<void>): AsyncIterable<ProviderEvent> {
     const queue = new EventQueue()
     this.queue = queue
     this.inputs.clear()
 
-    void this.run(input, queue).catch((error: unknown) => {
+    void run(queue).catch((error: unknown) => {
       queue.finish({ type: 'error', message: error instanceof Error ? error.message : String(error) })
     })
 
     return queue
+  }
+
+  private async loadSession(providerSessionId: string, queue: EventQueue): Promise<void> {
+    this.replaying = true
+    try {
+      const loaded = await this.request('session/load', {
+        sessionId: providerSessionId,
+        cwd: this.config.workspacePath,
+        mcpServers: mcpServersParam(this.config.mcpServers),
+      })
+      if (!loaded.error && !queue.closed && this.queue === queue) this.sessionId = providerSessionId
+    }
+    finally {
+      this.replaying = false
+    }
+  }
+
+  private async runCompaction(providerSessionId: string, method: string, queue: EventQueue): Promise<void> {
+    await this.ensureProcess()
+    if (queue.closed || this.queue !== queue) return
+    if (!this.compactionSupported) {
+      queue.finish({ type: 'error', message: 'The agent does not advertise native compaction.' })
+      return
+    }
+    if (providerSessionId && !this.sessionId) await this.loadSession(providerSessionId, queue)
+    if (queue.closed || this.queue !== queue) return
+    if (!this.sessionId || this.sessionId !== providerSessionId) {
+      queue.finish({ type: 'resume-unavailable' })
+      return
+    }
+
+    const compacted = await this.request(method, { sessionId: providerSessionId })
+    if (queue.closed || this.queue !== queue) return
+    if (compacted.error || compacted.result?.success !== true) {
+      queue.finish({ type: 'error', message: compacted.error ? readableAcpError(compacted.error) : 'The agent could not compact the conversation.' })
+      return
+    }
+    queue.finish({ type: 'turn-complete', tokensIn: 0, tokensOut: 0, costMicros: 0, contextCompacted: true })
   }
 
   private async run(input: StartTurnInput, queue: EventQueue): Promise<void> {
@@ -441,21 +504,12 @@ class AcpInstance implements ProviderInstance {
     // Resume the provider's own session when we have one, so a restarted server
     // continues the conversation instead of starting a stranger.
     if (input.providerSessionId && !this.sessionId) {
-      this.replaying = true
-      const loaded = await this.request('session/load', {
-        sessionId: input.providerSessionId,
-        cwd: this.config.workspacePath,
-        mcpServers: mcpServersParam(this.config.mcpServers),
-      })
-      this.replaying = false
+      await this.loadSession(input.providerSessionId, queue)
       if (queue.closed || this.queue !== queue) return
-      if (loaded.error && input.requireResume) {
+      if (!this.sessionId && input.requireResume) {
         queue.finish({ type: 'resume-unavailable' })
         return
       }
-      // A session the agent has forgotten (pruned, or another machine's) must
-      // not take the turn down — falling through starts a fresh one.
-      if (!loaded.error) this.sessionId = input.providerSessionId
     }
 
     if (!this.sessionId) {
@@ -500,6 +554,10 @@ class AcpInstance implements ProviderInstance {
   }
 
   async interrupt(): Promise<void> {
+    if (this.compacting) {
+      if (this.queue && !this.queue.closed) await this.stop()
+      return
+    }
     if (!this.sessionId) {
       if (this.queue && !this.queue.closed) await this.stop()
       return
@@ -549,6 +607,8 @@ class AcpInstance implements ProviderInstance {
     this.child = null
     this.sessionId = null
     this.sessionConfigured = false
+    this.compactionSupported = false
+    this.compacting = false
     for (const resolve of this.pending.values()) resolve({ error: { message: 'The agent stopped.' } })
     this.pending.clear()
     child?.kill()

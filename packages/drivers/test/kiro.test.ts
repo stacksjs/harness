@@ -1,6 +1,6 @@
 import type { ProviderEvent } from '../src/types'
 import { expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runConformance } from '../src/conformance'
@@ -45,13 +45,21 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
     const frame = JSON.parse(line)
     const { id, method, params, result } = frame
     record(frame)
-    if (method === 'initialize') send({ id, result: { protocolVersion: 1 } })
+    if (method === 'initialize') {
+      const extensionMethods = account.compaction ? ['_kiro/session/compact'] : []
+      send({ id, result: { protocolVersion: 1, agentCapabilities: { _meta: { kiro: { extensionMethods } } } } })
+    }
     else if (method === 'session/new') send({ id, result: { sessionId } })
     else if (method === 'session/load' && params.sessionId === sessionId) {
       chunk('history already shown')
       send({ id, result: {} })
     }
+    else if (method === 'session/load') send({ id, error: { code: -32602, message: 'Unknown conversation' } })
     else if (method === 'session/set_config_option') send({ id, result: {} })
+    else if (method === '_kiro/session/compact' && params.sessionId === sessionId) {
+      chunk('private compaction summary')
+      if (account.compaction !== 'wait') send({ id, result: { success: account.compaction === 'confirmed' } })
+    }
     else if (method === 'session/prompt') {
       if (params.prompt[0]?.text.includes('approve')) {
         promptId = id
@@ -89,12 +97,19 @@ function testCli() {
 }
 
 function calls(home: string) {
-  return readFileSync(join(home, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const log = join(home, 'calls.jsonl')
+  return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
 }
 
 const available = {
   default_model: 'auto',
   models: [{ model_id: 'auto', model_name: 'Auto' }, { model_id: 'fixture-sonnet', model_name: 'Fixture Sonnet' }],
+}
+
+async function collect(events: AsyncIterable<ProviderEvent>): Promise<ProviderEvent[]> {
+  const result: ProviderEvent[] = []
+  for await (const event of events) result.push(event)
+  return result
 }
 
 it('uses native Kiro status and skips model discovery for an unconfirmed login', async () => {
@@ -198,6 +213,76 @@ it('ends the turn if the executable disappears after discovery', async () => {
     const events = []
     for await (const event of instance.startTurn({ text: 'continue' })) events.push(event)
     expect(events).toEqual([{ type: 'error', message: `Could not start ${config.binaryPath}.` }])
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
+it('compacts the loaded Kiro conversation and keeps its next prompt in the same session', async () => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, compaction: 'confirmed' })
+  const instance = await KiroDriver.create(config)
+  try {
+    const providerSessionId = 'kiro-native-fixture'
+    expect(await collect(instance.compact!(providerSessionId))).toEqual([
+      { type: 'turn-complete', contextCompacted: true, tokensIn: 0, tokensOut: 0, costMicros: 0 },
+    ])
+    expect(await collect(instance.startTurn({ text: 'continue', providerSessionId })))
+      .toMatchObject([{ type: 'assistant-delta', text: 'ok' }, { type: 'turn-complete' }])
+    const frames = calls(config.home).filter(entry => entry.method)
+    expect(frames.map(entry => entry.method)).toEqual([
+      'initialize', 'session/load', '_kiro/session/compact', 'session/set_config_option', 'session/prompt',
+    ])
+    expect(frames[2].params).toEqual({ sessionId: providerSessionId })
+    expect(frames[4].params.sessionId).toBe(providerSessionId)
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
+it.each([
+  { name: 'missing advertisement', mode: undefined, id: 'kiro-native-fixture', result: 'error', requested: false },
+  { name: 'negative confirmation', mode: 'refused', id: 'kiro-native-fixture', result: 'error', requested: true },
+  { name: 'missing native conversation', mode: 'confirmed', id: 'expired', result: 'resume-unavailable', requested: false },
+])('does not claim compaction with $name', async ({ mode, id, result, requested }) => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, compaction: mode })
+  const instance = await KiroDriver.create(config)
+  try {
+    expect(await collect(instance.compact!(id))).toMatchObject([{ type: result }])
+    const methods = calls(config.home).flatMap(entry => entry.method ? [entry.method] : [])
+    expect(methods.includes('_kiro/session/compact')).toBe(requested)
+    expect(methods).not.toContain('session/new')
+    expect(methods).not.toContain('session/prompt')
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+})
+
+it('stops an unconfirmed compaction and can reopen the same native conversation', async () => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, compaction: 'wait' })
+  const instance = await KiroDriver.create(config)
+  try {
+    const providerSessionId = 'kiro-native-fixture'
+    const events = collect(instance.compact!(providerSessionId))
+    let started = false
+    for (let tries = 0; tries < 100 && !started; tries++) {
+      await Bun.sleep(20)
+      started = calls(config.home).some(entry => entry.method === '_kiro/session/compact')
+    }
+    expect(started).toBe(true)
+    await instance.interrupt()
+    expect(await events).toEqual([])
+    expect(await collect(instance.startTurn({ text: 'continue', providerSessionId })))
+      .toMatchObject([{ type: 'assistant-delta', text: 'ok' }, { type: 'turn-complete' }])
+    expect(calls(config.home).filter(entry => entry.method === 'session/load')).toHaveLength(2)
   }
   finally {
     await instance.stop()

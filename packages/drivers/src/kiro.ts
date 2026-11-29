@@ -6,12 +6,20 @@ import { probeBinary, runQuiet } from './cli-driver'
 // at 431da7f4e55b82b386e68a9f32c543fac2efedf5. Login stays in the Kiro CLI.
 const binary = 'kiro-cli'
 const defaultModelId = 'default'
+const compactMethod = '_kiro/session/compact'
 const transport = createAcpDriver({
   kind: 'kiro',
   binary,
   acpArgs: () => ['acp', '--agent-engine=v3', '--auth-method=cli'],
   sessionBehavior: {
     oneTimeAutoApproval: true,
+    compaction: {
+      method: compactMethod,
+      advertised: (result) => {
+        const extensions = result?.agentCapabilities?._meta?.kiro?.extensionMethods
+        return Array.isArray(extensions) && extensions.includes(compactMethod)
+      },
+    },
     configure: (config) => [
       { configId: 'autopilot', value: config.autoApprove ? 'on' : 'off' },
       ...(config.model && config.model !== defaultModelId ? [{ configId: 'model', value: config.model }] : []),
