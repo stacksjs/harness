@@ -135,7 +135,7 @@ try {
     ': > ../redraw-restored',
   ].join('\n') + '\n')
   writeFileSync(join(projectDir, 'caret-probe.sh'), [
-    "printf '\\033[?1049h\\033[2J\\033[HCaret fixture\\033[3;6H\\033[6 q'",
+    "printf '\\033[?1049h\\033[2J\\033[HCaret fixture\\033[3;1H界é👩‍💻\\033[6 q'",
     'read -r line',
     "printf '\\033[?1049l\\033[0 q\\033[?25h'",
   ].join('\n') + '\n')

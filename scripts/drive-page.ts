@@ -1135,7 +1135,7 @@ const terminalHost = page.locator('[data-terminal-host]')
 const terminalCaret = terminalHost.locator('[data-terminal-cursor]')
 const caretProgram = join(fixtureBin, 'terminal-caret.sh')
 writeFileSync(caretProgram, [
-  "printf '\\033[?1049h\\033[2J\\033[HCaret fixture\\033[3;6H\\033[6 q'",
+  "printf '\\033[?1049h\\033[2J\\033[HCaret fixture\\033[3;1H界é👩‍💻\\033[6 q'",
   'read -r line',
   "printf '\\033[?25l'",
   'read -r line',
@@ -1153,7 +1153,12 @@ await page.waitForFunction(() => {
   const bounds = caret.getBoundingClientRect()
   const origin = grid.getBoundingClientRect()
   const cellWidth = grid.parentElement!.querySelector('[data-term-metric]')!.getBoundingClientRect().width / 10
+  const screen = grid.querySelector('[data-terminal-screen]')
+  const wideGlyphs = [...grid.querySelectorAll('.t-wide')]
   return bounds.width === 2
+    && screen?.textContent?.includes('界é👩‍💻')
+    && wideGlyphs.length === 2
+    && wideGlyphs.every(glyph => Math.abs(glyph.getBoundingClientRect().width - 2 * cellWidth) < 1)
     && grid.parentElement!.scrollHeight <= grid.parentElement!.clientHeight
     && Math.abs(origin.y - grid.parentElement!.getBoundingClientRect().y - 8) < 1
     && Math.abs(bounds.x - origin.x - 5 * cellWidth) < 1
