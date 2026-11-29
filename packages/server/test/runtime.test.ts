@@ -988,6 +988,85 @@ describe('fresh provider session', () => {
 })
 
 describe('provider handoff', () => {
+  it.each(['shared', 'separate', 'fresh'] as const)('chooses the correct Codex continuation for %s mode', async (mode) => {
+    const databasePath = join(dir, 'test.sqlite')
+    const profileId = derivedId('switch-profile')
+    const workspaceId = derivedId('switch-workspace')
+    const sessionId = derivedId('switch-session')
+    const shared = join(dir, 'shared')
+    const separate = join(dir, 'separate')
+    mkdirSync(shared)
+    mkdirSync(separate)
+    const native = mode === 'shared'
+    {
+      using db = new Database(databasePath)
+      db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT)')
+      const add = db.query("INSERT INTO provider_instances VALUES (?, ?, 'codex', NULL, ?, ?)")
+      add.run(1, profileId, './first', JSON.stringify({ codexSharedHome: shared }))
+      add.run(2, profileId, './second', JSON.stringify({ codexSharedHome: mode === 'separate' ? separate : shared }))
+    }
+    const calls: Array<{ home?: string, input: StartTurnInput }> = []
+    const { driver } = fakeDriver([])
+    const resolveDriver = () => ({
+      ...driver,
+      async create(config: DriverConfig) {
+        return {
+          ...await driver.create(config),
+          async *startTurn(input: StartTurnInput): AsyncIterable<ProviderEvent> {
+            calls.push({ home: config.home, input })
+            if (!input.providerSessionId)
+              yield { type: 'session-bound', providerSessionId: calls.length === 1 ? 'original-native' : 'replacement-native' }
+            yield { type: 'assistant-delta', text: 'Fixture reply.' }
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+        }
+      },
+    })
+    const start = () => serve({ port, databasePath, resolveDriver })
+    harness = await start()
+    const send = async (id: string, command: Command) => harness.engine.dispatch({ id, at: 2, command })
+    await send('switch-profile', { type: 'profile.create', name: 'Accounts' })
+    await send('switch-workspace', { type: 'workspace.add', profileId, path: dir })
+    await send('switch-trust', { type: 'workspace.trust', workspaceId, trusted: true })
+    await send('switch-session', { type: 'session.create', workspaceId, driverKind: 'codex', providerInstanceId: 1 })
+    let client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    const tell = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: 10, command } })
+    const completed = (turnId: number) => client.waitFor('turn.completed', 3000, event => event.turnId === turnId)
+    const forgedMode = { resumeCodexSession: true }
+    try {
+      client.send({ t: 'subscribe', sessionId })
+      tell('before-switch', { type: 'session.turn.start', sessionId, text: 'Original prompt.' })
+      expect(await completed(1)).toBeTruthy()
+      tell('switch-account', {
+        type: 'session.handoff', sessionId, driverKind: 'codex', providerInstanceId: 2, afterTurnId: 1, text: 'Switch accounts.',
+        ...(mode === 'fresh' ? { freshContext: true } : {}),
+        ...forgedMode,
+      })
+      const switched = await client.waitFor('session.provider-switched')
+      expect(switched).toMatchObject({ providerInstanceId: 2 })
+      expect(switched?.resumeNative).toBe(native ? true : undefined)
+      expect(await completed(2)).toBeTruthy()
+      expect(calls[1]?.home).toBe(join(dir, 'second'))
+      expect(calls[1]?.input.providerSessionId).toBe(native ? 'original-native' : undefined)
+      if (native || mode === 'fresh') expect(calls[1]?.input.text).toBe('Switch accounts.')
+      else expect(calls[1]?.input.text).toContain('Original prompt.')
+
+      client.close()
+      harness.stop()
+      harness = await start()
+      const expectedId = native ? 'original-native' : 'replacement-native'
+      expect(harness.engine.current.sessions.get(sessionId)).toMatchObject({ providerInstanceId: 2, providerSessionId: expectedId })
+      client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+      client.send({ t: 'subscribe', sessionId })
+      tell('after-restart', { type: 'session.turn.start', sessionId, text: 'After restart.' })
+      expect(await completed(3)).toBeTruthy()
+      expect(calls[2]).toMatchObject({ home: join(dir, 'second'), input: { providerSessionId: expectedId, text: 'After restart.' } })
+    }
+    finally {
+      client.close()
+    }
+  })
+
   it.each(['resumed', 'missing', 'ambiguous', 'over-capacity', 'changed-model', 'small-window'] as const)('continues a saved account after host restart when the return is %s', async (outcome) => {
     const databasePath = join(dir, 'test.sqlite')
     {

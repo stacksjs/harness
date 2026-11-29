@@ -2,6 +2,7 @@ import type { DriverKind } from '@harness/contract'
 import type { ChatGptCredentialStore, DriverConfig } from '@harness/drivers'
 import { providerConfigPath } from '@harness/drivers'
 import { Database } from 'bun:sqlite'
+import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,6 +10,16 @@ export type SavedProviderLaunch = Pick<DriverConfig, 'binaryPath' | 'home' | 'co
 
 export function chatGptCredentialDirectory(): string {
   return join(homedir(), '.harness', 'credentials', 'chatgpt')
+}
+
+export async function sameCodexSessionHome(source: SavedProviderLaunch, target: SavedProviderLaunch, workspacePath: string): Promise<boolean> {
+  // Compare the native session storage, independent of the account's login.
+  // Keep the canonical paths on the host.
+  if (source.chatGptClientId || target.chatGptClientId) return false
+  const defaultHome = process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')
+  const path = (launch: SavedProviderLaunch) => realpath(providerConfigPath(workspacePath, launch.codexSharedHome ?? launch.home ?? defaultHome))
+  const [from, to] = await Promise.allSettled([path(source), path(target)])
+  return from.status === 'fulfilled' && to.status === 'fulfilled' && from.value === to.value
 }
 
 interface ProviderRow {

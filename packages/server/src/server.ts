@@ -57,7 +57,7 @@ import { generatedPullRequestText, openRepositoryPullRequest, parsePullRequestSu
 import { readRepositoryPullRequestChecks } from './repository-pull-request-checks'
 import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, syncRepository } from './repository-sync'
 import type { RepositorySyncAction } from './repository-sync'
-import { chatGptCredentialDirectory, providerLaunchConfig, SavedProviderInstances } from './provider-instances'
+import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances } from './provider-instances'
 import { defaultWorkspacePath, ProviderRuntime, releaseWorktrees, worktreesOfProfile } from './runtime'
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
 import { settingsSection, workspaceReturn } from './settings-location'
@@ -320,9 +320,23 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const workspace = engine.current.workspaces.get(command.workspaceId)
         if (workspace?.scratch) await openScratchWorkspace(workspace.path)
       }
-      if ((command.type === 'session.turn.start' || command.type === 'session.queue.add' || command.type === 'session.handoff') && command.uploads !== undefined) {
-        const files = await composerAttachments.resolve(command.uploads, command.sessionId, attachmentOwners.get(envelope) ?? 'local')
-        return { type: 'thread.composer.submit', intent: command, attachments: files }
+      if (command.type === 'session.turn.start' || command.type === 'session.queue.add' || command.type === 'session.handoff') {
+        let resumeCodexSession = false
+        if (command.type === 'session.handoff' && command.driverKind === 'codex' && !command.freshContext) {
+          const session = engine.current.sessions.get(command.sessionId)
+          const workspace = session && engine.current.workspaces.get(session.workspaceId)
+          if (workspace?.trusted && session?.driverKind === 'codex' && session.providerSessionId) {
+            const launch = (id: number | undefined) => id === undefined ? {} : savedProviders.find(id, workspace.profileId, 'codex', workspace.path)
+            const source = launch(session.providerInstanceId)
+            const target = launch(command.providerInstanceId)
+            if (source && target) resumeCodexSession = await sameCodexSessionHome(source, target, workspace.path)
+          }
+        }
+        if (command.uploads !== undefined || resumeCodexSession) {
+          const files = command.uploads === undefined ? undefined
+            : await composerAttachments.resolve(command.uploads, command.sessionId, attachmentOwners.get(envelope) ?? 'local')
+          return { type: 'thread.composer.submit', intent: command, attachments: files, ...(resumeCodexSession ? { resumeCodexSession: true } : {}) }
+        }
       }
       if (command.type !== 'workspace.register') return command
       if (typeof command.trusted !== 'boolean')

@@ -312,11 +312,11 @@ function approvalDetail(args: unknown): string | undefined {
   return detail
 }
 
-export function reduce(state: HarnessState, command: Command, envelope: CommandEnvelope, attachments?: ComposerAttachment[]): AppendableEvent[] {
+export function reduce(state: HarnessState, command: Command, envelope: CommandEnvelope, attachments?: ComposerAttachment[], resumeCodexSession?: true): AppendableEvent[] {
   if (command.type === 'thread.composer.submit') {
-    if (isClearCommand(command.intent.text) || isCompactCommand(command.intent.text))
+    if (command.attachments !== undefined && (isClearCommand(command.intent.text) || isCompactCommand(command.intent.text)))
       throw new InvalidCommand('Remove the attachments before running this command.')
-    return reduce(state, command.intent, envelope, command.attachments)
+    return reduce(state, command.intent, envelope, command.attachments, command.resumeCodexSession)
   }
   const terminalExcerpts = 'terminalExcerpts' in command ? command.terminalExcerpts : undefined
   if (terminalExcerpts !== undefined && !validTerminalExcerpts(terminalExcerpts))
@@ -1037,6 +1037,8 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       if (command.model !== undefined && (typeof command.model !== 'string' || !command.model.trim() || command.model.length > 200))
         throw new InvalidCommand('Choose a valid model for this conversation.')
       const model = sessionModel(command)
+      const resumeNative = resumeCodexSession && !command.freshContext
+        && session.driverKind === 'codex' && command.driverKind === 'codex' && Boolean(session.providerSessionId)
       const event = { sessionId: session.id, commandId, at }
       return [
         { ...event, payload: {
@@ -1044,6 +1046,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           afterTurnId: command.afterTurnId,
           driverKind: command.driverKind,
           ...(command.providerInstanceId === undefined ? {} : { providerInstanceId: command.providerInstanceId }),
+          ...(resumeNative ? { resumeNative: true as const } : {}),
           ...model,
         } },
         { ...event, payload: {

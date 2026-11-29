@@ -47,7 +47,7 @@ export interface SessionState {
   providerSessionId: string
   /** Last confirmed native conversation and coverage for each provider account. */
   providerConversations?: Record<string, ProviderConversation>
-  handoff?: { afterTurnId: number, pending: boolean }
+  handoff?: { afterTurnId: number, pending: boolean, resumeNative?: true }
   fork?: ForkSource & { state: 'pending' | 'ready' | 'failed', nativeSessionId?: string, error?: string }
   pullRequest?: PullRequestCheckout
   linkedPullRequests?: RepositoryPullRequest[]
@@ -732,14 +732,20 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
     case 'session.provider-switched': {
       const session = state.sessions.get(event.sessionId)
       if (!session) break
+      const resumeNative = p.resumeNative && session.driverKind === 'codex' && p.driverKind === 'codex' && Boolean(session.providerSessionId)
+      const saved = resumeNative ? providerConversation(session) : undefined
+      const continuation = saved?.providerSessionId === session.providerSessionId ? saved : undefined
+      if (continuation) forgetProviderConversation(session)
       session.driverKind = p.driverKind
       if (p.providerInstanceId === undefined) delete session.providerInstanceId
       else session.providerInstanceId = p.providerInstanceId
       session.model = p.model ?? ''
       if (p.codexTurnOptions === undefined) delete session.codexTurnOptions
       else session.codexTurnOptions = p.codexTurnOptions
-      session.providerSessionId = ''
-      session.handoff = { afterTurnId: p.afterTurnId, pending: true }
+      if (continuation && session.providerConversations)
+        session.providerConversations[providerConversationKey(session)] = continuation
+      if (!resumeNative) session.providerSessionId = ''
+      session.handoff = { afterTurnId: p.afterTurnId, pending: true, ...(resumeNative ? { resumeNative: true } : {}) }
       break
     }
 

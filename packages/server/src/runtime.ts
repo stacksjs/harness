@@ -151,6 +151,7 @@ export class ProviderRuntime {
     if (existing) {
       if (existing.savedLaunch?.binaryPath !== savedLaunch?.binaryPath
         || existing.savedLaunch?.home !== savedLaunch?.home
+        || existing.savedLaunch?.codexSharedHome !== savedLaunch?.codexSharedHome
         || existing.savedLaunch?.chatGptClientId !== clientId) {
         await this.emit({
           type: 'thread.error',
@@ -306,7 +307,16 @@ export class ProviderRuntime {
     }
     let returning = handoff && !session.providerSessionId ? providerConversation(session) : undefined
     let history: ReturnType<typeof historicalContext>
-    if (handoff) {
+    if (handoff?.resumeNative) {
+      try {
+        await this.stopSession(sessionId)
+      }
+      catch {
+        await this.emit({ type: 'thread.error', sessionId, turnId, message: 'Could not close the previous Codex connection. Send again to retry.' })
+        return
+      }
+    }
+    else if (handoff) {
       try {
         const boundary = session.turns.findLastIndex(turn => turn.freshContext)
         const turns = boundary < 0 ? session.turns : session.turns.slice(boundary)
