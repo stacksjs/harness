@@ -24,7 +24,7 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { chromium, webkit } from 'playwright-core'
 import { decode, encode } from '../packages/contract/src/index'
-import { PREVIEW_THREAD_ENV } from '../packages/drivers/src/index'
+import { driverKinds, PREVIEW_THREAD_ENV } from '../packages/drivers/src/index'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/index'
 import { settingsSections } from '../packages/server/src/settings-location'
@@ -1632,8 +1632,9 @@ const pickerState = await page.evaluate(async () => ({
   probes: await fetch('/drivers').then(r => r.json()),
 }))
 check('header shows the session driver', pickerState.headerChip === 'claude')
-check('driver probes answer for every kind', pickerState.probes.drivers.length === 5
-  && pickerState.probes.drivers.every((d: any) => d.status === (d.kind === 'codex' ? 'unauthenticated' : 'ready')))
+check('driver probes answer for every kind', pickerState.probes.drivers.length === driverKinds().length
+  && driverKinds().every(kind => pickerState.probes.drivers.some((driver: any) =>
+    driver.kind === kind && driver.status === (kind === 'codex' ? 'unauthenticated' : 'ready'))))
 const sessionCountBeforeHandoff = harness.engine.current.sessions.size
 const handoffDialog = page.getByRole('dialog', { name: 'Agent and model' })
 const handoffPicker = page.locator('[data-model-picker-trigger]')
@@ -1713,12 +1714,13 @@ await settingsNavigation.getByRole('button', { name: 'Providers' }).click()
 await page.waitForURL(url => url.pathname === '/settings/providers')
 await page.waitForFunction(() => document.querySelector('[data-agent-row="claude"] [data-agent-state]')?.textContent === 'ready', undefined, { timeout: 4000 })
 const agentRows = await page.evaluate(() => [...document.querySelectorAll('[data-agent-row]')].map(row => ({
+  kind: row.getAttribute('data-agent-row'),
   state: row.querySelector('[data-agent-state]')?.textContent,
   loginShown: !(row.querySelector('[data-agent-login]') as HTMLElement).hidden,
 })))
-check('login shows only for the signed-out CLI', agentRows.length === 5
-  && agentRows.filter(r => r.state === 'signed out' && r.loginShown).length === 1
-  && agentRows.filter(r => r.state === 'ready' && !r.loginShown).length === 4)
+check('login shows only for the signed-out CLI', agentRows.length === driverKinds().length
+  && driverKinds().every(kind => agentRows.some(row => row.kind === kind
+    && row.state === (kind === 'codex' ? 'signed out' : 'ready') && row.loginShown === (kind === 'codex'))))
 await page.getByRole('list', { name: 'Project provider accounts' }).getByText('Claude Code · Personal').waitFor()
 await page.getByRole('list', { name: 'Project provider accounts' }).getByText('ChatGPT plan · Design Review').waitFor()
 check('signed-out managed account offers host reconnection independently of Codex CLI',
@@ -4068,6 +4070,7 @@ check('clearing the automatic window restores the provider default', harness.eng
 await settingsDialog.getByRole('button', { name: 'Close settings' }).click()
 await page.waitForURL(idleUrl.href)
 await idlePrompt.fill('Idle Claude fixture: expired cache with Never selected')
+await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
 await idlePrompt.press('Enter')
 await page.locator('[data-turn]').filter({ hasText: 'Idle Claude fixture: expired cache with Never selected' })
   .getByText('Fixture context recorded.', { exact: true }).waitFor()
@@ -4112,6 +4115,7 @@ for (const [id, label] of [[1, 'Work'], [2, 'Personal']] as const) {
   })
   await page.goto(new URL(`/s/${derivedId(key)}`, baseUrl).href)
   await idlePrompt.fill(`Idle Claude fixture: expired cache on ${label}`)
+  await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
   await idlePrompt.press('Enter')
   await page.getByText('Fixture context recorded.', { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')

@@ -8,8 +8,7 @@
  * requests arrive as agent→client requests that block the agent until answered,
  * which is the same shape harness's approval model already speaks.
  *
- * This is the priority abstraction of PLAN.md §7: three of five providers
- * speak ACP, so the protocol lives here once and a provider is a
+ * ACP providers share the protocol here and each supplies a
  * `createAcpDriver` call — cursor (`cursor-agent acp`, a hidden subcommand
  * found by handshaking it directly), opencode (`opencode acp`, documented),
  * and grok (`grok agent stdio`, per Zed's ACP registry for the official
@@ -236,6 +235,11 @@ interface PendingPermission {
   choices: ToolApprovalChoice[]
 }
 
+interface AcpSessionBehavior {
+  configure?: (config: DriverConfig) => ReadonlyArray<{ configId: string, value: string }>
+  oneTimeAutoApproval?: boolean
+}
+
 class AcpInstance implements ProviderInstance {
   private child: ChildProcessWithoutNullStreams | null = null
   private nextId = 0
@@ -243,6 +247,7 @@ class AcpInstance implements ProviderInstance {
   private readonly permissions = new Map<string, PendingPermission>()
   private readonly inputs = new Map<string, { rpcId: number | string, form: NonNullable<ReturnType<typeof acpInputForm>> }>()
   private sessionId: string | null = null
+  private sessionConfigured = false
   private queue: EventQueue | null = null
   /**
    * `session/load` replays the whole conversation as `session/update`
@@ -255,6 +260,7 @@ class AcpInstance implements ProviderInstance {
     private readonly binary: string,
     private readonly args: string[],
     private readonly config: DriverConfig,
+    private readonly behavior: AcpSessionBehavior,
   ) {}
 
   private async ensureProcess(): Promise<void> {
@@ -278,14 +284,23 @@ class AcpInstance implements ProviderInstance {
     // fail a turn, but it must be drained or the child blocks on a full pipe.
     child.stderr.resume()
 
-    child.on('exit', (code) => {
+    const processFailed = (message: string): void => {
       if (this.child !== child) return
       this.child = null
+      this.sessionId = null
+      this.sessionConfigured = false
       this.inputs.clear()
-      const error = { message: `${this.binary} exited (${code})` }
+      this.permissions.clear()
+      const error = { message }
       for (const resolve of this.pending.values()) resolve({ error })
       this.pending.clear()
       this.queue?.finish({ type: 'error', message: error.message })
+    }
+    child.on('error', () => processFailed(`Could not start ${this.binary}.`))
+    child.on('exit', (code, signal) => processFailed(`${this.binary} exited (${code ?? signal})`))
+    child.stdin.on('error', () => {
+      processFailed(`Lost the connection to ${this.binary}.`)
+      child.kill()
     })
 
     const initialized = await this.request('initialize', initializeParams())
@@ -345,7 +360,10 @@ class AcpInstance implements ProviderInstance {
     }
 
     const toolCall = frame.params?.toolCall
-    const options = frame.params?.options
+    const offered: Array<{ optionId?: string, kind?: string }> = Array.isArray(frame.params?.options) ? frame.params.options : []
+    const options = this.behavior.oneTimeAutoApproval && offered.some(option => option?.kind === 'allow_once' && option.optionId?.trim())
+      ? offered.filter(option => option?.kind !== 'allow_always')
+      : offered
     const requestId = String(frame.id)
     const choices = acpApprovalChoices(options)
     if (!this.queue || this.queue.closed || this.replaying || !choices.length
@@ -355,9 +373,14 @@ class AcpInstance implements ProviderInstance {
     }
 
     if (this.config.autoApprove) {
-      const optionId = permissionChoice(options, true)
-      this.respond(frame.id!, { outcome: optionId === null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId } })
-      return
+      const eligible = this.behavior.oneTimeAutoApproval
+        ? options.filter(option => option?.kind === 'allow_once' && option.optionId?.trim())
+        : options
+      const optionId = permissionChoice(eligible, true)
+      if (optionId !== null || !this.behavior.oneTimeAutoApproval) {
+        this.respond(frame.id!, { outcome: optionId === null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId } })
+        return
+      }
     }
 
     this.permissions.set(requestId, { rpcId: frame.id!, choices })
@@ -453,6 +476,17 @@ class AcpInstance implements ProviderInstance {
       queue.push({ type: 'session-bound', providerSessionId: this.sessionId })
     }
 
+    if (!this.sessionConfigured) {
+      for (const option of this.behavior.configure?.(this.config) ?? []) {
+        const result = await this.request('session/set_config_option', { sessionId: this.sessionId, ...option })
+        if (queue.closed || this.queue !== queue) return
+        if (result.error) {
+          queue.finish({ type: 'error', message: readableAcpError(result.error) })
+          return
+        }
+      }
+      this.sessionConfigured = true
+    }
     const done = await this.request('session/prompt', {
       sessionId: this.sessionId,
       prompt: [{ type: 'text', text: input.text }],
@@ -514,6 +548,7 @@ class AcpInstance implements ProviderInstance {
     const child = this.child
     this.child = null
     this.sessionId = null
+    this.sessionConfigured = false
     for (const resolve of this.pending.values()) resolve({ error: { message: 'The agent stopped.' } })
     this.pending.clear()
     child?.kill()
@@ -532,6 +567,7 @@ export function createAcpDriver(options: {
   binary: string
   /** argv that puts the binary in ACP mode, given the session's config. */
   acpArgs: (config: DriverConfig) => string[]
+  sessionBehavior?: AcpSessionBehavior
   /**
    * How the CLI reports auth, for providers where login is a precondition.
    * Omitted entirely for one where it is not (opencode runs on free-tier
@@ -561,7 +597,7 @@ export function createAcpDriver(options: {
     },
 
     async create(config: DriverConfig): Promise<ProviderInstance> {
-      return new AcpInstance(config.binaryPath ?? options.binary, options.acpArgs(config), config)
+      return new AcpInstance(config.binaryPath ?? options.binary, options.acpArgs(config), config, options.sessionBehavior ?? {})
     },
   }
 }

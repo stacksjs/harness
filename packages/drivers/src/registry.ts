@@ -6,11 +6,7 @@
  * throwing, so a session recorded against a provider this build does not ship
  * surfaces as unavailable instead of crashing the server at hydrate time.
  *
- * Every kind in the contract is registered, including the four whose transports
- * are unimplemented. That is deliberate: a registered driver probes and reports
- * a reason ("codex is installed but the driver is not implemented yet"), while
- * an absent one produces "no driver for codex" — which tells the user nothing
- * they can act on.
+ * Every kind in the contract has a registered driver and an availability probe.
  */
 
 import type { DriverKind } from '@harness/contract'
@@ -18,6 +14,7 @@ import type { Driver } from './types'
 import { CursorDriver, GrokDriver, OpenCodeDriver } from './acp'
 import { ClaudeDriver } from './claude'
 import { CodexDriver } from './codex'
+import { KiroDriver } from './kiro'
 
 export const registry: Record<DriverKind, Driver> = {
   claude: ClaudeDriver,
@@ -25,6 +22,7 @@ export const registry: Record<DriverKind, Driver> = {
   cursor: CursorDriver,
   grok: GrokDriver,
   opencode: OpenCodeDriver,
+  kiro: KiroDriver,
 }
 
 export function resolveDriver(kind: DriverKind): Driver | null {

@@ -17,7 +17,7 @@ import type { InputQuestion, InputResponse, QuestionAttachment } from './input'
 import type { ThreadOrganizationAction } from './thread-navigation'
 import type { IssueReference } from './issue-reference'
 
-export type DriverKind = 'claude' | 'codex' | 'cursor' | 'opencode' | 'grok'
+export type DriverKind = 'claude' | 'codex' | 'cursor' | 'opencode' | 'grok' | 'kiro'
 
 export interface CodexTurnOptions {
   effort?: string

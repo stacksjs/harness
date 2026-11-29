@@ -107,7 +107,7 @@ export const sessionDriver = activeSession ? (activeSession.driverKind || '') : 
 export const sessionProviderInstanceId = activeSession?.providerInstanceId ?? null
 export const promptPlaceholder = 'Message the agent…'
 export const activeSessionId = activeSession ? activeSession.id : 0
-const providerNames = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor', grok: 'Grok' }
+const providerNames = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor', grok: 'Grok', kiro: 'Kiro' }
 export const providerDisplayName = kind => providerNames[kind] || kind
 export const initialSessionModel = activeSession?.model || ''
 export const activeCodex = Boolean(activeSessionId && sessionDriver === 'codex')
@@ -1289,6 +1289,7 @@ defineClientPayload({
             <option value="opencode">OpenCode</option>
             <option value="cursor">Cursor</option>
             <option value="grok">Grok</option>
+            <option value="kiro">Kiro</option>
           </select>
         </div>
         <div data-settings-field data-project-driver-field :hidden="!projectSettingsId">
@@ -1306,6 +1307,7 @@ defineClientPayload({
             <option value="opencode">OpenCode</option>
             <option value="cursor">Cursor</option>
             <option value="grok">Grok</option>
+            <option value="kiro">Kiro</option>
           </select>
         </div>
         <div data-settings-field>
@@ -1387,6 +1389,11 @@ defineClientPayload({
           <span class="flex-1 truncate">Grok</span>
           <span data-agent-state class="text-[11px] opacity-60">checking…</span>
           <button type="button" data-agent-login data-kind="grok" @click="loginAgent" hidden class="px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Log in</button>
+        </li>
+        <li data-agent-row="kiro" class="flex gap-2 items-center py-1 text-[13px]">
+          <span class="flex-1 truncate">Kiro</span>
+          <span data-agent-state class="text-[11px] opacity-60">checking…</span>
+          <button type="button" data-agent-login data-kind="kiro" @click="loginAgent" hidden class="px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Log in</button>
         </li>
       </ul>
       <ul :if="providerAccounts().length" class="mb-3" aria-label="Project provider accounts">
@@ -4207,8 +4214,8 @@ defineClientPayload({
   // Settings. The one setting is device-local — which agent this machine
   // starts sessions with — so it lives in localStorage, not the event log:
   // a preference of this keyboard, not a fact about the project.
-  const KNOWN_DRIVERS = ['claude', 'codex', 'opencode', 'cursor', 'grok']
-  const DRIVER_LABELS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor', grok: 'Grok' }
+  const KNOWN_DRIVERS = ['claude', 'codex', 'opencode', 'cursor', 'grok', 'kiro']
+  const DRIVER_LABELS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor', grok: 'Grok', kiro: 'Kiro' }
   const providerAccounts = state([])
   const defaultProviders = state([])
   const providerCatalog = state('loading')
@@ -4570,6 +4577,7 @@ defineClientPayload({
     opencode: 'opencode auth login',
     cursor: 'cursor-agent login',
     grok: 'grok login',
+    kiro: 'kiro-cli login',
   }
 
   // Live feedback on what each driver can actually do right now: the server
