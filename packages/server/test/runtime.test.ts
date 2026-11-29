@@ -1928,7 +1928,15 @@ describe('a session can have a checkout of its own', () => {
     try {
       const { sessionId } = await bootstrapIsolated(client, workspace)
       const base = `http://127.0.0.1:${port}/s/${sessionId}`
-      const command = `test "$PWD" = "$T3CODE_WORKTREE_PATH" || exit 11\ntest -f "$T3CODE_PROJECT_ROOT/app.txt" || exit 12\nprintf 'started\\n' >> "${started}"\nwhile /bin/test ! -f "${gate}"; do sleep 0.1; done\nprintf 'setup fixture finished\\n'`
+      // Polling should see the complete marker, even on a slow or loaded runner.
+      const command = [
+        'test "$PWD" = "$T3CODE_WORKTREE_PATH" || exit 11',
+        'test -f "$T3CODE_PROJECT_ROOT/app.txt" || exit 12',
+        `{ if test -f "${started}"; then cat "${started}"; fi; printf 'started\\n'; } > "${started}.tmp"`,
+        `mv "${started}.tmp" "${started}"`,
+        `while /bin/test ! -f "${gate}"; do sleep 0.1; done`,
+        "printf 'setup fixture finished\\n'",
+      ].join('\n')
       writeFileSync(join(workspace, 't3.json'), JSON.stringify({ scripts: [{ name: 'Fixture setup', command, runOnWorktreeCreate: true, async: !waitForSetup }] }))
       const { imports } = await (await fetch(`${base}/project-scripts`)).json()
       expect(imports[0]).toMatchObject({ waitForSetup, runOnWorktreeCreate: true })
