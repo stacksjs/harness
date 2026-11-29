@@ -51,14 +51,16 @@
     </section>
     <section data-draft-model-options aria-label="Model options" :hidden="!pickerOptionModel()">
       <h2 :text="pickerOptionModel()?.name"></h2>
-      <fieldset :hidden="!pickerOptionModel()?.reasoningEfforts.length">
+      <fieldset data-draft-model-reasoning :hidden="!pickerOptionModel()?.reasoningEfforts.length">
         <legend>Reasoning</legend>
-        <button type="button" :aria-pressed="String(pickerUsesDefaultEffort())" @click="chooseDefaultEffort()" :text="pickerOptionModel()?.defaultReasoningEffort ? 'Default · ' + pickerEffortLabel(pickerOptionModel().defaultReasoningEffort) : 'Provider default'"></button>
-        <template :for="effort in pickerEfforts()" :key="effort">
-          <button type="button" :aria-pressed="String(draftEffort() === effort)" @click="draftEffort.set(effort)" :text="pickerEffortLabel(effort)"></button>
-        </template>
+        <div data-draft-model-reasoning-choices>
+          <button type="button" :aria-pressed="String(pickerUsesDefaultEffort())" @click="chooseDefaultEffort()" :text="pickerOptionModel()?.defaultReasoningEffort ? 'Default · ' + pickerEffortLabel(pickerOptionModel().defaultReasoningEffort) : 'Provider default'"></button>
+          <template :for="effort in pickerEfforts()" :key="effort">
+            <button type="button" :aria-pressed="String(draftEffort() === effort)" @click="draftEffort.set(effort)" :text="pickerEffortLabel(effort)"></button>
+          </template>
+        </div>
       </fieldset>
-      <fieldset :hidden="!pickerOptionModel()?.speedTiers.length">
+      <fieldset data-draft-model-speed :hidden="!pickerOptionModel()?.speedTiers.length">
         <legend>Speed</legend>
         <button type="button" :aria-pressed="String(draftSpeed() === '')" @click="draftSpeed.set('')">Provider default</button>
         <template :for="tier in pickerOptionModel()?.speedTiers || []" :key="tier.id">

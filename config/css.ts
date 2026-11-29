@@ -537,6 +537,9 @@ const RESPONSIVE_SHELL = `
   [data-model-picker-trigger][data-comparing-models="true"] [data-model-picker-label] { display: none; }
   [data-model-picker-trigger][data-comparing-models="true"] [data-model-picker-count] { display: inline; }
   [data-draft-model-dialog] { height: min(29rem, calc(var(--draft-picker-viewport, 100dvh) - 16px)); }
+  [data-draft-model-dialog]:has([data-draft-model-reasoning]:not([hidden])):has([data-draft-model-speed][hidden]) {
+    height: min(34rem, calc(var(--draft-picker-viewport, 100dvh) - 16px));
+  }
   [data-draft-model-layout], [data-draft-model-layout]:has([data-draft-model-options]:not([hidden])) {
     grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto;
   }
@@ -546,6 +549,13 @@ const RESPONSIVE_SHELL = `
   [data-draft-model-options] { max-height: min(11rem, 35dvh); border-inline-start: 0; border-top: 1px solid var(--workspace-line); }
   [data-draft-model-options]:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
   [data-draft-model-options] h2 { grid-column: 1 / -1; }
+  [data-draft-model-options]:has([data-draft-model-speed][hidden]) { max-height: min(14rem, 45dvh); }
+  [data-draft-model-options]:has([data-draft-model-speed][hidden]) [data-draft-model-reasoning] {
+    grid-column: 1 / -1; min-width: 0;
+  }
+  [data-draft-model-options]:has([data-draft-model-speed][hidden]) [data-draft-model-reasoning-choices] {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 4px;
+  }
 }
 @media (pointer: coarse) {
   [data-draft-model-layout] button, [data-draft-model-main] input { min-height: 44px; }
