@@ -4,6 +4,7 @@ import { access, lstat, opendir, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { readNativeHistoryLines } from './native-usage'
+import { primaryLinkedCheckout } from './worktree'
 
 type ProjectHistoryProvider = HistoryProvider | 'pi'
 export interface ProjectHistorySource {
@@ -18,6 +19,8 @@ interface RecentProject {
   lastActiveAt: number
   git: boolean
 }
+
+type ProjectDirectory = Pick<RecentProject, 'path' | 'git'>
 
 const oneDay = 86_400_000
 const maxEntries = 5_000
@@ -49,7 +52,7 @@ async function historyDirectory(path: string, provider: ProjectHistoryProvider, 
 
 export async function recentProjects(sources: ProjectHistorySource[], registered: ReadonlySet<string>, now = Date.now()) {
   const result = new Map<string, RecentProject>()
-  const checked = new Map<string, string | null>()
+  const checked = new Map<string, ProjectDirectory | null>()
   const visited = new Set<string>()
   const home = await realpath(homedir()).catch(homedir)
   const temporary = await realpath(tmpdir()).catch(tmpdir)
@@ -65,30 +68,45 @@ export async function recentProjects(sources: ProjectHistorySource[], registered
     return true
   }
 
-  async function add(cwd: string, provider: ProjectHistoryProvider, lastActiveAt: number): Promise<void> {
-    if (!isAbsolute(cwd) || cwd.includes('\0')) return
-    let path = checked.get(cwd)
-    if (path === undefined) {
-      path = await realpath(cwd).catch(() => null)
-      if (path && (path === home || path === temporary || path === '/tmp' || path === '/private/tmp'
-        || excluded.some(root => {
-          const suffix = relative(root, path!)
-          return !suffix || (suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix))
-        })
-        || !(await stat(path).catch(() => null))?.isDirectory()
-        || !await access(path, constants.R_OK | constants.X_OK).then(() => true, () => false))) path = null
-      checked.set(cwd, path)
+  async function validDirectory(cwd: string): Promise<string | null> {
+    if (!isAbsolute(cwd) || cwd.includes('\0')) return null
+    const path = await realpath(cwd).catch(() => null)
+    if (!path || path === home || path === temporary || path === '/tmp' || path === '/private/tmp'
+      || excluded.some(root => {
+        const suffix = relative(root, path)
+        return !suffix || (suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix))
+      })
+      || !(await stat(path).catch(() => null))?.isDirectory()
+      || !await access(path, constants.R_OK | constants.X_OK).then(() => true, () => false)) return null
+    return path
+  }
+
+  async function projectDirectory(cwd: string): Promise<ProjectDirectory | null> {
+    const path = await validDirectory(cwd)
+    if (!path) return null
+    const marker = await lstat(join(path, '.git')).catch(() => null)
+    if (marker?.isFile() && !limitReached()) {
+      const primary = await primaryLinkedCheckout(path, Math.max(1, Math.min(1000, deadline - performance.now())))
+      const checkout = primary && await validDirectory(primary)
+      if (checkout) return { path: checkout, git: true }
     }
-    if (!path || registered.has(path)) return
+    return { path, git: Boolean(marker?.isDirectory() || marker?.isFile()) }
+  }
+
+  async function add(cwd: string, provider: ProjectHistoryProvider, lastActiveAt: number): Promise<void> {
+    let project = checked.get(cwd)
+    if (project === undefined) {
+      project = await projectDirectory(cwd)
+      checked.set(cwd, project)
+    }
+    if (!project || registered.has(project.path)) return
+    const { path, git } = project
     const previous = result.get(path)
     if (previous) {
       if (!previous.providers.includes(provider)) previous.providers.push(provider)
       previous.lastActiveAt = Math.max(lastActiveAt, previous.lastActiveAt)
     }
-    else {
-      const git = await lstat(join(path, '.git')).catch(() => null)
-      result.set(path, { path, name: basename(path) || path, providers: [provider], lastActiveAt, git: Boolean(git?.isDirectory() || git?.isFile()) })
-    }
+    else result.set(path, { path, name: basename(path) || path, providers: [provider], lastActiveAt, git })
   }
 
   async function walk(directory: string, provider: ProjectHistoryProvider, depth = 0): Promise<void> {

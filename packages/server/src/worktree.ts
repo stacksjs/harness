@@ -49,7 +49,7 @@ export interface WorktreeResult {
   reason?: 'not-a-repository' | 'no-commits' | 'git-failed' | 'already-exists' | 'checkout-conflict'
 }
 
-function git(cwd: string, args: string[]): Promise<{ ok: boolean, out: string }> {
+function git(cwd: string, args: string[], timeout = 60000, maxOutput = Infinity): Promise<{ ok: boolean, out: string }> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>
     try {
@@ -62,8 +62,15 @@ function git(cwd: string, args: string[]): Promise<{ ok: boolean, out: string }>
     let out = ''
     // Creating a worktree copies a checkout, which is slow on a large
     // repository but must not be unbounded — it runs on the turn path.
-    const timer = setTimeout(() => { child.kill(); resolve({ ok: false, out }) }, 60000)
-    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { out += chunk })
+    const timer = setTimeout(() => { child.kill(); resolve({ ok: false, out }) }, timeout)
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      if (out.length + chunk.length <= maxOutput) out += chunk
+      else {
+        child.stdout?.destroy()
+        child.kill()
+        resolve({ ok: false, out: '' })
+      }
+    })
     child.on('error', () => { clearTimeout(timer); resolve({ ok: false, out: '' }) })
     child.on('close', code => { clearTimeout(timer); resolve({ ok: code === 0, out }) })
   })
@@ -327,19 +334,29 @@ export interface WorktreeEntry {
   dirty: boolean
 }
 
-async function gitWorktrees(workspacePath: string) {
-  const listed = await git(workspacePath, ['worktree', 'list', '--porcelain', '-z'])
+async function gitWorktrees(workspacePath: string, timeout?: number, maxOutput?: number) {
+  const listed = await git(workspacePath, ['worktree', 'list', '--porcelain', '-z'], timeout, maxOutput)
   if (!listed.ok) return null
   return listed.out.split('\0\0').flatMap((record) => {
     const [path, ...fields] = record.split('\0')
     if (!path?.startsWith('worktree ')) return []
     return [{
       path: normalize(path.slice('worktree '.length)),
+      bare: fields.includes('bare'),
       branch: fields.find(field => field.startsWith('branch refs/heads/'))?.slice('branch refs/heads/'.length) ?? null,
       locked: fields.some(field => field === 'locked' || field.startsWith('locked ')),
       prunable: fields.some(field => field === 'prunable' || field.startsWith('prunable ')),
     }]
   })
+}
+
+/** Only a registered linked checkout can contribute to an existing main checkout. */
+export async function primaryLinkedCheckout(path: string, timeout: number): Promise<string | null> {
+  const worktrees = await gitWorktrees(path, timeout, 256 * 1024)
+  const primary = worktrees?.[0]
+  const checkout = normalize(path)
+  if (!primary || primary.bare || !isAbsolute(primary.path) || primary.path === checkout) return null
+  return worktrees?.some(entry => entry.path === checkout && !entry.prunable) ? primary.path : null
 }
 
 /**

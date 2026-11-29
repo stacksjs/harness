@@ -1,8 +1,10 @@
 import { expect, it } from 'bun:test'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { recentProjects } from '../src/recent-projects'
+import { workspaceGitEnvironment } from '../src/git-environment'
 
 it('discovers recent projects from native history without importing sessions', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-recent-projects-')))
@@ -44,6 +46,52 @@ it('discovers recent projects from native history without importing sessions', a
       { path: folder, name: 'folder', providers: ['pi'], git: false },
     ])
     expect(JSON.stringify(result)).not.toContain('private prompt')
+  }
+  finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('counts linked checkout history toward the main checkout and keeps bare worktrees independent', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-recent-worktrees-')))
+  const main = join(root, 'notebook-main')
+  const linked = join(root, 'detached notebook')
+  const sibling = join(root, 'notebook-feature')
+  const bare = join(root, 'mirror.git')
+  const first = join(root, 'mirror-one')
+  const second = join(root, 'mirror-two')
+  const history = join(root, 'history')
+  const now = Date.now()
+  function git(cwd: string, ...args: string[]): void {
+    execFileSync('git', args, { cwd, env: workspaceGitEnvironment(), stdio: 'pipe' })
+  }
+
+  try {
+    mkdirSync(main)
+    mkdirSync(history)
+    git(main, 'init', '-qb', 'main')
+    git(main, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', 'Fixture history')
+    git(main, 'worktree', 'add', '-q', '--detach', linked)
+    git(main, 'worktree', 'add', '-qb', 'notes', sibling)
+    git(root, 'clone', '-q', '--bare', main, bare)
+    git(bare, 'worktree', 'add', '-q', '--detach', first)
+    git(bare, 'worktree', 'add', '-qb', 'other', second)
+
+    for (const [index, folder] of [linked, sibling, first, second].entries()) {
+      const file = join(history, 'agent-' + index + '.jsonl')
+      const modified = new Date(now - 1000 * index)
+      writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { cwd: folder } }) + '\n')
+      utimesSync(file, modified, modified)
+    }
+
+    const sources = [{ provider: 'codex' as const, directories: [history] }]
+    const result = await recentProjects(sources, new Set(), now)
+    expect(result.incomplete).toBe(false)
+    expect(result.projects.map(project => project.path)).toEqual([main, first, second])
+    expect(result.projects[0]?.lastActiveAt).toBeCloseTo(now, -1)
+    expect(result.projects.every(project => project.git)).toBe(true)
+
+    const known = await recentProjects(sources, new Set([main]), now)
+    expect(known.projects.map(project => project.path)).toEqual([first, second])
   }
   finally { rmSync(root, { recursive: true, force: true }) }
 })

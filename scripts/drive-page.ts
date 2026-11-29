@@ -60,6 +60,7 @@ process.env.PATH = `${fixtureBin}:${process.env.PATH ?? ''}`
 const driveRoot = mkdtempSync(join(tmpdir(), 'harness-page-drive-'))
 process.once('exit', () => rmSync(driveRoot, { force: true, recursive: true }))
 const dir = join(driveRoot, 'notes-app')
+const historyCheckout = join(driveRoot, 'notes-linked-checkout')
 const secondProject = join(driveRoot, 'docs-site')
 const scratchDirectory = join(driveRoot, 'scratch')
 const claudeHistory = join(driveRoot, 'claude-history')
@@ -69,10 +70,11 @@ mkdirSync(dir)
 mkdirSync(secondProject)
 mkdirSync(join(claudeHistory, 'projects', 'fixture'), { recursive: true })
 mkdirSync(join(codexHistory, 'sessions'), { recursive: true })
-writeFileSync(join(claudeHistory, 'projects', 'fixture', 'notes.jsonl'), JSON.stringify({ type: 'user', cwd: dir }) + '\n')
 writeFileSync(join(codexHistory, 'sessions', 'docs.jsonl'), JSON.stringify({ type: 'session_meta', payload: { cwd: secondProject } }) + '\n')
 writeFileSync(join(dir, 'notes.txt'), 'original\n')
 execSync('git init -q && git add notes.txt && git -c user.email=t@t -c user.name=t commit -q -m init', { cwd: dir })
+execFileSync('git', ['worktree', 'add', '-q', '--detach', historyCheckout], { cwd: dir })
+writeFileSync(join(claudeHistory, 'projects', 'fixture', 'notes.jsonl'), JSON.stringify({ type: 'user', cwd: historyCheckout }) + '\n')
 
 // --- db schema
 const { Database } = await import('bun:sqlite')
@@ -578,6 +580,8 @@ const recentFolders = addProject.locator('[data-project-recent-list]')
 const recentNotes = recentFolders.getByRole('button', { name: 'Use folder notes-app', exact: true })
 await recentNotes.waitFor()
 await recentFolders.getByRole('button', { name: 'Use folder docs-site', exact: true }).waitFor()
+check('recent history from a linked checkout is offered under its main project',
+  await recentFolders.getByRole('button', { name: 'Use folder notes-linked-checkout', exact: true }).count() === 0)
 await capture('onboarding-recent-folders')
 const crossSiteHistory = await fetch(baseUrl + '/projects/recent', { headers: { origin: 'https://untrusted.example', 'sec-fetch-site': 'cross-site' } })
 check('the host rejects cross-site access to recent folders', crossSiteHistory.status === 403)
@@ -601,6 +605,7 @@ check('adds the folder and opens its untrusted workspace', harness.engine.curren
 await page.locator('[data-project-trust]').click()
 await page.locator('[data-composer]').waitFor({ state: 'visible' })
 check('explicit trust enables composing in the selected project', harness.engine.current.workspaces.get(workspaceId)?.trusted === true)
+execFileSync('git', ['worktree', 'remove', historyCheckout], { cwd: dir })
 
 // --- seed over the socket
 const ws = new WebSocket(`ws://localhost:${port}/ws`)
