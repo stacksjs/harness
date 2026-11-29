@@ -102,6 +102,7 @@ export function createComposerFileActions(options: ComposerFileOptions) {
   }
 
   return {
+    add,
     choose(event: Event, replacing?: string) {
       const picker = event.currentTarget as HTMLInputElement
       const incoming = Array.from(picker.files ?? [])

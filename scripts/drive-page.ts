@@ -3371,6 +3371,56 @@ await threadActions.getByRole('button', { name: 'Move up', exact: true }).click(
 await pinnedThreads.first().and(otherPin).waitFor()
 check('pinning and moving a thread changes durable sidebar order', true)
 
+const sidebarDropContext = await browser.newContext({ colorScheme, reducedMotion, viewport: { width: 1280, height: 800 } })
+try {
+  const dropPage = await sidebarDropContext.newPage()
+  const sourceUrl = `${baseUrl}/s/${sessionId}`
+  const targetUrl = `${baseUrl}/s/${steerSessionId}`
+  const editor = dropPage.getByRole('textbox', { name: 'Message', exact: true })
+  const text = 'Keep the target draft when attaching from the sidebar.'
+  await dropPage.goto(targetUrl)
+  await dropPage.locator('[data-composer]:not([hidden])').waitFor()
+  await editor.fill(text)
+  await dropPage.waitForFunction(text => Object.values(localStorage).some(value => value.includes(text)), text)
+  await dropPage.goto(sourceUrl)
+  const target = dropPage.locator(`[data-thread-order-ready] [data-pin-order-ready] a[href="/s/${steerSessionId}"]`)
+  await target.waitFor()
+  const dragFile = (type: 'dragover' | 'dragleave' | 'drop') => target.evaluate((node, type) => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['Sidebar attachment fixture'], 'sidebar-fixture.txt', { type: 'text/plain' }))
+    return !node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }))
+  }, type)
+  const marked = target.locator('..').and(dropPage.locator('[data-thread-file-target]'))
+  await dragFile('dragover')
+  await marked.waitFor()
+  if (screenshotDir) await dropPage.screenshot({ path: join(screenshotDir, 'sidebar-file-drag.png'), animations: 'disabled', caret: 'hide' })
+  await dragFile('dragleave')
+  await marked.waitFor({ state: 'detached' })
+
+  let failOnce = true
+  await dropPage.route('**/composer-attachments?**', async (route) => {
+    if (route.request().method() === 'POST' && failOnce) {
+      failOnce = false
+      await route.fulfill({ status: 503, json: { error: 'Sidebar fixture upload interrupted.' } })
+    }
+    else await route.continue()
+  })
+  check('sidebar file drop accepts the target row instead of navigating to the file', await dragFile('drop'))
+  await dropPage.waitForURL(targetUrl)
+  const file = dropPage.locator('[data-composer-file]').filter({ hasText: 'sidebar-fixture.txt' })
+  await file.getByText('Sidebar fixture upload interrupted.').waitFor()
+  await file.getByRole('button', { name: 'Retry' }).click()
+  await file.and(dropPage.locator('[data-status="ready"]')).waitFor()
+  check('sidebar file drop keeps the destination draft and retries in the composer', await editor.inputValue() === text)
+  if (screenshotDir) await dropPage.screenshot({ path: join(screenshotDir, 'sidebar-file-dropped.png'), animations: 'disabled', caret: 'hide' })
+  await dropPage.reload()
+  await file.and(dropPage.locator('[data-status="ready"]')).waitFor()
+  check('reloading after sidebar file drop restores exactly one attachment', await file.count() === 1)
+  await dropPage.goto(sourceUrl)
+  check('sidebar file drop leaves the source composer clean', await dropPage.locator('[data-composer-file]').count() === 0)
+}
+finally { await sidebarDropContext.close() }
+
 const pinObserver = await browserContext.newPage()
 try {
   await page.setViewportSize({ width: 1280, height: 800 })

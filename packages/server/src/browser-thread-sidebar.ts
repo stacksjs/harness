@@ -31,10 +31,11 @@ interface ThreadSidebarOptions {
   onLayout?: (profileId: number, layout: ThreadLayout) => void
   save: (sessionId: number, intent: ThreadDrop, fromArrangement: boolean) => Promise<void>
   rename: (sessionId: number, title: string) => Promise<void>
+  attach: (sessionId: number, href: string, files: File[]) => Promise<void>
 }
 
 /** Reconcile the host snapshot using the stx-rendered sidebar controls. */
-export function createThreadSidebar({ root, arrangement, onLayout, save, rename }: ThreadSidebarOptions) {
+export function createThreadSidebar({ root, arrangement, onLayout, save, rename, attach }: ThreadSidebarOptions) {
   const document = root.ownerDocument
   const listeners = new AbortController()
   const options = { signal: listeners.signal }
@@ -52,6 +53,50 @@ export function createThreadSidebar({ root, arrangement, onLayout, save, rename 
   const preview = arrangement?.querySelector<HTMLElement>('[data-arrangement-preview]')
   const previewTitle = preview?.querySelector('[data-arrangement-preview-title]')
   const previewAction = preview?.querySelector('[data-arrangement-preview-action]')
+
+  let fileTarget: HTMLElement | undefined
+
+  function markFileTarget(row?: HTMLElement): void {
+    if (fileTarget === row) return
+    fileTarget?.removeAttribute('data-thread-file-target')
+    fileTarget = row
+    fileTarget?.setAttribute('data-thread-file-target', '')
+  }
+
+  function fileDropRow(event: DragEvent): HTMLElement | undefined {
+    if (drag || !event.dataTransfer?.types.includes('Files') || !(event.target instanceof Element)) return
+    const row = event.target.closest<HTMLElement>(threadRowSelector)
+    if (row && !row.closest('[inert]')) return row
+  }
+
+  root.addEventListener('dragover', (event) => {
+    const row = fileDropRow(event)
+    markFileTarget(row)
+    if (!row || !event.dataTransfer) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+  }, options)
+  root.addEventListener('dragleave', (event) => {
+    if (event.relatedTarget instanceof Node && fileTarget?.contains(event.relatedTarget)) return
+    markFileTarget()
+  }, options)
+  root.addEventListener('drop', (event) => {
+    const row = fileDropRow(event)
+    markFileTarget()
+    const transfer = event.dataTransfer
+    const link = row?.querySelector<HTMLAnchorElement>('a[data-sidebar-item][href^="/s/"]')
+    const href = link?.getAttribute('href')
+    if (!row || !transfer || !href) return
+    event.preventDefault()
+    const files = transfer.items?.length
+      ? Array.from(transfer.items).flatMap((item) => {
+          if (item.kind !== 'file' || item.webkitGetAsEntry?.()?.isDirectory) return []
+          const file = item.getAsFile()
+          return file ? [file] : []
+        })
+      : Array.from(transfer.files)
+    if (files.length) void attach(Number(row.dataset.itemId), href, files)
+  }, options)
 
   function showPreview(): void {
     if (!preview || !drag || drag.panel !== arrangement || !drag.started) return
@@ -347,6 +392,7 @@ export function createThreadSidebar({ root, arrangement, onLayout, save, rename 
     dispose() {
       cancel()
       finishRename(false)
+      markFileTarget()
       listeners.abort()
     },
   }

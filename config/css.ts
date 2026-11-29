@@ -179,6 +179,10 @@ const RESPONSIVE_SHELL = `
 [data-projectless-drop] [data-section-id^="projectless-"]:not(:has([data-sidebar-row])) { display: block; }
 [data-thread-order-ready] [data-thread-active-section] a[data-sidebar-item] { cursor: grab; }
 [data-thread-order-ready] [data-section-id^="working-"] a[data-sidebar-item] { cursor: pointer; }
+[data-navigation-content] [data-thread-file-target] > [data-sidebar-item] {
+  background: color-mix(in srgb, var(--workspace-accent) 16%, var(--workspace-surface));
+  outline: 2px solid var(--workspace-accent); outline-offset: -2px;
+}
 [data-pin-dragging] a[data-sidebar-item] { opacity: .52; cursor: grabbing; }
 [data-pin-insertion] { position: relative; }
 [data-pin-insertion]::after {

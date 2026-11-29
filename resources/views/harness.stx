@@ -7655,6 +7655,17 @@ defineClientPayload({
     finally { pullRequestRetrying.set(false) }
   }
 
+  function attachSidebarFiles(files) {
+    const editor = promptRef.current
+    const actions = composerFileActions()
+    if (!editor || !actions || threadNavigation().archivedAt || startPending() || editingFollowUp()) {
+      stxAlert('This composer cannot accept files right now.')
+      return
+    }
+    actions.add(files)
+    if (!editor.form?.hidden) editor.focus()
+  }
+
   async function connectComposerDrafts() {
     composerDraftTools = await import(codecUrl)
     validateTerminalFont = composerDraftTools.validateTerminalFont
@@ -7695,6 +7706,13 @@ defineClientPayload({
     }
     draftToolsReady.set(true)
     if (deferredCitationRestore) restorePrompt()
+    if (sessionId) {
+      try {
+        const droppedFiles = await composerDraftTools.takeThreadFileDrop(sessionId)
+        if (droppedFiles.length) attachSidebarFiles(droppedFiles)
+      }
+      catch { stxAlert('Could not open dropped files. Attach them again from this thread.') }
+    }
     expireUndoNotices()
     if (initialRewoundPrompt && requestedRewind() === initialRewoundPrompt.operation) await restoreEarlierPrompt()
     if (!resumeProjectClone() && !resumeRecentProjectReview()) await openIncomingPromptLink()
@@ -9390,6 +9408,7 @@ defineClientPayload({
       return true
     }
     const sidebar = sidebarRef.current
+    let openingFileDrop = false
     const threadSidebar = sidebar && createThreadSidebar({
       root: sidebar,
       arrangement: threadArrangement.current,
@@ -9409,6 +9428,24 @@ defineClientPayload({
           threadOrderStatus.set('Thread position saved.')
         }
         catch (error) { stxAlert(error.message) }
+      },
+      async attach(targetSessionId, href, files) {
+        if (!Number.isSafeInteger(targetSessionId) || targetSessionId <= 0 || openingFileDrop) return
+        if (targetSessionId === sessionId) {
+          attachSidebarFiles(files)
+          return
+        }
+        if (files.length > codec.MAX_COMPOSER_ATTACHMENTS) {
+          stxAlert(`A message can contain up to ${codec.MAX_COMPOSER_ATTACHMENTS} attachments.`)
+          return
+        }
+        openingFileDrop = true
+        try {
+          await codec.stageThreadFileDrop(targetSessionId, files)
+          navigateFromThread(href)
+        }
+        catch { stxAlert('Could not open dropped files. Open the thread and attach them there.') }
+        finally { openingFileDrop = false }
       },
       async rename(sessionId, title) {
         try { await sendThreadOrganization({ sessionId, action: 'rename', title }) }
