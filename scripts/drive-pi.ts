@@ -4,6 +4,7 @@
  * HARNESS_PI_BINARY=/absolute/path/to/pi HARNESS_SCREENSHOT_DIR=/tmp/harness-pi \
  *   bun --config=/dev/null scripts/drive-pi.ts
  */
+import type { Locator } from 'playwright-core'
 import type { Driver } from '../packages/drivers/src/types'
 import type { ServeOptions } from '../packages/server/src/server'
 import { Database } from 'bun:sqlite'
@@ -33,6 +34,11 @@ const marker = join(project, 'marker.txt')
 const interruptedMarker = join(project, 'interrupted.txt')
 const home = join(root, 'agent')
 let endpointCalls = 0
+const summary = 'Native compaction kept fixture-marker-4Z7Q.'
+const summaryPrompts: string[] = []
+let sawNativeSummary = false
+const releasedStream = Promise.withResolvers<void>()
+const releasedCompaction = Promise.withResolvers<void>()
 const server = Bun.serve({
   hostname: '127.0.0.1',
   port: 0,
@@ -43,10 +49,21 @@ const server = Bun.serve({
     }
     endpointCalls += 1
     const prompt = JSON.stringify(body.messages.findLast((message: { role: string }) => message.role === 'user')?.content ?? '')
+    const compacting = prompt.includes('a conversation to summarize') || prompt.includes('conversation messages to incorporate')
+    const recall = prompt.includes('Recall the compacted marker.')
+    const streamingUsage = prompt.includes('Stream a context sample.')
+    if (compacting) {
+      summaryPrompts.push(prompt)
+      if (prompt.includes('Hold the native compact.')) await releasedCompaction.promise
+    }
+    if (recall) sawNativeSummary = JSON.stringify(body.messages).includes(summary)
     const continuing = prompt.includes('Continue after Stop.')
-    const end = continuing || body.messages.at(-1)?.role === 'tool'
+    const end = continuing || compacting || recall || streamingUsage || body.messages.at(-1)?.role === 'tool'
     const delta = end
-      ? { role: 'assistant', content: continuing ? 'Continued on Pi.' : 'Fixture done.' }
+      ? { role: 'assistant', content: compacting ? summary
+        : recall ? 'fixture-marker-4Z7Q'
+          : streamingUsage ? 'Streaming a Pi context sample.'
+            : continuing ? 'Continued on Pi.' : 'Fixture done.' }
       : { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + endpointCalls, type: 'function',
         function: { name: 'write', arguments: JSON.stringify({
           path: prompt.includes('Wait for approval before Stop.') ? interruptedMarker : marker,
@@ -54,7 +71,20 @@ const server = Bun.serve({
         }) } }] }
     const frame = (value: object, finishReason: string | null) => ({ id: 'completion-fixture', model: 'scratch', object: 'chat.completion.chunk',
       created: 1, choices: [{ index: 0, delta: value, finish_reason: finishReason }],
-      usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })
+      usage: streamingUsage ? { prompt_tokens: 117, completion_tokens: 13, total_tokens: 130 }
+        : { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })
+    if (streamingUsage) {
+      return new Response(new ReadableStream({
+        start(controller) {
+          const encode = new TextEncoder()
+          controller.enqueue(encode.encode('data: ' + JSON.stringify(frame(delta, null)) + '\n\n'))
+          void releasedStream.promise.then(() => {
+            controller.enqueue(encode.encode('data: ' + JSON.stringify(frame({}, 'stop')) + '\n\ndata: [DONE]\n\n'))
+            controller.close()
+          }).catch(() => {})
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream' } })
+    }
     return new Response('data: ' + JSON.stringify(frame(delta, null)) + '\n\n' +
       'data: ' + JSON.stringify(frame({}, end ? 'stop' : 'tool_calls')) + '\n\n' +
       'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
@@ -66,6 +96,7 @@ await Bun.write(join(home, 'models.json'), JSON.stringify({
     models: [{ id: 'scratch', name: 'Fixture', input: ['text'], reasoning: true, contextWindow: 8000,
       maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } },
 }))
+await Bun.write(join(home, 'settings.json'), JSON.stringify({ compaction: { enabled: false, keepRecentTokens: 1 } }))
 await Bun.write(join(home, 'extensions', 'dialogs.ts'), `
 export default function (pi) {
   pi.registerCommand('fixture-dialogs', {
@@ -126,10 +157,11 @@ if (captureDir) mkdirSync(captureDir, { recursive: true })
 const page = await browser.newPage({ viewport, colorScheme: appearances, hasTouch: true })
 const shot = (name: string) => captureDir && page.screenshot({ path: join(captureDir, name + '.png'), animations: 'disabled' })
 const viewports = [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const
-const sizes = async (label: string) => {
+const sizes = async (label: string, anchor?: Locator) => {
   for (const [width, height] of viewports) {
     await page.setViewportSize({ width, height })
     await page.waitForTimeout(100)
+    if (anchor) await anchor.scrollIntoViewIfNeeded()
     const horizontal = await page.evaluate(() => (document.scrollingElement?.scrollWidth ?? 0) > innerWidth)
     assert.equal(horizontal, false, label + ' horizontally overflows at ' + width)
     await shot(label + '-' + width + 'x' + height)
@@ -285,12 +317,83 @@ try {
   await send.click()
   await page.getByText('Continued on Pi.', { exact: true }).waitFor()
   assert.ok(existsSync(host.engine.current.sessions.get(fresh)?.providerSessionId ?? ''))
+
+  await page.setViewportSize(viewport)
+  await page.goto('http://127.0.0.1:' + host.server.port + '/settings/appearance?from=/s/' + sessionId)
+  await page.getByRole('checkbox', { name: 'Context window', exact: true }).check()
+  await page.keyboard.press('Escape')
+  await page.waitForURL(url => url.pathname === '/s/' + sessionId)
+  await page.locator('[data-composer][data-session-online="true"]').waitFor()
+  const contextWindow = page.locator('[data-context-window]')
+  const meter = contextWindow.getByRole('meter')
+  await launchExtension('Stream a context sample.')
+  await contextWindow.getByText('130 / 8,000 tokens', { exact: true }).waitFor()
+  assert.equal(await meter.getAttribute('value'), '130')
+  assert.equal(host.engine.current.sessions.get(sessionId)?.turns.at(-1)?.status, 'running')
+  await shot('pi-context-live-desktop')
+  await page.reload()
+  await contextWindow.getByText('130 / 8,000 tokens', { exact: true }).waitFor()
+  releasedStream.resolve()
+  await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+  await page.reload()
+  await contextWindow.getByText('130 / 8,000 tokens', { exact: true }).waitFor()
+  await page.locator('[data-composer][data-session-online="true"]').waitFor()
+
+  const compactedEntries = async () => (await readFile(native, 'utf8')).split('\n').filter(Boolean)
+    .map(line => JSON.parse(line)).filter(entry => entry.type === 'compaction')
+  await launchExtension('/compact keep fixture-marker-4Z7Q')
+  const compacted = page.locator('[data-context-compacted]:visible')
+  await compacted.waitFor()
+  assert.match(summaryPrompts[0] ?? '', /Additional focus: keep fixture-marker-4Z7Q/u)
+  assert.ok((await compactedEntries()).at(-1)?.summary.startsWith(summary))
+  const compactedTurn = host.engine.current.sessions.get(sessionId)?.turns.at(-1)
+  assert.ok(compactedTurn?.contextCompacted && compactedTurn.tokensIn > 0)
+  assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, native)
+  await sizes('pi-compaction-complete', compacted)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await compacted.scrollIntoViewIfNeeded()
+  await shot('pi-compaction-complete-phone')
+  await page.locator('[data-workspace-actions-toggle]').click()
+  await contextWindow.waitFor()
+  await shot('pi-context-compacted-phone')
+  await page.keyboard.press('Escape')
+
+  host.stop()
+  host = await serve(options)
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + sessionId)
+  await page.locator('[data-composer][data-session-online="true"]').waitFor()
+  await compacted.waitFor()
+  await launchExtension('Recall the compacted marker.')
+  await page.getByText('fixture-marker-4Z7Q', { exact: true }).waitFor()
+  assert.equal(sawNativeSummary, true)
+  await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+
+  const beforeStop = (await compactedEntries()).length
+  await launchExtension('/compact Hold the native compact.')
+  await waitForNativeCompact()
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+  await launchExtension('Continue after Stop.')
+  await page.getByText('Continued on Pi.', { exact: true }).nth(1).waitFor()
+  releasedCompaction.resolve()
+  assert.equal((await compactedEntries()).length, beforeStop)
+  assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, native)
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction'], endpointCalls }))
 }
 finally {
+  releasedStream.resolve()
+  releasedCompaction.resolve()
   await browser.close()
   host.stop()
   server.stop(true)
   await rm(root, { recursive: true, force: true })
+}
+
+async function waitForNativeCompact(): Promise<void> {
+  const deadline = Date.now() + 15000
+  while (!summaryPrompts.some(request => request.includes('Additional focus: Hold the native compact.'))) {
+    if (Date.now() > deadline) throw new Error('Pi did not start the held native compaction.')
+    await Bun.sleep(50)
+  }
 }
