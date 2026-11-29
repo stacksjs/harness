@@ -66,6 +66,30 @@ await Bun.write(join(home, 'models.json'), JSON.stringify({
     models: [{ id: 'scratch', name: 'Fixture', input: ['text'], reasoning: true, contextWindow: 8000,
       maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } },
 }))
+await Bun.write(join(home, 'extensions', 'dialogs.ts'), `
+export default function (pi) {
+  pi.registerCommand('fixture-dialogs', {
+    description: 'Open harmless fixture dialogs',
+    handler: async (_args, ctx) => {
+      const route = await ctx.ui.select('Choose a route', ['North', '', 'South'])
+      const label = await ctx.ui.input('Name a label', 'Optional fixture label')
+      const notes = await ctx.ui.editor('Edit handoff notes', 'Line one\\nLine two')
+      const confirmed = await ctx.ui.confirm('Share handoff?', 'Share the edited notes with the fixture team.')
+      const repeated = await ctx.ui.confirm('Share handoff?', 'Share the edited notes with the fixture team.')
+      const different = await ctx.ui.confirm('Share handoff?', 'Share the edited notes with the fixture reviewer.')
+      pi.appendEntry('harness-dialogs', { route, label, notes, confirmed, repeated, different })
+    },
+  })
+  pi.registerCommand('fixture-timeout', {
+    description: 'Check native timeout and cancellation',
+    handler: async (_args, ctx) => {
+      const expired = await ctx.ui.select('Temporary choice', ['First', 'Second'], { timeout: 2200 })
+      const declined = await ctx.ui.input('Decline this question', '')
+      pi.appendEntry('harness-timeout', { expired, declined })
+    },
+  })
+}
+`)
 
 const signedOut = join(root, 'signed-out')
 const dbPath = join(root, 'test.sqlite')
@@ -182,8 +206,61 @@ try {
   await page.getByText('Continued on Pi.', { exact: true }).waitFor()
   assert.equal(existsSync(interruptedMarker), false)
   assert.equal(host.engine.current.sessions.get(sessionId)?.providerSessionId, native)
+
+  const card = page.locator('[data-question-card]')
+  const submitAnswer = card.getByRole('button', { name: 'Submit answer' })
+  const send = page.getByRole('button', { name: 'Send', exact: true })
+  const launchExtension = async (command: string) => {
+    await message.fill(command)
+    await send.click()
+  }
+  const completeExtension = async (type: string) => {
+    await send.waitFor()
+    assert.equal(host.engine.current.sessions.get(sessionId)?.state, 'idle')
+    const entries = (await readFile(native, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    return entries.findLast(entry => entry.type === 'custom' && entry.customType === type)?.data
+  }
+  await launchExtension('/fixture-dialogs')
+  await card.getByText('Choose a route', { exact: true }).waitFor()
+  await shot('pi-extension-select-phone')
+  await card.getByLabel('South').check()
+  await submitAnswer.click()
+  await card.getByPlaceholder('Optional fixture label').waitFor()
+  assert.equal(await card.getByRole('button', { name: 'Attach files' }).count(), 0)
+  await submitAnswer.click() // Send the literal empty value.
+  const editor = card.locator('textarea')
+  await editor.waitFor()
+  assert.equal(await editor.inputValue(), 'Line one\nLine two')
+  await page.reload()
+  await editor.waitFor()
+  assert.equal(await editor.inputValue(), 'Line one\nLine two')
+  await sizes('pi-extension-editor')
+  assert.ok((await submitAnswer.boundingBox())!.height >= 44)
+  const notes = '  Review item 1\nReview item 2\n'
+  await editor.fill(notes)
+  await submitAnswer.click()
+  const confirm = page.locator('[data-approval]:visible')
+  await confirm.getByText('Share the edited notes with the fixture team.', { exact: true }).waitFor()
+  await confirm.locator('[data-tool-approval-options]:visible summary').click()
+  await confirm.getByRole('button', { name: 'Allow for this session', exact: true }).click()
+  await confirm.getByText('Share the edited notes with the fixture reviewer.', { exact: true }).waitFor()
+  await confirm.getByRole('button', { name: 'Deny', exact: true }).scrollIntoViewIfNeeded()
+  await shot('pi-extension-confirm-phone')
+  await confirm.getByRole('button', { name: 'Deny', exact: true }).click()
+  assert.deepEqual(await completeExtension('harness-dialogs'),
+    { route: 'South', label: '', notes, confirmed: true, repeated: true, different: false })
+
+  await launchExtension('/fixture-timeout')
+  await card.getByText('Temporary choice', { exact: true }).waitFor()
+  await card.getByText('Decline this question', { exact: true }).waitFor()
+  await card.getByRole('button', { name: 'Decline', exact: true }).click()
+  assert.deepEqual(await completeExtension('harness-timeout'), {})
+  assert.equal(endpointCalls, 6, 'Extension commands should settle without sending a model request')
+  assert.ok(!JSON.stringify(host.engine.current.sessions.get(sessionId)).includes('Review item 2'), 'A private answer must stay out of the Harness transcript')
+  await page.reload()
+  await page.locator('[data-question-activity]').filter({ hasText: 'Edit handoff notes' }).getByText('Edit handoff notes', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline'], endpointCalls }))
 }
 finally {
   await browser.close()
