@@ -4,6 +4,7 @@ import { access, lstat, opendir, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { readNativeHistoryLines } from './native-usage'
+import { recentProjectOrigin, type RecentProjectOrigin } from './recent-project-origins'
 import { primaryLinkedCheckout } from './worktree'
 
 type ProjectHistoryProvider = HistoryProvider | 'pi'
@@ -18,6 +19,7 @@ interface RecentProject {
   providers: ProjectHistoryProvider[]
   lastActiveAt: number
   git: boolean
+  repository?: RecentProjectOrigin
 }
 
 type ProjectDirectory = Pick<RecentProject, 'path' | 'git'>
@@ -149,8 +151,13 @@ export async function recentProjects(sources: ProjectHistorySource[], registered
       await walk(canonical, provider)
     }
   }
-  return {
-    projects: [...result.values()].sort((a, b) => Number(b.git) - Number(a.git) || b.lastActiveAt - a.lastActiveAt || a.path.localeCompare(b.path)).slice(0, 20),
-    incomplete: scan.incomplete,
+  const projects = [...result.values()].sort((a, b) => Number(b.git) - Number(a.git) || b.lastActiveAt - a.lastActiveAt || a.path.localeCompare(b.path)).slice(0, 20)
+  const originTimeout = Math.min(1000, Math.floor(deadline - performance.now()))
+  if (originTimeout > 0) {
+    await Promise.all(projects.filter(project => project.git).map(async (project) => {
+      const repository = await recentProjectOrigin(project.path, originTimeout)
+      if (repository) project.repository = repository
+    }))
   }
+  return { projects, incomplete: scan.incomplete || performance.now() >= deadline }
 }

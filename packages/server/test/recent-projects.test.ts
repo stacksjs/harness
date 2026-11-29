@@ -95,3 +95,39 @@ it('counts linked checkout history toward the main checkout and keeps bare workt
   }
   finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+it('identifies clones by their origin without returning remote credentials', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-recent-clones-')))
+  const history = join(root, 'history')
+  const remotes = [
+    ['notebook', 'https://fixture:opaque-token@github.com/Fixture/Notebook.git?token=query-secret'],
+    ['notebook-copy', 'git@github.com:fixture/notebook.git'],
+    ['another-host', 'ssh://git@gitlab.com/fixture/notebook'],
+    ['project-ssh', 'git@ssh.dev.azure.com:v3/Fixture/Team/Project.git'],
+    ['project-web', 'https://dev.azure.com/fixture/team/_git/project.git'],
+    ['workspace-ssh', 'git@altssh.bitbucket.org:Fixture/workspace.git'],
+    ['workspace-web', 'https://bitbucket.org/fixture/workspace.git'],
+  ] as const
+  try {
+    mkdirSync(history)
+    for (const [index, [name, origin]] of remotes.entries()) {
+      const path = join(root, name)
+      mkdirSync(path)
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: path, env: workspaceGitEnvironment(), stdio: 'pipe' })
+      git('init', '-q')
+      git('remote', 'add', 'origin', origin)
+      writeFileSync(join(history, 'clone-' + index + '.jsonl'), JSON.stringify({ type: 'session', cwd: path }) + '\n')
+    }
+    const result = await recentProjects([{ provider: 'pi', directories: [history] }], new Set())
+    const projects = new Map(result.projects.map(folder => [folder.name, folder.repository]))
+    expect(projects.get('notebook')).toEqual({ key: 'github.com/fixture/notebook', label: 'fixture/notebook' })
+    expect(projects.get('notebook-copy')).toEqual(projects.get('notebook'))
+    expect(projects.get('another-host')).toEqual({ key: 'gitlab.com/fixture/notebook', label: 'gitlab.com/fixture/notebook' })
+    expect(projects.get('project-ssh')).toEqual(projects.get('project-web'))
+    expect(projects.get('project-web')?.key).toBe('dev.azure.com/fixture/team/_git/project.git')
+    expect(projects.get('workspace-ssh')).toEqual(projects.get('workspace-web'))
+    expect(projects.get('workspace-web')?.key).toBe('bitbucket.org/fixture/workspace')
+    expect(JSON.stringify(result)).not.toMatch(/opaque-token|query-secret/)
+  }
+  finally { rmSync(root, { recursive: true, force: true }) }
+})
