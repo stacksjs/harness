@@ -3888,7 +3888,7 @@ if (screenshotDir) {
 }
 await page.locator('[data-send]').click()
 const returned = page.locator('[data-turn]').filter({ hasText: returnPrompt })
-await returned.locator('[data-handoff-target]').filter({ hasText: /^Codex · Catalog fixture · fixture-fast$/u }).waitFor()
+await returned.locator('[data-handoff-target]').filter({ hasText: /^Codex · Catalog fixture · Fixture Fast$/u }).waitFor()
 await returned.getByText('I received the saved context.', { exact: true }).waitFor()
 await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
 const resumedInput = fixtureCodexTurns.at(-1)

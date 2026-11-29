@@ -1007,8 +1007,20 @@ describe('provider handoff', () => {
     }
     const calls: Array<{ home?: string, input: StartTurnInput }> = []
     const { driver } = fakeDriver([])
-    const resolveDriver = () => ({
+    let modelCatalogProbes = 0
+    const resolveDriver = (kind: Driver['kind']): Driver => ({
       ...driver,
+      kind,
+      async probe(config, options) {
+        if (kind !== 'codex' || !config.home || !options?.includeModels) return { status: 'ready' }
+        modelCatalogProbes++
+        const catalog = config.home.endsWith('/first')
+          ? [['source-model', 'Original Catalog Model'], ['target-model', 'Wrong account label']]
+          : [['target-model', 'Alternate Catalog Model']]
+        return { status: 'ready', models: catalog.map(([id, name]) => ({
+          id: id!, name: name!, isDefault: false, reasoningEfforts: [], speedTiers: [],
+        })) }
+      },
       async create(config: DriverConfig) {
         return {
           ...await driver.create(config),
@@ -1032,15 +1044,34 @@ describe('provider handoff', () => {
     let client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
     const tell = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: 10, command } })
     const completed = (turnId: number) => client.waitFor('turn.completed', 3000, event => event.turnId === turnId)
-    const forgedMode = { resumeCodexSession: true, handoffAccounts: { from: 'Forged origin', to: 'Forged destination' } }
-    const handoff = {
-      from: { driverKind: 'codex', account: 'Original <account>', model: 'source-model' },
-      to: { driverKind: 'codex', account: 'Alternate & team', model: 'target-model' },
+    const forgedMode = {
+      resumeCodexSession: true,
+      handoffLabels: { from: { modelName: 'Forged origin' }, to: { modelName: 'Forged destination' } },
     }
+    const handoff = {
+      from: { driverKind: 'codex', account: 'Original <account>', model: 'source-model',
+        ...(mode === 'fresh' ? {} : { modelName: 'Original Catalog Model' }) },
+      to: { driverKind: 'codex', account: 'Alternate & team', model: 'target-model',
+        ...(mode === 'shared' ? { modelName: 'Alternate Catalog Model' } : {}) },
+    }
+    const destinationHome = join(dir, mode === 'separate' ? 'replacement' : 'second')
     try {
       client.send({ t: 'subscribe', sessionId })
       tell('before-switch', { type: 'session.turn.start', sessionId, text: 'Original prompt.' })
       expect(await completed(1)).toBeTruthy()
+      if (mode !== 'fresh') {
+        const catalog = await fetch(`http://127.0.0.1:${port}/drivers?workspace=${workspaceId}&models=1`)
+        expect(catalog.ok).toBe(true)
+        expect(await catalog.json()).toMatchObject({ accounts: [
+          { id: 1, models: [{ id: 'source-model', name: 'Original Catalog Model' }, { id: 'target-model', name: 'Wrong account label' }] },
+          { id: 2, models: [{ id: 'target-model', name: 'Alternate Catalog Model' }] },
+        ] })
+        expect(modelCatalogProbes).toBe(2)
+      }
+      if (mode === 'separate') {
+        using db = new Database(databasePath)
+        db.query('UPDATE provider_instances SET resolved_home = ? WHERE id = 2').run('./replacement')
+      }
       tell('switch-account', {
         type: 'session.handoff', sessionId, driverKind: 'codex', providerInstanceId: 2, model: 'target-model', afterTurnId: 1, text: 'Switch accounts.',
         ...(mode === 'fresh' ? { freshContext: true } : {}),
@@ -1049,9 +1080,10 @@ describe('provider handoff', () => {
       const switched = await client.waitFor('session.provider-switched')
       expect(switched).toMatchObject({ providerInstanceId: 2 })
       expect(switched?.resumeNative).toBe(native ? true : undefined)
-      expect(await client.waitFor('turn.started', 3000, event => event.turnId === 2)).toMatchObject({ providerHandoff: handoff })
+      expect((await client.waitFor('turn.started', 3000, event => event.turnId === 2))?.providerHandoff).toEqual(handoff)
       expect(await completed(2)).toBeTruthy()
-      expect(calls[1]?.home).toBe(join(dir, 'second'))
+      expect(modelCatalogProbes).toBe(mode === 'fresh' ? 0 : 2)
+      expect(calls[1]?.home).toBe(destinationHome)
       expect(calls[1]?.input.providerSessionId).toBe(native ? 'original-native' : undefined)
       if (native || mode === 'fresh') expect(calls[1]?.input.text).toBe('Switch accounts.')
       else expect(calls[1]?.input.text).toContain('Original prompt.')
@@ -1069,7 +1101,7 @@ describe('provider handoff', () => {
       client.send({ t: 'subscribe', sessionId })
       tell('after-restart', { type: 'session.turn.start', sessionId, text: 'After restart.' })
       expect(await completed(3)).toBeTruthy()
-      expect(calls[2]).toMatchObject({ home: join(dir, 'second'), input: { providerSessionId: expectedId, text: 'After restart.' } })
+      expect(calls[2]).toMatchObject({ home: destinationHome, input: { providerSessionId: expectedId, text: 'After restart.' } })
     }
     finally {
       client.close()

@@ -542,7 +542,9 @@ try {
   assert.ok(forkPrompts.find(request => request.prompt === 'same folder continuation')?.history.includes('Pi saved same folder response.'))
   const alternateHome = join(root, 'alternate-agent')
   const commandMarker = join(root, 'handoff-command-ran')
-  await Bun.write(join(alternateHome, 'models.json'), Bun.file(join(home, 'models.json')))
+  const alternateModels = await Bun.file(join(home, 'models.json')).json()
+  alternateModels.providers['local-fixture'].models[0].name = 'Alternate fixture model'
+  await Bun.write(join(alternateHome, 'models.json'), JSON.stringify(alternateModels))
   await Bun.write(join(alternateHome, 'settings.json'), Bun.file(join(home, 'settings.json')))
   await Bun.write(join(alternateHome, 'extensions', 'handoff.ts'), `
 import { writeFile } from 'node:fs/promises'
@@ -562,7 +564,7 @@ export default function (pi) {
   await openThread(shared)
   await page.locator('[data-model-picker-trigger]').click()
   await picker.getByRole('button', { name: 'Pi · Alternate & team', exact: true }).click()
-  await picker.locator('[data-draft-model-option]').filter({ hasText: 'Fixture' }).click()
+  await picker.locator('[data-draft-model-option]').filter({ hasText: 'Alternate fixture model' }).click()
   await picker.getByRole('button', { name: 'Done', exact: true }).click()
   const beforeCommand = endpointCalls
   const slashCommand = '/fixture-handoff locally'
@@ -570,8 +572,11 @@ export default function (pi) {
   const commandTurn = page.locator('[data-turn]').filter({ hasText: slashCommand })
   const divider = commandTurn.locator('[data-provider-switch]')
   await divider.getByText('Context handoff', { exact: true }).waitFor()
-  assert.equal(await divider.locator('[data-handoff-source]').textContent(), 'Pi · Work · local-fixture/scratch')
-  assert.equal(await divider.locator('[data-handoff-target]').textContent(), 'Pi · Alternate & team · local-fixture/scratch')
+  assert.equal(await divider.locator('[data-handoff-source]').textContent(), 'Pi · Work · Fixture')
+  assert.equal(await divider.locator('[data-handoff-target]').textContent(), 'Pi · Alternate & team · Alternate fixture model')
+  const endpoints = host.engine.current.sessions.get(shared)?.turns.at(-1)?.providerHandoff
+  assert.equal(endpoints?.from.model, 'local-fixture/scratch')
+  assert.equal(endpoints?.to.model, 'local-fixture/scratch')
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
   assert.equal(await readFile(commandMarker, 'utf8'), 'native command ran')
   assert.equal(endpointCalls, beforeCommand)
@@ -592,11 +597,13 @@ export default function (pi) {
     using db = new Database(dbPath)
     db.query("UPDATE provider_instances SET config = json_set(config, '$.name', ?) WHERE id = 2").run('Renamed account')
   }
+  alternateModels.providers['local-fixture'].models[0].name = 'Renamed fixture model'
+  await Bun.write(join(alternateHome, 'models.json'), JSON.stringify(alternateModels))
   host = await serve(options)
   await page.setViewportSize(viewport)
   await openThread(shared)
-  await divider.getByText('Pi · Alternate & team · local-fixture/scratch', { exact: true }).waitFor()
-  assert.equal(await divider.locator('[data-handoff-source]').textContent(), 'Pi · Work · local-fixture/scratch')
+  await divider.getByText('Pi · Alternate & team · Alternate fixture model', { exact: true }).waitFor()
+  assert.equal(await divider.locator('[data-handoff-source]').textContent(), 'Pi · Work · Fixture')
   await sendForkPrompt('continue after native command')
   const handoff = forkPrompts.find(request => request.prompt === 'continue after native command')
   assert.ok(handoff?.input.includes('Pi saved same folder response.'))
@@ -612,7 +619,7 @@ export default function (pi) {
   await sizes('pi-handoff-after-restart', page.getByText('Pi saved continue after native command.', { exact: true }))
 
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone', 'native command during portable handoff', 'named handoff divider survives account rename'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone', 'native command during portable handoff', 'handoff labels survive account and catalog renames'], endpointCalls }))
 }
 finally {
   releasedStream.resolve()

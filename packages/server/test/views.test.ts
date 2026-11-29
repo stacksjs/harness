@@ -96,7 +96,7 @@ it('renders both handoff endpoints as text and retains the divider for old turns
   const state = stateWith()
   const providerHandoff: NonNullable<TurnState['providerHandoff']> = {
     from: { driverKind: 'pi', account: 'Work <i data-handoff-markup>', model: 'local-fixture/scratch' },
-    to: { driverKind: 'pi', account: 'Alternate & team {{ account }}' },
+    to: { driverKind: 'pi', account: 'Alternate & team {{ account }}', model: 'alternate-engine-id', modelName: 'Friendly <model>' },
   }
   state.sessions.set(100, session({ turns: [
     turn({ status: 'complete', switchedProvider: 'claude' }),
@@ -112,8 +112,10 @@ it('renders both handoff endpoints as text and retains the divider for old turns
     expect(html).toContain('Context handoff')
     expect(html).toContain('Provider switch')
     expect(html?.match(/Pi · Work &lt;i data-handoff-markup&gt; · local-fixture\/scratch/gu)).toHaveLength(2)
-    expect(html?.match(/Pi · Alternate &amp; team \{<!---->\{ account \}\}/gu)).toHaveLength(2)
+    expect(html?.match(/Pi · Alternate &amp; team \{<!---->\{ account \}\} · Friendly &lt;model&gt;/gu)).toHaveLength(2)
     expect(html).not.toContain('<i data-handoff-markup>')
+    expect(html).not.toContain('<model>')
+    expect(html).not.toContain('alternate-engine-id')
   }
   finally { process.chdir(previousCwd) }
 })
