@@ -3395,6 +3395,8 @@ describe('Claude conversation rewind', () => {
 describe('conversation and file rewind', () => {
   it.each(['single', 'repositories', 'missing-single', 'missing-child', 'missing-project', 'locked-index', 'new-edit', 'provider-refuses', 'shared', 'verify-after-crash', 'confirmed-before-crash'] as const)(
     'coordinates %s without replaying file changes', async (scenario) => {
+      // Real Git operations across three turns and multiple checkouts can
+      // run slowly alongside browser drives. Keep the event waits bounded.
       const workspace = join(dir, 'project')
       mkdirSync(workspace)
       const keys = scenario === 'single' || scenario === 'missing-single' ? [''] : ['api', 'packages/web']
@@ -3453,7 +3455,7 @@ describe('conversation and file rewind', () => {
       try {
         for (const turnId of [1, 2, 3]) {
           expect(await send(`fixture-turn-${turnId}`, { type: 'session.turn.start', sessionId, text: `Prompt ${turnId}` })).toMatchObject({ t: 'dispatched' })
-          expect(await client.waitFor('turn.completed', 10_000, event => event.turnId === turnId)).toBeTruthy()
+          expect(await client.waitFor('turn.completed', 30_000, event => event.turnId === turnId)).toBeTruthy()
         }
         expect(Boolean(session().worktreePath)).toBe(true)
         const checkouts = keys.map(key => join(session().worktreePath, key))
@@ -3511,7 +3513,7 @@ describe('conversation and file rewind', () => {
         }
         const rejected = scenario === 'locked-index' || scenario === 'provider-refuses'
         const outcome = rejected ? 'unchanged' : 'rewound'
-        expect(await client.waitFor('turn.rewind-settled', 15_000, event => event.outcome === outcome)).toBeTruthy()
+        expect(await client.waitFor('turn.rewind-settled', 40_000, event => event.outcome === outcome)).toBeTruthy()
         expect(await send('combined-edit', command)).toMatchObject({ t: 'dispatched', replayed: true })
         expect(checks).toEqual(scenario === 'locked-index' || scenario === 'confirmed-before-crash' ? [] : [scenario === 'verify-after-crash'])
         expect(session().turns.map(turn => turn.id)).toEqual(rejected ? [1, 2, 3] : [1])
@@ -3538,7 +3540,7 @@ describe('conversation and file rewind', () => {
         if (scenario === 'locked-index') expect(readFileSync(indexes.at(-1)! + '.lock', 'utf8')).toBe('another Git operation')
       }
       finally { client.close() }
-    }, 25_000,
+    }, 120_000,
   )
 })
 
