@@ -101,6 +101,7 @@ const backgroundSourceGate = Promise.withResolvers<void>()
 const referenceLink = '[parity-notes (draft).md](fixture%20context/parity-notes%20%28draft%29.md)'
 let fixtureMentionContents: string | undefined
 const fixtureHandoffs: StartTurnInput[] = []
+const handoffContextSample = 'Record context with room for text only.'
 let releaseSteering: (() => void) | undefined
 const steeringCalls: string[] = []
 let connectorScope: string | undefined
@@ -462,10 +463,10 @@ const codexDriver: Driver = {
         for await (const event of created.startTurn(input)) {
           if (event.type === 'session-bound' && input.providerSessionId) continue
           if (event.type === 'turn-complete') {
-            const nearlyFull = input.text === 'Record nearly full context usage.'
+            const measureHandoff = input.text === handoffContextSample
             yield {
               ...event, providerTurnId: `fixture-turn-${sequence}`,
-              ...(nearlyFull ? { contextUsage: { usedTokens: 31_000, maxTokens: 32_000 } } : {}),
+              ...(measureHandoff ? { contextUsage: { usedTokens: 16_000, maxTokens: 40_000 } } : {}),
             }
           }
           else yield event
@@ -3932,18 +3933,18 @@ check('the next prompt resumes the compacted provider thread',
 await page.setViewportSize({ width: 1280, height: 800 })
 const contextWindow = page.locator('[data-context-window]')
 check('threads without a provider sample have no context row', await contextWindow.isHidden())
-await page.locator('[data-prompt]').fill('Record nearly full context usage.')
+await page.locator('[data-prompt]').fill(handoffContextSample)
 await page.locator('[data-send]').click()
-await page.getByText('Record nearly full context usage.', { exact: true }).waitFor()
+await page.getByText(handoffContextSample, { exact: true }).waitFor()
 await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
-await contextWindow.getByText('31,000 / 32,000 tokens', { exact: true }).waitFor()
+await contextWindow.getByText('16,000 / 40,000 tokens', { exact: true }).waitFor()
 const usageMeter = contextWindow.getByRole('meter', { name: 'Context window usage' })
 check('the context rail announces the latest count and capacity without a reload',
-  await usageMeter.getAttribute('aria-valuetext') === '31,000 / 32,000 tokens'
-  && await usageMeter.evaluate((meter: HTMLMeterElement) => meter.value === 31000 && meter.max === 32000))
+  await usageMeter.getAttribute('aria-valuetext') === '16,000 / 40,000 tokens'
+  && await usageMeter.evaluate((meter: HTMLMeterElement) => meter.value === 16000 && meter.max === 40000))
 await capture('context-window-desktop')
 await page.reload()
-await contextWindow.getByText('31,000 / 32,000 tokens', { exact: true }).waitFor()
+await contextWindow.getByText('16,000 / 40,000 tokens', { exact: true }).waitFor()
 check('context data and the appearance preference survive reload', true)
 await page.setViewportSize({ width: 390, height: 844 })
 await page.locator('[data-workspace-actions-toggle]').click()
@@ -3968,19 +3969,31 @@ await handoffDialog.getByRole('button', { name: /^Fixture Fast.*Codex.*Catalog f
 await handoffDialog.getByRole('button', { name: 'Done' }).click()
 const fallbackPrompt = 'Continue with the retained history on Codex.'
 await page.locator('[data-prompt]').fill(fallbackPrompt)
+await attachmentPicker.setInputFiles(imageFixture)
+await page.locator('[data-composer-file][data-status="ready"]').filter({ hasText: imageFixture.name }).waitFor()
 await page.locator('[data-send]').click()
 const capacityFallback = page.locator('[data-turn]').filter({ hasText: fallbackPrompt })
 await capacityFallback.getByText('I received the saved context.', { exact: true }).waitFor()
 await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
 const capacityInput = fixtureCodexTurns.find(input => input.text.endsWith(fallbackPrompt))
-check('an occupied provider window starts one fresh continuation in the same thread',
+const capacityImage = capacityInput?.localImages?.[0]
+check('the attached image starts one fresh provider continuation in the same thread',
   capacityInput?.providerSessionId === undefined
-  && capacityInput?.text.includes('Record nearly full context usage.')
+  && capacityInput?.text.includes(handoffContextSample)
   && capacityInput?.text.includes('Bring this new constraint from Claude.')
   && fixtureCodexTurns.filter(input => input.text.endsWith(fallbackPrompt)).length === 1
+  && Boolean(capacityImage && readFileSync(capacityImage).equals(imageFixture.buffer))
+  && await capacityFallback.getByRole('button', { name: 'Preview ' + imageFixture.name, exact: true }).isVisible()
   && new URL(page.url()).pathname === `/s/${sourceId}`)
 await capacityFallback.scrollIntoViewIfNeeded()
 await capture('handoff-capacity-fallback-phone')
+if (screenshotDir) {
+  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844]]) {
+    await page.setViewportSize({ width, height })
+    await capacityFallback.scrollIntoViewIfNeeded()
+    await capture(`handoff-capacity-fallback-${width}`)
+  }
+}
 
 
 

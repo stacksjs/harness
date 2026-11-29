@@ -1067,7 +1067,7 @@ describe('provider handoff', () => {
     }
   })
 
-  it.each(['resumed', 'missing', 'ambiguous', 'over-capacity', 'changed-model', 'small-window'] as const)('continues a saved account after host restart when the return is %s', async (outcome) => {
+  it.each(['resumed', 'missing', 'ambiguous', 'over-capacity', 'changed-model', 'small-window', 'text-window', 'image-window'] as const)('continues a saved account after host restart when the return is %s', async (outcome) => {
     const databasePath = join(dir, 'test.sqlite')
     {
       using db = new Database(databasePath)
@@ -1093,10 +1093,13 @@ describe('provider handoff', () => {
               yield { type: 'session-bound', providerSessionId }
             }
             yield { type: 'assistant-delta', text: config.home ? 'The alternate response.' : 'The original response.' }
-            const capped = outcome === 'over-capacity' || outcome === 'changed-model' || outcome === 'small-window'
+            const usage = outcome === 'text-window' || outcome === 'image-window'
+              ? { usedTokens: 16_000, maxTokens: 40_000 }
+              : (outcome === 'over-capacity' || outcome === 'changed-model' || outcome === 'small-window')
+                  ? { usedTokens: 30_000, maxTokens: 32_000 } : undefined
             yield {
               type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0,
-              ...(capped && calls.length === 1 ? { contextUsage: { usedTokens: 30_000, maxTokens: 32_000 } } : {}),
+              ...(calls.length === 1 && usage ? { contextUsage: usage } : {}),
             }
           },
         }
@@ -1125,9 +1128,22 @@ describe('provider handoff', () => {
 
       await restart()
       const text = 'Return to the original account.' + (outcome === 'small-window' ? 'a'.repeat(22_000) : '')
+      let uploads: { scope: string, draft: string, ids: string[] } | undefined
+      if (outcome === 'image-window') {
+        const scope = `session:${sessionId}`
+        const draft = 'c'.repeat(32)
+        const query = new URLSearchParams({ scope, draft, name: 'fixture.png' })
+        const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64')
+        const uploaded = await fetch(`http://127.0.0.1:${port}/composer-attachments?${query}`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: image })
+        expect(uploaded.status).toBe(201)
+        const reference = await uploaded.json() as { id: string, image: boolean }
+        expect(reference.image).toBe(true)
+        uploads = { scope, draft, ids: [reference.id] }
+      }
       send('return-to-original', {
         type: 'session.handoff', sessionId, afterTurnId: 2, driverKind: 'claude', text,
         ...(outcome === 'changed-model' ? { model: 'different-model' } : {}),
+        ...(uploads ? { uploads } : {}),
       })
       if (outcome === 'small-window') {
         expect(await client.waitFor('session.failed')).toMatchObject({ message: expect.stringContaining('too little room') })
@@ -1146,13 +1162,20 @@ describe('provider handoff', () => {
       }
 
       expect(calls[2]?.home).toBeUndefined()
-      if (outcome === 'over-capacity') {
+      if (outcome === 'over-capacity' || outcome === 'image-window') {
         expect(calls).toHaveLength(3)
         expect(calls[2]?.input.providerSessionId).toBeUndefined()
         expect(calls[2]?.input.requireResume).toBeUndefined()
         expect(calls[2]?.input.text).toContain('The original response.')
         expect(calls[2]?.input.text).toContain('The alternate response.')
-        expect(calls[2]?.input.text).toEndWith(text)
+        const prompt = calls[2]?.input.text
+        if (outcome === 'image-window') {
+          expect(prompt).toContain(`${text}\n\nAttached files (host paths):\n- `)
+          const path = JSON.parse(prompt!.split('Attached files (host paths):\n- ')[1]!) as string
+          expect((await Bun.file(path).bytes()).slice(0, 8)).toEqual(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]))
+          expect(harness.engine.current.sessions.get(sessionId)?.turns.at(-1)?.prompt).toBe(text)
+        }
+        else expect(prompt).toEndWith(text)
         expect(harness.engine.current.sessions.get(sessionId)?.providerSessionId).toBe('replacement-native')
         return
       }
@@ -1160,7 +1183,7 @@ describe('provider handoff', () => {
       expect(calls[2]?.input.requireResume).toBe(true)
       expect(calls[2]?.input.text).toContain('The alternate response.')
       expect(calls[2]?.input.text).not.toContain('The original response.')
-      if (outcome === 'resumed' || outcome === 'changed-model') {
+      if (outcome === 'resumed' || outcome === 'changed-model' || outcome === 'text-window') {
         expect(calls).toHaveLength(3)
         expect(harness.engine.current.sessions.get(sessionId)?.providerSessionId).toBe('original-native')
       }
