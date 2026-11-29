@@ -62,15 +62,20 @@ export const spaceTints = Object.fromEntries(
   profiles.map(profile => [String(profile.id), profile.tint || '']),
 )
 
-export const spaces = profiles.map((profile, index) => ({
-  id: String(profile.id),
-  deferred: Math.abs(index - activeSpaceIndex) > 1,
-  label: profile.name,
-  icon: profile.icon || 'i-hugeicons-folder-01',
-  tint: profile.tint || 'blue',
-  showTitle: false,
-  sections: threadSections(profile),
-}))
+export const spaces = profiles.map((profile, index) => {
+  const deferred = Math.abs(index - activeSpaceIndex) > 1
+  return {
+    id: String(profile.id),
+    deferred,
+    label: profile.name,
+    icon: profile.icon || 'i-hugeicons-folder-01',
+    tint: profile.tint || 'blue',
+    showTitle: false,
+    // The server loads a deferred panel when it is selected. Avoid sending
+    // its rows through the component renderer before that navigation.
+    sections: deferred ? [] : threadSections(profile),
+  }
+})
 
 function threadSections(profile) {
   return (profile.sidebar || []).map(section => {
