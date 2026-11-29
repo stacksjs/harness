@@ -235,6 +235,11 @@ try {
   await host.engine.dispatch({ id: 'history-session', at, command: { type: 'session.create', workspaceId, driverKind: source } })
   browser = await browserType.launch()
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme, reducedMotion: 'reduce' })
+  let modelReads = 0
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname === '/drivers' && url.searchParams.get('models') === '1') modelReads++
+  })
   await page.clock.setFixedTime(at)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -253,6 +258,14 @@ try {
   }
   else await picker.getByRole('button', { name: 'Provider default', exact: true }).click()
   await page.locator('[data-prompt]').fill(prompt)
+  const modelLabel = page.locator('[data-model-picker-label]').filter({ hasText: /^Fixture/u })
+  const pickerReads = modelReads
+  if (target.kind === 'pi') {
+    await page.reload()
+    await modelLabel.waitFor()
+    assert.equal(await page.locator('[data-prompt]').inputValue(), prompt)
+    assert.equal(modelReads, pickerReads)
+  }
   await page.locator('[data-send]').click()
   const handoff = page.locator('[data-turn="2"]')
   const approval = handoff.locator('[data-approval]').filter({ hasText: 'Read saved conversation history' })
@@ -266,8 +279,13 @@ try {
   assert.ok(checkedPrompt && calls.length > 0)
   await page.reload()
   await handoff.getByText(reply, { exact: true }).waitFor()
+  if (target.kind === 'pi') {
+    await modelLabel.waitFor()
+    assert.equal(await page.locator('[data-model-picker-trigger]').getAttribute('aria-describedby'), 'draft-model-label')
+    assert.equal(modelReads, pickerReads)
+  }
   await handoff.getByText('Read saved conversation history', { exact: true }).first().waitFor()
-  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]]) {
+  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]] as const) {
     await page.setViewportSize({ width, height })
     await handoff.scrollIntoViewIfNeeded()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
@@ -282,6 +300,10 @@ try {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(`http://127.0.0.1:${host.server.port}/s/${sessionId}`)
     await handoff.getByText(reply, { exact: true }).waitFor()
+    if (target.kind === 'pi') {
+      await modelLabel.waitFor()
+      assert.equal(modelReads, pickerReads)
+    }
     await page.locator('[data-prompt]').fill(prompt)
     await page.locator('[data-send]').click()
     const continued = page.locator('[data-turn="3"]')
