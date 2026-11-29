@@ -861,7 +861,7 @@ defineClientPayload({
       </div>
     @endif
     @if(activeWorkspaceId && !workflowThreadPane)
-    <section id="harness-terminal" data-terminal hidden :hidden="!termOpen()" :style="{ '--terminal-dock-height': terminalHeight() + 'dvh' }" aria-label="Terminal" class="terminal-panel">
+    <section id="harness-terminal" data-terminal hidden :hidden="!termOpen()" :style="{ ...terminalTypographyStyle(), '--terminal-dock-height': terminalHeight() + 'dvh' }" aria-label="Terminal" class="terminal-panel">
       <div data-terminal-resize role="separator" tabindex="0" aria-label="Resize terminal dock" aria-orientation="horizontal" aria-controls="harness-terminal-output"
         aria-valuemin="22" aria-valuemax="58" :aria-valuenow="String(terminalHeight())" :aria-valuetext="terminalHeight() + '% of window'"
         @keydown="resizeTerminalByKey" @pointerdown="beginTerminalResize" @pointermove="moveTerminalResize" @pointerup="endTerminalResize" @pointercancel="cancelTerminalResize" @lostpointercapture="cancelTerminalResize"></div>
@@ -1275,6 +1275,7 @@ defineClientPayload({
       <section :hidden="settingsSelection() !== 'appearance'" data-settings-pane>
         <h3 data-settings-section="appearance" tabindex="-1">Appearance</h3>
         <AppearancePicker v-model:value="appearancePreference" label="Appearance" :options="[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'auto', label: 'System' }]" />
+        @include('../partials/harness-terminal-appearance')
         <fieldset class="mt-5 p-0 border-0">
           <legend class="font-semibold text-[13px]">Thread details</legend>
           <label class="flex gap-2 items-center mt-1 min-h-11 text-[13px]">
@@ -2488,6 +2489,60 @@ defineClientPayload({
 
   const diffOpen = state(false)
   const termOpen = useLocalStorage(`harness.terminal-open:${sessionId}`, false, { listenToStorageChanges: false })
+  const storedTerminalFontSize = useLocalStorage('harness.terminalFontSize', 12)
+  const storedTerminalFontFamily = useLocalStorage('harness.terminalFontFamily', '')
+  const terminalFontSize = derived(() => {
+    const size = storedTerminalFontSize()
+    return Number.isInteger(size) && size >= 8 && size <= 20 ? size : 12
+  })
+  const terminalFontFamily = derived(() => validTerminalFontName(storedTerminalFontFamily()) ? storedTerminalFontFamily() : '')
+  const terminalFontDraft = state(terminalFontFamily())
+  const terminalFontError = state('')
+  const terminalTypographyStyle = derived(() => ({
+    '--terminal-font-size': terminalFontSize() + 'px',
+    '--terminal-font-family': terminalFontFamily() ? '"' + terminalFontFamily() + '", var(--terminal-default-family)' : 'var(--terminal-default-family)',
+  }))
+  let validateTerminalFont
+  effect(() => { terminalFontDraft.set(terminalFontFamily()) })
+
+  function validTerminalFontName(value) {
+    return typeof value === 'string' && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .+_()'-]{0,199}$/u.test(value)
+  }
+
+  function setTerminalFontSize(event) {
+    storedTerminalFontSize.set(Number(event.currentTarget.value))
+  }
+
+  function saveTerminalFontFamily(event) {
+    const field = event.currentTarget
+    const value = field.value.trim()
+    const error = value && !validTerminalFontName(value) ? 'Enter one installed font family.'
+      : value ? validateTerminalFont?.(field.ownerDocument, value) : ''
+    if (error) {
+      terminalFontError.set(error)
+      return
+    }
+    if (value && !validateTerminalFont) return
+    terminalFontError.set('')
+    terminalFontDraft.set(value)
+    storedTerminalFontFamily.set(value)
+  }
+
+  function submitTerminalFontFamily(event) {
+    if (event.key !== 'Enter' || event.isComposing) return
+    event.preventDefault()
+    saveTerminalFontFamily(event)
+  }
+
+  function resetTerminalTypography() {
+    batch(() => {
+      storedTerminalFontSize.set(12)
+      storedTerminalFontFamily.set('')
+      terminalFontDraft.set('')
+      terminalFontError.set('')
+    })
+  }
+
   const legacyTerminalSession = useLocalStorage(`harness.terminal-session:${sessionId}`, null, { listenToStorageChanges: false })
   const terminalDock = useLocalStorage(`harness.terminal-tabs:${sessionId}`, null, { listenToStorageChanges: false })
   const projectScriptsDialog = useRef('projectScriptsDialog')
@@ -7257,6 +7312,7 @@ defineClientPayload({
 
   async function connectComposerDrafts() {
     composerDraftTools = await import(codecUrl)
+    validateTerminalFont = composerDraftTools.validateTerminalFont
     const projectId = Number(activeWorkspaceId || draftProject?.id) || 0
     const profileId = Number(providerProfileId || activeProfile)
     if ((projectId && !activeScratchSession) || profileId) {

@@ -1750,6 +1750,17 @@ const THINKING_DOTS = `
  * toolbar so it leaves space for the composer at phone widths.
  */
 const TERMINAL_PANEL = `
+.terminal-panel, [data-terminal-font-preview] {
+  --terminal-default-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+[data-terminal-font-preview] {
+  box-sizing: border-box; max-inline-size: 100%; min-block-size: 94px;
+  overflow-x: auto; margin: 0; padding: 10px 12px;
+  border-radius: 6px; background: #16181f; color: #d7dae0;
+}
+[data-terminal-font-preview] .terminal-preview-prompt { color: #a8c6ff; }
+[data-terminal-font-control] { background: var(--workspace-surface); color: inherit; }
+.dark [data-terminal-font-settings] { color-scheme: dark; }
 .terminal-panel {
   flex: 0 0 max(120px, var(--terminal-dock-height, 31dvh)); min-width: 0; overflow: hidden;
   background: #16181f; border-block-start: 1px solid rgb(255 255 255 / 16%);
@@ -1834,9 +1845,12 @@ const TERMINAL_PANEL = `
   flex: 0 0 auto; padding-inline: 7px; min-height: 26px; color: #aeb4c1; font-size: 11px;
 }
 [data-terminal-pane-picker] button[aria-pressed="true"] { color: #edf2fb; background: rgb(141 177 238 / 14%); }
+.terminal-host, [data-terminal-font-preview] {
+  font: var(--terminal-font-size, 12px)/1.35 var(--terminal-font-family, var(--terminal-default-family));
+  font-variant-ligatures: none;
+}
 .terminal-host {
   flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 8px 10px;
-  font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #d7dae0; white-space: pre;
 }
 [data-terminal-link] { color: #a8c6ff; text-decoration: underline; text-underline-offset: 2px; }

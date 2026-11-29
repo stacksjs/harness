@@ -230,7 +230,9 @@ export function createTerminalDock(options: TerminalDockOptions) {
       const pane = paneFor(tab)
       pane.tab = tab
       const viewport = host(tab.key)
+      const metric = viewport?.querySelector('[data-term-metric]')
       if (viewport) observer?.observe(viewport)
+      if (metric) observer?.observe(metric)
       resize(pane)
       paint(pane)
     }
