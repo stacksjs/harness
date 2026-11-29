@@ -49,7 +49,16 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       const extensionMethods = account.compaction ? ['_kiro/session/compact'] : []
       send({ id, result: { protocolVersion: 1, agentCapabilities: { _meta: { kiro: { extensionMethods } } } } })
     }
-    else if (method === 'session/new') send({ id, result: { sessionId } })
+    else if (method === 'session/new') {
+      if (account.cloudConfig) {
+        send({ method: 'session/update', params: { sessionId, update: {
+          sessionUpdate: 'tool_call', toolCallId: 'fixture-tool', status: 'in_progress',
+          _meta: { kiro: { toolId: 'fetch_cloud_config' } },
+          rawInput: { private: 'fixture account configuration' },
+        } } })
+      }
+      send({ id, result: { sessionId } })
+    }
     else if (method === 'session/load' && params.sessionId === sessionId) {
       chunk('history already shown')
       send({ id, result: {} })
@@ -61,6 +70,15 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
       if (account.compaction !== 'wait') send({ id, result: { success: account.compaction === 'confirmed' } })
     }
     else if (method === 'session/prompt') {
+      if (account.cloudConfig) {
+        const toolUpdate = update => send({ method: 'session/update', params: { sessionId, update: {
+          toolCallId: 'fixture-tool', ...update,
+        } } })
+        toolUpdate({ sessionUpdate: 'tool_call_content_chunk', content: [{ type: 'text', text: 'private fixture' }] })
+        toolUpdate({ sessionUpdate: 'tool_call_update', status: 'completed' })
+        toolUpdate({ sessionUpdate: 'tool_call', status: 'in_progress', title: 'Read fixture' })
+        toolUpdate({ sessionUpdate: 'tool_call_update', status: 'completed' })
+      }
       if (params.prompt[0]?.text.includes('approve')) {
         promptId = id
         const options = [{ optionId: 'remember', kind: 'allow_always', name: 'Always allow' }]
@@ -131,6 +149,25 @@ it('uses native Kiro status and skips model discovery for an unconfirmed login',
     expect(await KiroDriver.probe({ ...ready, binaryPath: join(cli.root, 'missing') })).toMatchObject({ status: 'unavailable' })
   }
   finally { cli.cleanup() }
+})
+
+it('keeps Identity Center account setup out of the transcript and preserves ordinary tools', async () => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, cloudConfig: true })
+  const instance = await KiroDriver.create(config)
+  try {
+    expect(await collect(instance.startTurn({ text: 'read the fixture' }))).toEqual([
+      { type: 'session-bound', providerSessionId: 'kiro-native-fixture' },
+      { type: 'tool-call-begin', callId: 'fixture-tool', toolName: 'Read fixture', args: {} },
+      { type: 'tool-call-end', callId: 'fixture-tool', ok: true },
+      { type: 'assistant-delta', text: 'ok' },
+      { type: 'turn-complete', tokensIn: 0, tokensOut: 0, costMicros: 0 },
+    ])
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
 })
 
 it('uses the selected model and supervised posture and resumes without repeating history', async () => {

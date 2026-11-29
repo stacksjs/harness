@@ -238,11 +238,17 @@ interface PendingPermission {
 interface AcpSessionBehavior {
   configure?: (config: DriverConfig) => ReadonlyArray<{ configId: string, value: string }>
   oneTimeAutoApproval?: boolean
+  createUpdateFilter?: () => AcpUpdateFilter
   compaction?: {
     method: string
     advertised: (result: Frame['result']) => boolean
   }
 }
+
+type AcpUpdateFilter = (params?: {
+  sessionId?: string
+  update?: { sessionUpdate?: string, toolCallId?: string, status?: string, _meta?: unknown }
+}) => boolean
 
 class AcpInstance implements ProviderInstance {
   readonly compact?: ProviderInstance['compact']
@@ -292,8 +298,9 @@ class AcpInstance implements ProviderInstance {
     }) as ChildProcessWithoutNullStreams
     this.child = child
 
+    const shouldIgnoreUpdate = this.behavior.createUpdateFilter?.()
     const read = createLineReader((line) => {
-      if (this.child === child) this.onLine(line)
+      if (this.child === child) this.onLine(line, shouldIgnoreUpdate)
     })
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => read(chunk))
@@ -328,7 +335,7 @@ class AcpInstance implements ProviderInstance {
       this.compactionSupported = this.behavior.compaction?.advertised(initialized.result) ?? false
   }
 
-  private onLine(line: string): void {
+  private onLine(line: string, shouldIgnoreUpdate?: AcpUpdateFilter): void {
     let frame: Frame
     try {
       frame = JSON.parse(line)
@@ -352,7 +359,7 @@ class AcpInstance implements ProviderInstance {
       return
     }
 
-    if (frame.method) this.onNotification(frame)
+    if (frame.method) this.onNotification(frame, shouldIgnoreUpdate)
   }
 
   private onServerRequest(frame: Frame): void {
@@ -413,12 +420,12 @@ class AcpInstance implements ProviderInstance {
     })
   }
 
-  private onNotification(frame: Frame): void {
+  private onNotification(frame: Frame, shouldIgnoreUpdate?: AcpUpdateFilter): void {
     if (frame.method !== 'session/update') return
-    // Replayed history (during session/load) and frames for a session this
-    // instance no longer owns must not land in the current turn.
-    if (this.replaying || this.compacting) return
     if (this.sessionId && frame.params?.sessionId && frame.params.sessionId !== this.sessionId) return
+    // Internal tool calls can start during replay and finish during a new turn.
+    if (shouldIgnoreUpdate?.(frame.params)) return
+    if (this.replaying || this.compacting) return
     for (const event of translateUpdate(frame.params?.update)) this.queue?.push(event)
   }
 

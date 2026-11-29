@@ -13,6 +13,25 @@ const transport = createAcpDriver({
   acpArgs: () => ['acp', '--agent-engine=v3', '--auth-method=cli'],
   sessionBehavior: {
     oneTimeAutoApproval: true,
+    createUpdateFilter: () => {
+      // Identity Center fetches its account configuration around session start.
+      // Only the opening notification identifies the internal tool.
+      const cloudConfigCalls = new Set<string>()
+      return (params) => {
+        const update = params?.update
+        if (!params?.sessionId || !update?.toolCallId) return false
+        const type = update.sessionUpdate
+        if (type !== 'tool_call' && type !== 'tool_call_update' && type !== 'tool_call_content_chunk') return false
+        const key = JSON.stringify([params.sessionId, update.toolCallId])
+        const metadata = update._meta as { kiro?: { toolId?: unknown } } | undefined
+        if (type === 'tool_call' && metadata?.kiro?.toolId === 'fetch_cloud_config')
+          cloudConfigCalls.add(key)
+        if (!cloudConfigCalls.has(key)) return false
+        if (update.status === 'completed' || update.status === 'failed')
+          cloudConfigCalls.delete(key)
+        return true
+      }
+    },
     compaction: {
       method: compactMethod,
       advertised: (result) => {
