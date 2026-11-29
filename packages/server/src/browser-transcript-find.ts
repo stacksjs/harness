@@ -62,7 +62,8 @@ export function createTranscriptFinder(transcript: HTMLElement, publish: (index:
       if (scroll) {
         const target = active.range.getBoundingClientRect()
         const viewport = transcript.getBoundingClientRect()
-        if (target.top < viewport.top + 56 || target.bottom > viewport.bottom)
+        const clearance = Number.parseFloat(getComputedStyle(transcript).paddingBlockStart) || 0
+        if (target.top < viewport.top + clearance || target.bottom > viewport.bottom)
           transcript.scrollTop += target.top - viewport.top - viewport.height / 2
         const anchor = active.range.startContainer.parentElement
         const horizontal = anchor?.closest<HTMLElement>('pre, .transcript-table-scroll')

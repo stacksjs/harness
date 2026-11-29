@@ -217,15 +217,26 @@ try {
   await commentary.waitFor()
   await running.waitFor({ state: 'hidden' })
   await failure.waitFor({ state: 'hidden' })
-  if (destination) {
-    for (const [width, height] of viewports) {
-      await page.setViewportSize({ width, height })
-      const bounds = await query.boundingBox()
-      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width, `Find fits ${width}×${height}: ${JSON.stringify(bounds)}`)
-      await capture(`chat-activity-zen-find-${width}x${height}`)
+  const workspaceActions = page.locator('[data-workspace-actions]')
+  for (const [width, height] of viewports) {
+    await page.setViewportSize({ width, height })
+    const bounds = await find.boundingBox()
+    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width, `Find fits ${width}×${height}: ${JSON.stringify(bounds)}`)
+    if (width >= 1200) {
+      const rail = await workspaceActions.boundingBox()
+      assert.ok(rail && Math.abs(bounds.x - rail.x) <= 1 && Math.abs(bounds.width - rail.width) <= 1, 'Find aligns with the context pane.')
+      assert.ok(rail.y >= bounds.y + bounds.height + 6, 'Find leaves the context actions unobstructed.')
     }
-    await page.setViewportSize({ width: 1280, height: 800 })
+    await capture(`chat-activity-zen-find-${width}x${height}`)
   }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const details = page.getByRole('button', { name: 'Workspace actions', exact: true })
+  await details.click()
+  await workspaceActions.waitFor({ state: 'hidden' })
+  await query.waitFor()
+  assert.ok(await conversation.evaluate(element => Number.parseFloat(getComputedStyle(element).paddingBlockStart) >= 56))
+  await details.click()
+  await workspaceActions.waitFor()
   await find.getByRole('button', { name: 'Close find' }).click()
   await commentary.waitFor({ state: 'hidden' })
   await finalAnswer.waitFor()
@@ -283,6 +294,10 @@ try {
     await phoneFind.getByRole('searchbox').fill('Reviewing the fixture.')
     await phoneFind.getByText('1/1', { exact: true }).waitFor()
     await phoneCommentary.waitFor()
+    for (const button of await phoneFind.getByRole('button').all()) {
+      const target = await button.boundingBox()
+      assert.ok(target && target.width >= 44 && target.height >= 44, 'Phone Find actions have full-size touch targets.')
+    }
     if (destination) await phone.screenshot({ path: join(destination, 'chat-activity-zen-find-touch-360x800.png'), animations: 'disabled' })
     await phoneFind.getByRole('button', { name: 'Close find' }).tap()
     await phoneCommentary.waitFor({ state: 'hidden' })
