@@ -24,13 +24,23 @@ const approval = Promise.withResolvers<void>()
 const question = Promise.withResolvers<void>()
 const run = Promise.withResolvers<void>()
 const steered: string[] = []
+let usageProbes = 0
+const usageReset = '2026-02-02T08:45:00.000Z'
 const host = await serve({
   port: 0,
   databasePath,
   scratchDirectory: join(dir, 'scratch'),
   resolveDriver: () => ({
     kind: 'codex',
-    async probe() { return { status: 'ready' } },
+    async probe(_config, options) {
+      if (!options?.includeUsage) return { status: 'ready' }
+      usageProbes++
+      if (usageProbes === 1) return { status: 'ready', usage: { status: 'failed' } }
+      return { status: 'ready', usage: { status: 'ready', windows: [
+        { id: 'primary', label: 'Session', durationMinutes: 300, usedPercent: 42, resetsAt: usageReset },
+        { id: 'secondary', label: 'Weekly', durationMinutes: 10080, usedPercent: 16, resetsAt: '2026-02-07T04:00:00.000Z' },
+      ] } }
+    },
     async create() {
       return {
         async *startTurn({ text }): AsyncIterable<ProviderEvent> {
@@ -93,7 +103,7 @@ try {
   const base = `http://127.0.0.1:${host.server.port}`
   const thread = `${base}/s/${sessionId}`
   const settings = `${base}/settings/chat?from=${encodeURIComponent(`/s/${sessionId}`)}`
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: scheme, reducedMotion: 'reduce' })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: scheme, reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' })
   const page = await context.newPage()
   await page.clock.setFixedTime(at)
   page.setDefaultTimeout(15000)
@@ -338,6 +348,29 @@ try {
   await page.locator('[data-nav-settings]').click()
   const preferences = page.getByRole('dialog', { name: 'Settings' })
   await preferences.getByRole('button', { name: 'Providers', exact: true }).click()
+  const usageButton = preferences.getByRole('button', { name: 'Check usage' })
+  await usageButton.waitFor()
+  assert.equal(usageProbes, 0, 'Opening provider settings does not probe account usage.')
+  await usageButton.click()
+  const usage = preferences.getByRole('list', { name: 'Codex usage by account' })
+  await usage.getByText('Couldn’t check usage. Try again.').waitFor()
+  assert.equal(usageProbes, 1)
+  await usageButton.click()
+  await usage.waitFor()
+  assert.equal(usageProbes, 2)
+  assert.equal(await usage.getByRole('meter', { name: 'Codex (default) Session remaining' }).getAttribute('value'), '58')
+  assert.equal(await usage.locator('time').first().getAttribute('datetime'), usageReset)
+  await usage.getByText('84% left', { exact: true }).waitFor()
+  for (const [width, height] of viewports) {
+    await page.setViewportSize({ width, height })
+    await usageButton.scrollIntoViewIfNeeded()
+    assert.ok(await page.locator('[data-settings-panel]').evaluate(panel => panel.scrollWidth <= panel.clientWidth))
+    await capture(`codex-usage-${width}x${height}`)
+  }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await preferences.getByRole('button', { name: 'General', exact: true }).click()
+  await preferences.getByRole('button', { name: 'Providers', exact: true }).click()
+  await usage.waitFor({ state: 'hidden' })
   await preferences.getByText('Advanced', { exact: true }).click()
   const threshold = preferences.getByRole('spinbutton', { name: 'Auto-compact after' })
   await threshold.fill('99999')

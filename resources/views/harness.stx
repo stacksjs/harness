@@ -1414,6 +1414,30 @@ defineClientPayload({
           </div>
         </li>
       </ul>
+      <section :if="canEditProviderAccounts()" aria-labelledby="codex-usage-heading" class="mt-4 pt-3 border-black/10 border-t dark:border-white/10">
+        <div class="flex flex-wrap gap-x-3 gap-y-1 items-center justify-between">
+          <h4 id="codex-usage-heading" class="font-semibold text-[13px]">Codex usage</h4>
+          <button type="button" @click="readCodexUsage" :aria-disabled="codexUsageState() === 'loading' ? 'true' : null" class="px-2.5 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15">Check usage</button>
+        </div>
+        <p role="status" :if="codexUsageState() === 'loading'" class="py-1 text-neutral-600 text-xs dark:text-neutral-300">Checking Codex usage…</p>
+        <p role="status" :if="codexUsageState() === 'failed'" class="py-1 text-red-700 text-xs dark:text-red-300">Couldn’t check Codex usage. Try again.</p>
+        <ul :if="codexUsageState() === 'ready'" aria-label="Codex usage by account" class="grid gap-3 pt-2">
+          <li :for="account in codexUsageAccounts()" :key="account.id" class="grid gap-1">
+            <span class="break-words font-medium text-[13px]" :text="account.name"></span>
+            <p :if="!account.windows.length" class="text-neutral-600 text-xs dark:text-neutral-300" :text="account.message"></p>
+            <ul :if="account.windows.length" class="grid gap-3">
+              <li :for="limit in account.windows" :key="limit.id" class="grid gap-1">
+                <div class="flex flex-wrap gap-x-3 gap-y-0.5 items-baseline justify-between text-xs">
+                  <span :text="limit.label"></span>
+                  <span class="tabular-nums" :text="limit.percentText"></span>
+                </div>
+                <meter min="0" max="100" :value="limit.remaining" :aria-label="account.name + ' ' + limit.label + ' remaining'" :aria-valuetext="limit.percentText" class="block h-2 w-full"></meter>
+                <div :if="limit.resetsAt" class="text-neutral-600 text-xs dark:text-neutral-300">Resets <time :datetime="limit.resetsAt" :text="limit.resetText"></time></div>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </section>
       <details data-host-compaction-settings class="mt-4 pt-3 border-black/10 border-t dark:border-white/10">
         <summary class="font-semibold text-[13px] cursor-pointer">Advanced</summary>
         <label for="settings-claude-idle-compaction" class="block mt-3 font-medium text-[13px]">Compact idle threads</label>
@@ -3360,6 +3384,7 @@ defineClientPayload({
     repositorySyncRequest?.abort()
     repositoryPullRequestRequest?.abort()
     providerCatalogRequest?.controller.abort()
+    clearCodexUsage()
     draftWorktreeRequest?.abort()
     shareRepositoryRequest?.abort()
     linkedPromptRequest?.abort()
@@ -4173,6 +4198,9 @@ defineClientPayload({
   const modelFavorites = state([])
   let modelFavoritesRevision = 0
   let providerCatalogRequest
+  let codexUsageRequest
+  const codexUsageState = state('idle')
+  const codexUsageAccounts = state([])
   const activeDriverValue = state(sessionProviderInstanceId === null ? sessionDriver : `${sessionDriver}:${sessionProviderInstanceId}`)
   const currentDriver = derived(() => activeDriverValue().split(':')[0])
   const appliedCodexSelection = state(initialCodexSelection)
@@ -4592,6 +4620,53 @@ defineClientPayload({
     }
   }
 
+  function clearCodexUsage() {
+    codexUsageRequest?.abort()
+    codexUsageRequest = undefined
+    codexUsageAccounts.set([])
+    codexUsageState.set('idle')
+  }
+
+  async function readCodexUsage() {
+    if (codexUsageRequest || workspaceStatusPaused) return
+    const workspace = Number(activeWorkspaceId) || draftProject?.id || 0
+    const profile = Number(activeProfile) || 0
+    const request = new AbortController()
+    codexUsageRequest = request
+    codexUsageState.set('loading')
+    const catalog = await fetch(`/drivers?workspace=${workspace}&profile=${profile}&usage=1`, {
+      mode: 'same-origin', signal: request.signal,
+    }).then(response => response.ok ? response.json() : null).catch(() => null)
+    if (codexUsageRequest !== request) return
+    codexUsageRequest = undefined
+    if (workspace !== (Number(activeWorkspaceId) || draftProject?.id || 0) || profile !== (Number(activeProfile) || 0)) {
+      clearCodexUsage()
+      return
+    }
+    if (!catalog) {
+      codexUsageState.set('failed')
+      return
+    }
+    const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    const percentages = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
+    const defaultCodex = catalog.drivers.filter(account => account.kind === 'codex')
+      .map(account => ({ ...account, id: 'default', name: 'Codex (default)' }))
+    const savedCodex = catalog.accounts.filter(account => account.kind === 'codex')
+      .map(account => ({ ...account, name: account.auth === 'chatgpt' ? `ChatGPT plan · ${account.name}` : account.name }))
+    codexUsageAccounts.set([...defaultCodex, ...savedCodex].map(account => {
+      const windows = (account.usage?.windows ?? []).map(limit => ({
+        ...limit,
+        resetText: limit.resetsAt ? dates.format(new Date(limit.resetsAt)) : '',
+        remaining: 100 - limit.usedPercent,
+        percentText: `${percentages.format((100 - limit.usedPercent) / 100)} left`,
+      }))
+      const message = account.status !== 'ready' ? driverStateLabel(account.status, account.version)
+        : account.usage?.status === 'failed' ? 'Couldn’t check usage. Try again.' : 'No usage limits reported.'
+      return { id: account.id, name: account.name, windows, message }
+    }))
+    codexUsageState.set('ready')
+  }
+
   // Log in = run the CLI's own login flow where it expects to run: a
   // terminal. Opens the workspace terminal and types the command; the CLI
   // takes it from there (device codes, browser hand-offs, whatever it does).
@@ -4646,6 +4721,7 @@ defineClientPayload({
   }
 
   function focusSettingsHeading() {
+    if (settingsSelection() !== 'providers' && codexUsageState() !== 'idle') clearCodexUsage()
     if (settingsSelection() === 'threads') {
       snoozePreviewTime.set(new Date())
       snoozePreviewTimer.resume()
@@ -4716,6 +4792,7 @@ defineClientPayload({
     recordingKeybinding.set('')
     keybindingStatus.set('')
     snoozePreviewTimer.pause()
+    if (settingsSelection() === 'providers') clearCodexUsage()
     settingsQuery.set('')
     settingsDialogRef.current?.close()
     settingsTrigger?.focus()
