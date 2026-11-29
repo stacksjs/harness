@@ -20,6 +20,7 @@ on:
       - 'scripts/drive-thread-notifications.ts'
       - 'scripts/drive-workflows.ts'
       - 'scripts/drive-usage.ts'
+      - 'scripts/drive-licenses.ts'
       - 'scripts/drive-stacked-pr.ts'
   pull_request:
     branches: [main]
@@ -40,6 +41,7 @@ on:
       - 'scripts/drive-thread-notifications.ts'
       - 'scripts/drive-workflows.ts'
       - 'scripts/drive-usage.ts'
+      - 'scripts/drive-licenses.ts'
       - 'scripts/drive-stacked-pr.ts'
 
 permissions:
@@ -96,6 +98,9 @@ jobs:
       - run: bun --config=/dev/null scripts/drive-usage.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity
+      - run: bun --config=/dev/null scripts/drive-licenses.ts
+        env:
+          HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/licenses
       - run: bun --config=/dev/null scripts/drive-workflows.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity
