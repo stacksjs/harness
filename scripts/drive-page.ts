@@ -85,14 +85,17 @@ for (const [name, cwd] of [['notes', historyCheckout], ['notes-second', historyC
 // --- db schema
 const { Database } = await import('bun:sqlite')
 const databasePath = join(driveRoot, 'h.sqlite')
-const db = new Database(databasePath)
-db.exec('PRAGMA foreign_keys = ON')
-db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
-db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
-db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
-db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
-db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT)')
-db.close()
+function prepareFixtureDatabase(path: string): void {
+  const db = new Database(path)
+  db.exec('PRAGMA foreign_keys = ON')
+  db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+  db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+  db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT)')
+  db.close()
+}
+prepareFixtureDatabase(databasePath)
 
 // --- fake driver: delta → approval (blocks) → tool call → delta → complete
 let releaseGate: () => void
@@ -8608,6 +8611,107 @@ async function driveProjectHistoryImport(projectId: number, project: string): Pr
   finally { await importPage.close() }
 }
 await driveProjectHistoryImport(scopedDocs, scopedDocsFolder)
+
+async function driveWelcomeProjectBatch(): Promise<void> {
+  const root = join(driveRoot, 'welcome-project-batch')
+  const history = join(root, 'claude')
+  mkdirSync(join(history, 'projects'), { recursive: true })
+  for (const [name, remote] of [
+    ['notes-primary', 'https://github.com/fixture/workbook.git'],
+    ['notes-copy', 'git@github.com:fixture/workbook.git'],
+    ['other-folder', ''],
+  ] as const) {
+    const path = join(root, name)
+    mkdirSync(path)
+    if (remote) {
+      execFileSync('git', ['init', '-q'], { cwd: path })
+      execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: path })
+    }
+    writeFileSync(join(history, 'projects', name + '.jsonl'), [
+      { type: 'user', cwd: path, sessionId: 'welcome-' + name, message: { content: 'Review ' + name + '.' } },
+      { type: 'assistant', cwd: path, sessionId: 'welcome-' + name, message: { content: 'Saved reply from ' + name + '.' } },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  }
+  async function startWelcomeHost(name: string) {
+    const databasePath = join(root, name)
+    prepareFixtureDatabase(databasePath)
+    return await serve({ port: 0, databasePath, usageHistoryHomes: { claude: history, codex: join(root, 'no-codex') } })
+  }
+  let host = await startWelcomeHost('welcome.sqlite')
+  const welcome = await browserContext.newPage()
+  welcome.on('pageerror', error => pageErrors.push(error.message))
+  let lostReply = false
+  try {
+    await welcome.route('**/projects/import-history?workspace=*', async (route) => {
+      if (lostReply) return route.continue()
+      const response = await route.fetch()
+      if (response.ok()) lostReply = true
+      await route.abort()
+    })
+    await welcome.setViewportSize({ width: 390, height: 844 })
+    await welcome.goto(`http://127.0.0.1:${host.server.port}`)
+    const review = welcome.getByRole('button', { name: 'Review recent projects' })
+    await review.click()
+    const dialog = welcome.getByRole('dialog', { name: 'Review recent projects' })
+    await dialog.getByRole('checkbox', { name: 'Select notes-primary', exact: true }).waitFor()
+    const trust = dialog.getByRole('checkbox', { name: /Trust the selected folders/ })
+    check('Welcome can review grouped recent projects before trusting or registering anything',
+      await dialog.getByRole('list', { name: 'fixture/workbook', exact: true }).isVisible()
+      && !await trust.isChecked() && host.engine.current.workspaces.size === 0)
+    await dialog.getByRole('button', { name: 'Select none', exact: true }).click()
+    check('clearing the Welcome selection prevents committing an empty batch',
+      await dialog.getByRole('button', { name: 'Add 0 projects', exact: true }).isDisabled())
+    await dialog.getByRole('button', { name: 'Select all', exact: true }).click()
+    await dialog.getByRole('checkbox', { name: 'Select other-folder', exact: true }).uncheck()
+    const group = dialog.getByRole('checkbox', { name: 'Select group fixture/workbook', exact: true })
+    const primary = dialog.getByRole('checkbox', { name: 'Select notes-primary', exact: true })
+    await primary.uncheck()
+    check('the Welcome repository checkbox reflects partial selection',
+      await group.getAttribute('aria-checked') === 'mixed')
+    await dialog.getByRole('button', { name: 'fixture/workbook', exact: true }).click()
+    await group.press('Space')
+    await dialog.getByRole('button', { name: 'fixture/workbook', exact: true }).click()
+    check('selecting a collapsed repository includes both of its local checkouts',
+      await primary.isChecked() && await group.getAttribute('aria-checked') === 'true')
+    await trust.check()
+    await capture('welcome-review-projects-mobile', welcome)
+    await dialog.getByRole('button', { name: 'Add 2 projects', exact: true }).click()
+    const retry = dialog.getByRole('button', { name: 'Retry unfinished projects', exact: true })
+    await retry.waitFor()
+    await capture('welcome-review-retry-mobile', welcome)
+    check('a lost import reply leaves the other selected project available and the omitted project untouched',
+      lostReply && host.engine.current.profiles.size === 1 && host.engine.current.workspaces.size === 2
+      && host.engine.current.sessions.size === 2
+      && [...host.engine.current.workspaces.values()].every(workspace => workspace.trusted && !workspace.path.endsWith('other-folder')))
+    await welcome.reload()
+    await retry.waitFor()
+    await retry.click()
+    await dialog.getByText('2 of 2 projects added.', { exact: true }).waitFor()
+    check('reloading and retrying reuses the original profile, folders, and imported threads',
+      host.engine.current.profiles.size === 1 && host.engine.current.workspaces.size === 2 && host.engine.current.sessions.size === 2)
+    await capture('welcome-review-complete-mobile', welcome)
+    await dialog.getByRole('button', { name: 'Open notes-primary', exact: true }).click()
+    await welcome.waitForURL(/\?workspace=/)
+    await welcome.getByRole('heading', { name: 'What would you like to work on in notes-primary?' }).waitFor()
+
+    await host.stop()
+    host = await startWelcomeHost('welcome-untrusted.sqlite')
+    await welcome.goto(`http://127.0.0.1:${host.server.port}`)
+    await review.click()
+    await dialog.getByRole('button', { name: 'Select none', exact: true }).click()
+    await dialog.getByRole('checkbox', { name: 'Select other-folder', exact: true }).check()
+    await dialog.getByRole('button', { name: 'Add 1 project', exact: true }).click()
+    await dialog.getByText('Added without trust.', { exact: true }).waitFor()
+    check('adding selected folders with the trust choice unchecked imports no conversations',
+      host.engine.current.workspaces.size === 1 && host.engine.current.sessions.size === 0
+      && [...host.engine.current.workspaces.values()].every(workspace => !workspace.trusted))
+  }
+  finally {
+    await welcome.close()
+    await host.stop()
+  }
+}
+await driveWelcomeProjectBatch()
 
 check('browser reported no script errors', pageErrors.length === 0)
 for (const error of pageErrors) console.error('PAGEERROR:', error)

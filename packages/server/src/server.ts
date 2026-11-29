@@ -2278,6 +2278,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               : undefined
           const undoResult = last?.type === 'session.navigation-changed' && command.type === 'session.organize'
             && last.undoScope?.key === command.undoScope ? last.undoScope?.result : undefined
+          const addedProject = command.type === 'workspace.register'
+            && result.events.find(event => event.payload.type === 'workspace.added')?.payload
+          const registeredProject = addedProject && addedProject.type === 'workspace.added'
+            && engine.current.workspaces.get(addedProject.workspaceId)
           send(socket, {
             t: 'dispatched',
             id: envelope.id,
@@ -2285,6 +2289,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             seqs: result.events.map(event => event.seq),
             ...(offer && { threadUndo: offer }),
             ...(undoResult && { undoResult }),
+            ...(registeredProject && { registeredProject: { workspaceId: registeredProject.id, profileId: registeredProject.profileId } }),
           })
           // Broadcast after acking, so the dispatcher's own ack cannot arrive
           // after the events it caused.

@@ -5931,13 +5931,14 @@ describe('harness serve — the socket protocol', () => {
       expect(harness.engine.current.profiles.size).toBe(0)
 
       register('project', dir, false)
-      expect(await client.until('dispatched')).toMatchObject({ id: 'project', replayed: false })
       const id = derivedId('project')
+      const receipt = { id: 'project', registeredProject: { workspaceId: id, profileId: id } }
+      expect(await client.until('dispatched')).toMatchObject({ ...receipt, replayed: false })
       expect(harness.engine.current.workspaces.get(id)).toMatchObject({ profileId: id, path: realpathSync(dir), trusted: false })
       expect(harness.engine.current.profiles.get(id)?.workspaceIds).toEqual([id])
 
       register('project', dir, false)
-      expect(await client.until('dispatched')).toMatchObject({ id: 'project', replayed: true })
+      expect(await client.until('dispatched')).toMatchObject({ ...receipt, replayed: true })
 
       const alias = join(dir, 'alias')
       symlinkSync(dir, alias, 'dir')

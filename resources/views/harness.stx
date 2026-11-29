@@ -555,6 +555,9 @@ defineClientPayload({
             <h1 class="text-[20px] font-semibold">Open a project</h1>
             <p class="max-w-[40ch] text-[13px] text-neutral-600 dark:text-neutral-300">Add a folder from the host to start working with an agent.</p>
             <button type="button" data-first-project @click="openProjectPicker" class="mt-2 px-4 h-9 text-[13px] text-white dark:text-neutral-900 bg-neutral-900 dark:bg-white rounded-[8px]">Add project</button>
+            @if(projectCloneAllowed)
+              <button type="button" data-review-recent-projects @click="openRecentProjectReview" aria-haspopup="dialog" class="px-3 min-h-11 text-[13px] underline underline-offset-4">Review recent projects</button>
+            @endif
             <button type="button" data-start-without-project @click="startWithoutProject" class="px-3 h-9 text-[13px] underline underline-offset-4">Start without a project</button>
           @endif
         </div>
@@ -1119,6 +1122,7 @@ defineClientPayload({
   @includeWhen(activeSession && workspaceEditorAllowed, '../partials/harness-repository-sync')
   @includeWhen(activeSession && workspaceEditorAllowed, '../partials/harness-repository-pull-request')
   @include('../partials/harness-project-clone')
+  @includeWhen(projectCloneAllowed, '../partials/harness-recent-project-review')
 
   @if(workspaceEditorAllowed)
     <dialog data-history-import-dialog ref="historyImportDialogBox" aria-labelledby="history-import-heading" aria-describedby="history-import-description" @cancel="cancelProjectHistoryImport" class="m-auto p-0 w-[min(440px,calc(100%_-_32px))] text-neutral-900 dark:text-neutral-100 bg-white dark:bg-neutral-900 border border-black/10 rounded-[14px] dark:border-white/15 shadow-xl">
@@ -2713,6 +2717,22 @@ defineClientPayload({
     }))
   })
   const projectHistoryIncomplete = state(false)
+  const recentProjectReview = useRef('recentProjectReviewBox')
+  const recentProjectSelection = state([])
+  const recentProjectTrust = state(false)
+  const recentProjectBatch = useSessionStorage('harness.recent-project-batch.v1', null, { listenToStorageChanges: false })
+  const recentBatchActive = state('')
+  const recentBatchRows = derived(() => recentProjectBatch()?.rows ?? [])
+  const recentBatchPending = derived(() => recentBatchRows().some(row => !row.done))
+  const recentBatchFailed = derived(() => recentBatchRows().some(row => Boolean(row.error)))
+  const recentBatchStatus = derived(() => {
+    const rows = recentBatchRows()
+    const active = rows.find(row => row.id === recentBatchActive())
+    if (active) return 'Adding ' + active.name + '…'
+    const added = rows.filter(row => row.workspaceId).length
+    const unfinished = rows.filter(row => !row.done).length
+    return added + ' of ' + rows.length + ' projects added.' + (unfinished ? ' ' + unfinished + ' unfinished.' : '')
+  })
   const gitInitialized = state(false)
   const visibleProfile = state(activeProfile)
   const nativeDesktop = useNativeDesktop()
@@ -4129,6 +4149,14 @@ defineClientPayload({
   let projectPickerTrigger = null
   let projectHistoryRequest = null
   let projectHistoryImportTrigger = null
+  let recentProjectReviewTrigger = null
+
+  async function importHistoryForProject(workspaceId) {
+    const response = await fetch('/projects/import-history?workspace=' + workspaceId, { method: 'POST' })
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error || 'Could not import recent threads. Try again.')
+    return result
+  }
 
   function openProjectHistoryImport(event) {
     if (!workspaceEditorAllowed || !historyImportDialog.current || historyImportBusy()) return
@@ -4156,10 +4184,7 @@ defineClientPayload({
     historyImportBusy.set(true)
     historyImportError.set('')
     try {
-      const response = await fetch('/projects/import-history?workspace=' + projectWorkspaceId, { method: 'POST' })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'Could not import recent threads. Try again.')
-      historyImportResult.set(result)
+      historyImportResult.set(await importHistoryForProject(projectWorkspaceId))
     }
     catch (error) { historyImportError.set(error.message || 'Could not import recent threads. Try again.') }
     finally { historyImportBusy.set(false) }
@@ -4185,6 +4210,124 @@ defineClientPayload({
     collapsedRecentGroups.update(keys => keys.includes(key) ? keys.filter(value => value !== key) : [...keys, key])
   }
 
+  function selectRecentProjects(all) {
+    recentProjectSelection.set(all ? recentProjectChoices().map(folder => folder.path) : [])
+  }
+
+  function toggleRecentProjectSelection(path) {
+    recentProjectSelection.update(paths => paths.includes(path) ? paths.filter(value => value !== path) : [...paths, path])
+  }
+
+  function recentGroupSelection(group) {
+    const selected = recentProjectSelection()
+    const count = group.folders.filter(folder => selected.includes(folder.path)).length
+    return count === group.folders.length ? 'true' : count ? 'mixed' : 'false'
+  }
+
+  function toggleRecentGroupSelection(group) {
+    const remove = recentGroupSelection(group) === 'true'
+    const paths = group.folders.map(folder => folder.path)
+    recentProjectSelection.update(selected => {
+      const remaining = selected.filter(path => !paths.includes(path))
+      return remove ? remaining : [...remaining, ...paths]
+    })
+  }
+
+  function setRecentProjectTrust(event) {
+    recentProjectTrust.set(event.currentTarget.checked)
+  }
+
+  function resetRecentProjectChoices() {
+    projectHistoryState.set('idle')
+    recentProjectChoices.set([])
+    collapsedRecentGroups.set([])
+    projectHistoryIncomplete.set(false)
+  }
+
+  function openRecentProjectReview(event) {
+    if (!projectCloneAllowed || !recentProjectReview.current || recentProjectReview.current.open) return
+    recentProjectReviewTrigger = event?.currentTarget ?? null
+    recentProjectReview.current.showModal()
+    if (recentProjectBatch()) return
+    resetRecentProjectChoices()
+    recentProjectTrust.set(false)
+    selectRecentProjects(false)
+    void loadRecentProjects()
+  }
+
+  function resumeRecentProjectReview() {
+    if (!projectCloneAllowed || !recentProjectReview.current || !recentProjectBatch()) return false
+    openRecentProjectReview()
+    return true
+  }
+
+  function finishRecentProjects(row) {
+    if (recentBatchActive()) return
+    projectHistoryRequest?.abort()
+    recentProjectBatch.set(null)
+    recentProjectReview.current?.close()
+    if (row?.workspaceId) navigate('/?workspace=' + row.workspaceId)
+    else recentProjectReviewTrigger?.focus()
+    recentProjectReviewTrigger = null
+  }
+
+  function cancelRecentProjectReview() {
+    finishRecentProjects(recentBatchRows().find(row => row.workspaceId))
+  }
+
+  function startRecentProjectBatch() {
+    if (recentProjectBatch()) return
+    const rows = recentProjectChoices().filter(folder => recentProjectSelection().includes(folder.path))
+      .map(folder => ({ id: newCommandId(), path: folder.path, name: folder.name }))
+    if (!rows.length) return
+    recentProjectBatch.set({ profileId: Number(visibleProfile()) || undefined, trusted: recentProjectTrust(), rows })
+    void runRecentProjectBatch()
+  }
+
+  function updateRecentProjectRow(id, changes, profileId) {
+    recentProjectBatch.update(batch => ({
+      ...batch,
+      profileId: profileId ?? batch.profileId,
+      rows: batch.rows.map(row => row.id === id ? { ...row, ...changes } : row),
+    }))
+  }
+
+  async function runRecentProjectBatch() {
+    const batch = recentProjectBatch()
+    if (!projectCloneAllowed || !batch || recentBatchActive()) return
+    try {
+      for (const row of batch.rows) {
+        if (row.done) continue
+        recentBatchActive.set(row.id)
+        updateRecentProjectRow(row.id, { error: '' })
+        let workspace = row.workspaceId
+        try {
+          if (!workspace) {
+            const profileId = recentProjectBatch().profileId
+            const confirmation = await sendCommand({
+              type: 'workspace.register', path: row.path, trusted: batch.trusted,
+              ...(profileId && { profileId }),
+            }, row.id)
+            const registered = confirmation.registeredProject
+            if (!registered) throw new Error('The project is no longer available.')
+            workspace = registered.workspaceId
+            updateRecentProjectRow(row.id, { workspaceId: workspace }, registered.profileId)
+          }
+          let note = 'Added without trust.'
+          if (batch.trusted) {
+            const result = await importHistoryForProject(workspace)
+            const count = result.sessions.length
+            note = count ? count + (count === 1 ? ' thread imported.' : ' threads imported.') : 'No recent threads found.'
+            if (result.skipped || result.incomplete) note += ' Some history was skipped.'
+          }
+          updateRecentProjectRow(row.id, { done: true, note })
+        }
+        catch (error) { updateRecentProjectRow(row.id, { error: error.message || 'Could not add this project.' }) }
+      }
+    }
+    finally { recentBatchActive.set('') }
+  }
+
   async function loadRecentProjects() {
     if (!projectCloneAllowed || projectBusy() || projectHistoryState() === 'loading') return
     const request = new AbortController()
@@ -4196,6 +4339,7 @@ defineClientPayload({
       const snapshot = await response.json()
       if (request.signal.aborted) return
       recentProjectChoices.set(snapshot.projects)
+      if (recentProjectReview.current?.open && !recentProjectBatch()) selectRecentProjects(true)
       projectHistoryIncomplete.set(snapshot.incomplete)
       projectHistoryState.set('ready')
     }
@@ -4213,10 +4357,7 @@ defineClientPayload({
     projectPickerTrigger = workspaceActionsOpen() ? workspaceActionsToggle.current : event?.currentTarget ?? null
     workspaceActionsOpen.set(false)
     projectError.set('')
-    projectHistoryState.set('idle')
-    recentProjectChoices.set([])
-    collapsedRecentGroups.set([])
-    projectHistoryIncomplete.set(false)
+    resetRecentProjectChoices()
     if (projectPath.current) projectPath.current.value = ''
     resetProjectTrust()
     dialog.showModal()
@@ -7549,7 +7690,7 @@ defineClientPayload({
     if (deferredCitationRestore) restorePrompt()
     expireUndoNotices()
     if (initialRewoundPrompt && requestedRewind() === initialRewoundPrompt.operation) await restoreEarlierPrompt()
-    if (!resumeProjectClone()) await openIncomingPromptLink()
+    if (!resumeProjectClone() && !resumeRecentProjectReview()) await openIncomingPromptLink()
   }
 
   function discardDraft(key) {
