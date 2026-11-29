@@ -1,6 +1,6 @@
 import type { ApprovalSelection, Command, HostSettings, InputAnswer, WorktreeSelection } from '@harness/contract'
 import type { Driver, DriverConfig, ProviderEvent, ProviderInstance, StartTurnInput } from '@harness/drivers'
-import type { HarnessServer } from '../src/server'
+import type { HarnessServer, ServeOptions } from '../src/server'
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -12,7 +12,7 @@ import { ChatGptCredentialStore, CodexDriver, PREVIEW_THREAD_ENV } from '@harnes
 import { derivedId } from '@harness/engine'
 import { addSavedProvider, removeSavedProvider } from '../src/provider-instances'
 import { ProviderRuntime } from '../src/runtime'
-import { serve } from '../src/server'
+import { serve as serveHarness } from '../src/server'
 
 /**
  * A recorded-transcript driver (PLAN.md §13): every driver ships one so its
@@ -56,7 +56,14 @@ function fakeDriver(script: ProviderEvent[], hooks: {
 let dir: string
 let harness: HarnessServer
 let port: number
-let portCounter = 4300
+
+async function serve(options: ServeOptions): Promise<HarnessServer> {
+  // Let the OS choose the first listener. Keep that address on restart so
+  // clients with the original endpoint exercise the real reconnect path.
+  const host = await serveHarness({ ...options, port: options.port || port })
+  port = host.server.port
+  return host
+}
 
 function prepareDatabase(path: string): void {
   const db = new Database(path)
@@ -187,7 +194,7 @@ function bootstrapIsolated(client: Client, workspace: string): Promise<{ session
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'harness-runtime-'))
   prepareDatabase(join(dir, 'test.sqlite'))
-  port = ++portCounter
+  port = 0
 })
 
 afterEach(() => {
@@ -1627,8 +1634,8 @@ describe('a session can have a checkout of its own', () => {
     const marker = join(dir, 'automatic-cleanup')
     const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])
     const options = { port, databasePath, resolveDriver: () => driver }
-    const socket = `ws://127.0.0.1:${port}/ws`
     harness = await serve(options)
+    const socket = `ws://127.0.0.1:${port}/ws`
     let client = await Client.connect(socket)
     try {
       const { sessionId } = await bootstrapIsolated(client, workspace)
@@ -1701,8 +1708,8 @@ describe('a session can have a checkout of its own', () => {
     writeFileSync(join(workspace, 't3.json'), JSON.stringify({ scripts: [{ name: 'Clean checkout', command, runOnSettle: true }] }))
     const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])
     const options = { port, databasePath, resolveDriver: () => driver }
-    const socket = `ws://127.0.0.1:${port}/ws`
     harness = await serve(options)
+    const socket = `ws://127.0.0.1:${port}/ws`
     let client = await Client.connect(socket)
     try {
       const { sessionId } = await bootstrapIsolated(client, workspace)
@@ -1812,8 +1819,8 @@ describe('a session can have a checkout of its own', () => {
     const marker = join(dir, 'authorized-cleanup')
     const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])
     const options = { port, databasePath, localTokenPath: join(dir, 'host-token'), remote: true, resolveDriver: () => driver }
-    const socket = `ws://127.0.0.1:${port}/ws`
     harness = await serve(options)
+    const socket = `ws://127.0.0.1:${port}/ws`
     const paired = await harness.access!.redeem(harness.access!.openPairing().code, 'Fixture remote')
     if (!paired.ok) throw new Error('Fixture pairing failed.')
     const device = await Client.connect(socket, paired.token)
@@ -1961,8 +1968,8 @@ describe('a session can have a checkout of its own', () => {
     const marker = join(dir, 'setup-generations')
     const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])
     const options = { port, databasePath, resolveDriver: () => driver }
-    const socket = `ws://127.0.0.1:${port}/ws`
     harness = await serve(options)
+    const socket = `ws://127.0.0.1:${port}/ws`
     let client = await Client.connect(socket)
     try {
       const { sessionId } = await bootstrapIsolated(client, workspace)
@@ -2021,8 +2028,8 @@ describe('a session can have a checkout of its own', () => {
     const databasePath = join(dir, 'test.sqlite')
     const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])
     const options = { port, databasePath, resolveDriver: () => driver }
-    const socket = `ws://127.0.0.1:${port}/ws`
     harness = await serve(options)
+    const socket = `ws://127.0.0.1:${port}/ws`
     let client = await Client.connect(socket)
     try {
       const { sessionId } = await bootstrapIsolated(client, workspace)
@@ -3503,7 +3510,8 @@ describe('host settings belong to the host', () => {
     // rather than by a rule someone has to remember.
     const otherDatabase = join(dir, 'other.sqlite')
     prepareDatabase(otherDatabase)
-    harness = await serve({ port: ++portCounter, databasePath: otherDatabase, resolveDriver: () => driver })
+    port = 0
+    harness = await serve({ port, databasePath: otherDatabase, resolveDriver: () => driver })
     expect(harness.engine.current.settings).toEqual(defaultHostSettings)
   })
 
@@ -3622,7 +3630,7 @@ describe('a restart does not strand a turn', () => {
     harness.stop()
 
     // A fresh process over the same log.
-    port = ++portCounter
+    port = 0
     harness = await serve({ port, databasePath: database, resolveDriver: () => wedged })
 
     const session = harness.engine.current.sessions.get(sessionId)!
@@ -3644,7 +3652,7 @@ describe('a restart does not strand a turn', () => {
     client.close()
     harness.stop()
 
-    port = ++portCounter
+    port = 0
     harness = await serve({ port, databasePath: database, resolveDriver: () => driver })
 
     // A completed turn must not be rewritten as interrupted on every boot.
@@ -4023,7 +4031,7 @@ describe('structured input over the socket', () => {
     expect(await client.waitFor('input.requested')).toBeTruthy()
     client.close()
     harness.stop()
-    port = ++portCounter
+    port = 0
     harness = await serve({ port, databasePath: dbPath, resolveDriver: () => inputDriver() })
     const session = harness.engine.current.sessions.get(sessionId)
     expect(session?.state).toBe('idle')
