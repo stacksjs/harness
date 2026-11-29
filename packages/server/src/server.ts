@@ -1409,6 +1409,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   // Set by a host that launches a native window, so cold start can be reported
   // against the budget in PLAN.md §11 rather than estimated from outside.
   let windowSpawnedAt: number | null = null
+  let nativeColdStartMs: number | undefined
   let nativeProbe: Record<string, unknown> | null = null
 
   /**
@@ -3202,16 +3203,18 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       // read it.
       if (url.pathname === '/native-probe' && request.method === 'POST') {
         return request.json().then((body) => {
+          if (!body || typeof body !== 'object' || Array.isArray(body)) return new Response('bad probe', { status: 400 })
           nativeProbe = body as Record<string, unknown>
-          // Cold start, measured in one process so the two clocks are the same
-          // one: from the moment the window was spawned to the moment its page
-          // ran its own JS. Timing it from the outside would fold in the CLI's
-          // own boot and the server's hydrate, which the user pays once and
-          // which have nothing to do with the page.
-          if (windowSpawnedAt !== null && nativeProbe.phase === undefined) {
-            nativeProbe.coldStartMs = Date.now() - windowSpawnedAt
-            console.warn(`[native] cold start: ${nativeProbe.coldStartMs}ms (window spawn → page JS)`)
+          // The page reports on every navigation. Only the first native parse
+          // report after a host launch measures startup, using the host clock.
+          if (windowSpawnedAt !== null && nativeProbe.craft === true && nativeProbe.phase === undefined) {
+            nativeColdStartMs = Math.round(performance.now() - windowSpawnedAt)
+            windowSpawnedAt = null
+            console.warn(`[native] cold start: ${nativeColdStartMs}ms (window spawn → page JS)`)
           }
+          delete nativeProbe.coldStartMs
+          if (nativeProbe.craft === true && nativeColdStartMs !== undefined)
+            nativeProbe.coldStartMs = nativeColdStartMs
           console.warn('[native] probe:', JSON.stringify(nativeProbe))
           return new Response('ok')
         }).catch(() => new Response('bad probe', { status: 400 }))
@@ -3297,7 +3300,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     runtime,
     access,
     tunnelUrl: tunnel?.url ?? null,
-    markWindowSpawned: () => { windowSpawnedAt = Date.now() },
+    markWindowSpawned: () => {
+      windowSpawnedAt = performance.now()
+      nativeColdStartMs = undefined
+      nativeProbe = null
+    },
     stop: () => {
       if (closing) return
       closing = true

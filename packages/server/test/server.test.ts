@@ -2971,6 +2971,33 @@ function url(): string {
 }
 
 describe('harness serve — HTTP', () => {
+  it('reports native cold start once per window launch across page navigations', async () => {
+    const endpoint = `http://127.0.0.1:${port}/native-probe`
+    const read = () => fetch(endpoint).then(response => response.json())
+    async function report(payload: Record<string, unknown>) {
+      const response = await fetch(endpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      })
+      expect(response.status).toBe(200)
+      return read()
+    }
+
+    harness.markWindowSpawned()
+    expect(await read()).toEqual({ seen: false })
+    expect(await report({ seen: true, craft: false, coldStartMs: 500 })).toEqual({ seen: true, craft: false })
+    expect(await report({ seen: true, craft: true, phase: 'mounted' })).not.toHaveProperty('coldStartMs')
+
+    const first = await report({ seen: true, craft: true })
+    expect(first.coldStartMs).toBeGreaterThanOrEqual(0)
+    expect(await report({ seen: true, craft: true, phase: 'mounted' })).toMatchObject({ coldStartMs: first.coldStartMs })
+    await Bun.sleep(12)
+    expect(await report({ seen: true, craft: true, coldStartMs: -1 })).toMatchObject({ coldStartMs: first.coldStartMs })
+
+    harness.markWindowSpawned()
+    expect(await read()).toEqual({ seen: false })
+    expect(await report({ seen: true, craft: true })).toMatchObject({ coldStartMs: expect.any(Number) })
+  })
+
   it.skipIf(process.platform === 'win32')('shows people, bots, and teams requested to review a GitHub pull request', async () => {
     const { project, cli, url, readState } = seedPullRequestLifecycle('Review the monthly report', false)
     const fixture = readState()
