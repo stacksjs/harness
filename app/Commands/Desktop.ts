@@ -9,9 +9,11 @@ import { rm } from 'node:fs/promises'
 import { homedir, release } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
+import { setTimeout as pause } from 'node:timers/promises'
 import { directOrigin } from '@harness/server/direct-environment'
 import { ExitCode } from '@stacksjs/types'
 import { desktopSshConnection, openDesktopSsh, sshDestination, sshHarnessPort, sshProjectPath } from '../Support/desktop-ssh'
+import { openDesktopSshRoute } from '../Support/desktop-ssh-route'
 import { readDesktopStartup, saveDesktopStartup } from '../Support/desktop-startup'
 import { readDesktopTailnetPort, saveDesktopTailnetPort } from '../Support/desktop-tailnet'
 import { lanAddress } from '../Support/network'
@@ -100,31 +102,60 @@ async function runSshWindow(
 ): Promise<number> {
   const { host, port, project } = connection
   const controller = new AbortController()
+  const { signal } = controller
   const interrupt = () => controller.abort()
   process.once('SIGINT', interrupt)
   process.once('SIGTERM', interrupt)
   let tunnel = prepared
+  let route: Awaited<ReturnType<typeof openDesktopSshRoute>> | undefined
+  let windowOpened = false
   try {
-    tunnel ??= await openDesktopSsh(host, port, controller.signal, project)
+    tunnel ??= await openDesktopSsh(host, port, signal, project)
+    route = await openDesktopSshRoute()
+    signal.throwIfAborted()
+    route.setTunnel(tunnel.origin)
     console.log(`SSH connected to ${host}. Enter a pairing code from that Harness host if prompted.`)
-    const window = openRemoteWindow(craftBin, tunnel.origin, dimensions, canReturn, { key: `ssh:${host}:${port}`, label: host })
-    let tunnelDropped = false
-    void tunnel.exited.then(() => {
-      tunnelDropped = true
-      window.close()
-    })
-    const code = await window.exited
-    if (!tunnelDropped || controller.signal.aborted) return code
-    console.error('The SSH connection closed.')
-    return ExitCode.FatalError
+    const window = openRemoteWindow(craftBin, route.origin, dimensions, canReturn, { key: `ssh:${host}:${port}`, label: host })
+    windowOpened = true
+    const exited = window.exited.finally(interrupt)
+    void exited.catch(() => {})
+    const cancelled = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+
+    while (!signal.aborted) {
+      await Promise.race([tunnel.exited, cancelled])
+      route.setTunnel()
+      await tunnel.close()
+      if (signal.aborted) break
+
+      console.log(`SSH connection to ${host} dropped. Reconnecting…`)
+      let delay = 500
+      while (!signal.aborted) {
+        try {
+          await pause(delay, undefined, { signal })
+          tunnel = await openDesktopSsh(host, port, signal, project)
+          if (signal.aborted) break
+          route.setTunnel(tunnel.origin)
+          console.log(`SSH reconnected to ${host}.`)
+          break
+        }
+        catch (error) {
+          if (signal.aborted) break
+          if (delay === 500)
+            console.error(error instanceof Error ? error.message : String(error))
+          delay = Math.min(15_000, delay * 2)
+        }
+      }
+    }
+    return await exited
   }
   catch (error) {
-    if (!controller.signal.aborted) throw error
+    if (!signal.aborted || windowOpened) throw error
     return 0
   }
   finally {
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', interrupt)
+    await route?.close()
     await tunnel?.close()
   }
 }
