@@ -615,7 +615,7 @@ function closeIssueFilters(event) {
                   <a data-issue-button href="{{ olderActivityHref }}" @click="loadOlderAzureComments">Load older comments</a>
                   <p data-issue-activity-status role="status" hidden></p>
                 @elseif(olderActivityHref)
-                  <a data-issue-button href="{{ olderActivityHref }}">@if(selected.tracker === 'linear')Older comments@else Older activity@endif</a>
+                  <a data-issue-button href="{{ olderActivityHref }}">Older activity</a>
                 @endif
                 @if(olderCommentsHref)<a data-issue-button href="{{ olderCommentsHref }}">Older comments</a>@endif
               </nav>
@@ -628,12 +628,16 @@ function closeIssueFilters(event) {
                 <p role="status">Some Azure DevOps activity could not load. Refresh to try again.</p>
               @elseif(selected.tracker === 'forgejo')
                 <p role="status">Some Forgejo activity could not load. Refresh to try again.</p>
+              @elseif(selected.tracker === 'linear')
+                <p role="status">Some Linear activity could not load. Refresh to try again.</p>
               @else
                 <p role="status">GitHub could only load comments. Refresh for issue events.</p>
               @endif
             @endif
             @if(selected.tracker === 'azure-devops' && selected.activityLimited)
               <p role="status">Showing the first 500 work-item revisions.</p>
+            @elseif(selected.tracker === 'linear' && selected.activityLimited)
+              <p role="status">Open this issue in Linear to see its full change history.</p>
             @endif
             @if(!selected.activityAvailable)
               <p role="status">{{ textForge }} could not load activity. Refresh to try again.</p>
@@ -645,7 +649,7 @@ function closeIssueFilters(event) {
             </div>
             @if(newerActivityHref || newerCommentsHref)
               <nav data-issue-pages aria-label="Later activity">
-                @if(newerActivityHref)<a data-issue-button href="{{ newerActivityHref }}">@if(selected.tracker === 'azure-devops' || selected.tracker === 'linear')Latest comments@else Newer activity@endif</a>@endif
+                @if(newerActivityHref)<a data-issue-button href="{{ newerActivityHref }}">@if(selected.tracker === 'azure-devops')Latest comments@elseif(selected.tracker === 'linear')Latest activity@else Newer activity@endif</a>@endif
                 @if(newerCommentsHref)<a data-issue-button href="{{ newerCommentsHref }}">Newer comments</a>@endif
               </nav>
             @endif

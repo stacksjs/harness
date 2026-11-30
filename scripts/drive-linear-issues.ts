@@ -74,6 +74,15 @@ const attachments = [
   { url: 'https://github.com/fixture/notes/issues/17', title: 'Issue attachment', metadata: null },
   { url: 'https://github.com@fixture.invalid/fixture/notes/pull/17', title: 'Wrong host', metadata: null },
 ]
+const history = [
+  { createdAt: '2026-11-13T18:00:00Z', actor: originalAssignee, toTitle: 'Restore the Linear marker' },
+  { createdAt: '2026-11-14T00:00:00Z', actor: originalAssignee, fromState: states[3], toState: states[1] },
+  { createdAt: '2026-11-15T18:00:00Z', actor: null, botActor: { userDisplayName: 'Release bot' },
+    fromState: states[1], toState: states[0], addedLabels: [trace], fromAssignee: originalAssignee, toAssignee: targetAssignee },
+  { createdAt: '2026-11-16T18:00:00Z', actor: targetAssignee, fromState: states[0], toState: states[1], removedLabels: [trace] },
+].map((entry, index) => ({ ...entry, id: 'a7c8d3e3-3bbc-41dc-96e4-210ec153fda' + index }))
+let denyHistory = false
+let wrongHistoryIssue = false
 const teamId = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd97'
 const markdownTemplate = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd98'
 const formTemplate = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd99'
@@ -316,6 +325,17 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     assert.equal(variables.id, 'ENG-42')
     return Response.json({ data: { organization, viewer, issue } })
   }
+  if (query.includes('query HarnessLinearIssueHistory(')) {
+    assert.match(query, /history\(last: 100, orderBy: createdAt\)/u)
+    if (denyHistory) return Response.json({ errors: [{ path: ['issue', 'history'], message: secret }] })
+    if (variables.id === 'ENG-70' && createdIssue)
+      return Response.json({ data: { organization, issue: { ...createdIssue, history: { nodes: [] } } } })
+    assert.equal(variables.id, 'ENG-42')
+    return Response.json({ data: { organization, issue: { ...issue,
+      id: wrongHistoryIssue ? 'different-issue' : issue.id,
+      history: { nodes: [...history, history[2]], pageInfo: { hasPreviousPage: true } },
+    } } })
+  }
   if (query.includes('HarnessLinearIssues')) {
     assert.equal(variables.filter.team.key.eq, 'ENG')
     const issueRows = variables.after ? [issue, ...(createdIssue ? [createdIssue] : [])] : [{ ...issue, identifier: 'OPS-42', team: { key: 'OPS' }, url: 'https://linear.app/atlas/issue/OPS-42' }]
@@ -328,7 +348,7 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   assert.match(query, /attachments\(first: 50\)/u)
   const older = variables.before === 'previous'
   return Response.json({ data: { organization, viewer, issue: { ...issue, attachments: { nodes: attachments, pageInfo: { hasNextPage: true } }, comments: { nodes: [{
-    id: '9caba813-1ecf-437a-93bb-debbaa1decac', createdAt: '2026-11-14T00:00:00Z',
+    id: '9caba813-1ecf-437a-93bb-debbaa1decac', createdAt: older ? '2026-11-12T00:00:00Z' : '2026-11-14T00:00:00Z',
     body: older ? 'Earlier Linear note.' : 'Latest **Linear note**.', user: { displayName: 'Riley' },
   }, ...(older || hideRecoveredComment ? [] : comments.values())], pageInfo: { hasPreviousPage: !older, startCursor: 'previous' } } } } })
 }, { preconnect: previousFetch.preconnect })
@@ -391,10 +411,36 @@ try {
   assert.equal(await merged.isVisible(), false)
   await disclosure.press('Enter')
   assert.ok(await merged.isVisible())
-  await page.getByRole('link', { name: 'Older comments' }).click()
+  const timeline = page.locator('[data-issue-activity-rows]')
+  const activityText = async () => (await timeline.innerText()).replace(/\s+/gu, ' ')
+  assert.match(await activityText(), /Latest Linear note.*changed status to In progress.*Release bot closed the issue as Shipped.*added label Trace.*unassigned Riley.*assigned Morgan.*reopened the issue as In progress.*removed label Trace/u)
+  assert.equal(await timeline.getByText('added label Trace', { exact: true }).count(), 1)
+  assert.equal(await timeline.getByText('renamed the issue to Restore the Linear marker', { exact: true }).count(), 0)
+  assert.ok(await page.getByText('Open this issue in Linear to see its full change history.').isVisible())
+  await page.getByRole('link', { name: 'Older activity' }).click()
+  const olderUrl = page.url()
   await page.getByText('Earlier Linear note.', { exact: true }).waitFor()
-  await page.getByRole('link', { name: 'Latest comments' }).click()
+  assert.match(await activityText(), /Earlier Linear note.*renamed the issue to Restore the Linear marker/u)
+  assert.equal(await timeline.getByText('changed status to In progress', { exact: true }).count(), 0)
+  const legacy = new URL(olderUrl)
+  legacy.searchParams.set('activityBefore', 'previous')
+  await page.goto(legacy.href)
+  await page.getByText('Earlier Linear note.', { exact: true }).waitFor()
+  assert.equal(await timeline.locator('[data-issue-event]').count(), 0)
+  await page.getByRole('link', { name: 'Latest activity' }).click()
   await page.getByRole('button', { name: 'Post comment' }).waitFor()
+  for (const mode of ['denied', 'wrong-issue']) {
+    denyHistory = mode === 'denied'
+    wrongHistoryIssue = mode === 'wrong-issue'
+    await page.reload()
+    await page.getByText('Some Linear activity could not load. Refresh to try again.').waitFor()
+    assert.equal(await timeline.locator('[data-issue-event]').count(), 0)
+    assert.ok(await timeline.getByText('Linear note', { exact: true }).isVisible())
+    assert.ok(!(await page.content()).includes(secret))
+  }
+  denyHistory = false
+  wrongHistoryIssue = false
+  await page.reload()
   const draft = page.getByRole('link', { name: 'Open as draft' })
   const draftLink = new URL((await draft.getAttribute('href'))!, url)
   assert.equal(draftLink.searchParams.get('issue'), address)

@@ -80,11 +80,36 @@ const issueQuery = `
     }
   }
 `
+const issueHistoryQuery = `
+  query HarnessLinearIssueHistory($id: String!) {
+    ${identity}
+    issue(id: $id) {
+      id identifier team { key }
+      history(last: 100, orderBy: createdAt) {
+        nodes {
+          id createdAt actor { ${assigneeFields} } botActor { userDisplayName name }
+          fromState { id type } toState { id type name }
+          fromAssignee { ${assigneeFields} } toAssignee { ${assigneeFields} }
+          addedLabels { id name } removedLabels { id name }
+          fromTitle toTitle
+        }
+        pageInfo { hasPreviousPage }
+      }
+    }
+  }
+`
 type Connection<T> = { nodes?: T[], pageInfo?: { hasNextPage?: boolean, endCursor?: string, hasPreviousPage?: boolean, startCursor?: string } }
 type LinearUser = { id?: string, name?: string, displayName?: string, email?: string }
 type LinearComment = { id?: string, body?: string, createdAt?: string, url?: string, user?: LinearUser, botActor?: { name?: string } }
 type WorkflowState = { id?: string, name?: string, type?: string, position?: number, team?: { key?: string } }
 type LinearAttachment = { url?: unknown, title?: unknown, metadata?: { status?: unknown, draft?: unknown } | null }
+type LinearHistoryEntry = {
+  id?: string, createdAt?: string, actor?: LinearUser | null, botActor?: { userDisplayName?: string, name?: string } | null,
+  fromState?: WorkflowState | null, toState?: WorkflowState | null,
+  fromAssignee?: LinearUser | null, toAssignee?: LinearUser | null, addedLabels?: LinearLabel[] | null, removedLabels?: LinearLabel[] | null,
+  fromTitle?: string | null, toTitle?: string | null,
+}
+type TimedLinearActivity = IssueActivityItem & { at: number }
 type LinearIssue = {
   id?: string, identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
   state?: WorkflowState, team?: { key?: string, states?: Connection<WorkflowState> }, creator?: LinearUser, botActor?: { name?: string },
@@ -729,20 +754,82 @@ function linearRelatedRequests(attachments: LinearIssue['attachments']): IssueRe
   return [...pulls.values()]
 }
 
+function linearActivityText(value: unknown) {
+  return typeof value === 'string' ? value.trim().slice(0, 512) : ''
+}
+
+function linearHistoryEvents(entries: LinearHistoryEntry[], oldest: number, before: number) {
+  const events = new Map<string, TimedLinearActivity>()
+  for (const entry of entries.slice(0, 100)) {
+    const at = Date.parse(entry?.createdAt ?? '')
+    if (!entry?.id || !uuid.test(entry.id) || !Number.isFinite(at) || at < oldest || at >= before) continue
+    const author = linearActivityText(entry.actor?.displayName || entry.actor?.name || entry.actor?.email
+      || entry.botActor?.userDisplayName || entry.botActor?.name)
+    const add = (suffix: string, action: string, value: unknown) => {
+      const detail = linearActivityText(value)
+      if (!detail) return
+      const id = entry.id + ':' + suffix
+      events.set(id, { kind: 'event', id, at, dateLabel: dateLabel.format(at), author, label: action + ' ' + detail })
+    }
+    const from = entry.fromState
+    const to = entry.toState
+    if (to?.id && to.type && to.id !== from?.id) {
+      const wasClosed = closedStates.includes(from?.type ?? '')
+      const isClosed = closedStates.includes(to.type)
+      add('state', isClosed && !wasClosed ? 'closed the issue as'
+        : wasClosed && !isClosed ? 'reopened the issue as' : 'changed status to', to.name)
+    }
+    for (const label of Array.isArray(entry.addedLabels) ? entry.addedLabels : [])
+      if (label && linearEntityKey(label.id)) add('added-' + label.id, 'added label', label.name)
+    for (const label of Array.isArray(entry.removedLabels) ? entry.removedLabels : [])
+      if (label && linearEntityKey(label.id)) add('removed-' + label.id, 'removed label', label.name)
+    if (entry.fromAssignee?.id !== entry.toAssignee?.id) {
+      add('unassigned', 'unassigned', linearAssignee(entry.fromAssignee ?? undefined)?.name)
+      add('assigned', 'assigned', linearAssignee(entry.toAssignee ?? undefined)?.name)
+    }
+    if (entry.toTitle !== entry.fromTitle) add('title', 'renamed the issue to', entry.toTitle)
+  }
+  return [...events.values()]
+}
+
 export async function readLinearIssue(repository: LinearIssueRepository, number: number, before: string, signal: AbortSignal) {
-  const data = await linearQuery<LinearViewer & { issue?: LinearIssue }>(repository, issueQuery, { id: repository.team + '-' + number, before: before || null }, signal)
+  const window = /^linear1:(\d{1,15}):(.+)$/u.exec(before)
+  const id = repository.team + '-' + number
+  const key = await linearCredential(repository)
+  const [data, historyData] = await Promise.all([
+    linearQuery<LinearViewer & { issue?: LinearIssue }>(repository, issueQuery, { id, before: (window?.[2] ?? before) || null }, signal, key),
+    !before || window ? linearQuery<{ issue?: LinearIssueIdentity & { history?: Connection<LinearHistoryEntry> } }>(
+      repository, issueHistoryQuery, { id }, signal, key,
+    ).catch(() => null) : null,
+  ])
+  signal.throwIfAborted()
   const issue = data.issue
   const row = issue && summary(issue, repository)
   if (!issue || !row || row.number !== number)
     throw new RepositoryPullRequestError('This issue is unavailable to the Linear account on this host.')
-  const activity: IssueActivityItem[] = (issue.comments?.nodes ?? []).slice(0, 20).flatMap(comment => {
+  const nodes = issue.comments?.nodes
+  const comments = (Array.isArray(nodes) ? nodes : []).slice(0, 20)
+  const activity = comments.flatMap<TimedLinearActivity>(comment => {
     if (!comment || typeof comment.id !== 'string' || !uuid.test(comment.id) || typeof comment.body !== 'string') return []
-    const time = Date.parse(comment.createdAt ?? '')
-    return [{ kind: 'comment' as const, id: comment.id, body: comment.body.slice(0, 32_768),
-      dateLabel: Number.isFinite(time) ? dateLabel.format(time) : '',
-      author: comment.user?.displayName ?? comment.botActor?.name ?? '',
-      url: row.url + '#comment-' + comment.id }]
+    const at = Date.parse(comment.createdAt ?? '')
+    return [{ kind: 'comment', id: comment.id, body: comment.body.slice(0, 32_768),
+      at: Number.isFinite(at) ? at : 0, dateLabel: Number.isFinite(at) ? dateLabel.format(at) : '',
+      author: comment.user?.displayName ?? comment.botActor?.name ?? '', url: row.url + '#comment-' + comment.id }]
   })
+  const next = issue.comments?.pageInfo?.hasPreviousPage ? issueActivityCursor(issue.comments.pageInfo.startCursor) : ''
+  // The provider cursor still pages comments. The timestamp puts history events
+  // on exactly one of those pages, including timestamps shared with comments.
+  const times = comments.map(comment => Date.parse(comment?.createdAt ?? '')).filter(Number.isFinite)
+  const oldest = times.length ? Math.min(...times) : 0
+  const historyIssue = historyData?.issue
+  const history = issue.id && historyIssue?.id === issue.id && historyIssue.identifier === id
+    && historyIssue.team?.key === repository.team ? historyIssue.history : null
+  const historyNodes = history?.nodes
+  const historyAvailable = Array.isArray(historyNodes)
+  const events = historyAvailable
+    ? linearHistoryEvents(historyNodes, next && oldest ? oldest : -Infinity, window ? Number(window[1]) : Infinity)
+    : []
+  const olderActivity = next && oldest > 0 ? issueActivityCursor('linear1:' + oldest + ':' + next) || next : next
   const text = linearText(issue)
   const textAuthority = issueAuthority(repository, number, data, 'text')
   const assignee = linearAssignee(issue.assignee ?? undefined)
@@ -762,8 +849,11 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
     canEditAssignees: (Boolean(assignee) || issue.assignee === null) && Boolean(issueAuthority(repository, number, data, 'assignees')),
     statusAuthority: linearStatusAuthority(repository, number, data),
     editableText: text && textAuthority ? { ...text, scope: textAuthority.scope } : null,
-    activity, reactions: null, activityAvailable: Array.isArray(issue.comments?.nodes), activityDegraded: false,
-    commentTotal: activity.length, olderActivity: issue.comments?.pageInfo?.hasPreviousPage ? issueActivityCursor(issue.comments.pageInfo.startCursor) : '',
+    activity: [...activity, ...events].sort((a, b) => a.at - b.at),
+    reactions: null, activityAvailable: Array.isArray(nodes) || historyAvailable,
+    activityDegraded: Boolean((!before || window) && !historyAvailable) || !Array.isArray(nodes),
+    activityLimited: history?.pageInfo?.hasPreviousPage === true,
+    commentTotal: activity.length, olderActivity,
     newerActivity: '', commentPage: 0, moreComments: false,
     relatedRequests: linearRelatedRequests(issue.attachments), relatedRequestsIncomplete: issue.attachments?.pageInfo?.hasNextPage === true,
   }
