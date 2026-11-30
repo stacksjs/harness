@@ -3808,7 +3808,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       const sharedDraft = url.pathname === '/new' || url.pathname === '/new/'
       if (url.pathname === '/' || url.pathname.startsWith('/s/') || sharedDraft || settings) {
         // A cold workspace may build browser assets before it renders HTML.
-        srv.timeout(request, 30)
+        srv?.timeout(request, 30)
         const workspaceUrl = settings ? new URL(workspaceReturn(url.searchParams.get('from')), url.origin) : url
         const pageHeaders: Record<string, string> = { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' }
         const sessionId = /^\/s\/([1-9]\d*)\/?$/u.exec(workspaceUrl.pathname)
