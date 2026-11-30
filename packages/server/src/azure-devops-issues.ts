@@ -15,7 +15,7 @@ const fields = [
   'System.ChangedDate', 'System.CreatedBy', 'System.AssignedTo', 'System.Tags', 'System.CommentCount',
 ]
 const dates = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
-let markdown: MarkdownIt | undefined
+let markdown: InstanceType<typeof MarkdownIt> | undefined
 const wiqlLiteral = (value: string) => "'" + value.replaceAll("'", "''") + "'"
 
 type RawItem = { id?: unknown, fields?: Record<string, unknown> }
