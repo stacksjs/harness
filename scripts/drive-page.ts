@@ -4840,6 +4840,8 @@ try {
   const floating = page.getByRole('region', { name: 'Floating browser preview', exact: true })
   const moveFloat = floating.getByRole('button', { name: /^Move floating preview/ })
   await moveFloat.waitFor()
+  check('standalone web clients keep the in-app floating preview without Craft window controls',
+    await floating.getByRole('button', { name: 'Open separate preview window' }).count() === 0)
   const originalFloat = await floating.boundingBox()
   await moveFloat.press('Shift+ArrowLeft')
   const keyboardFloat = await floating.boundingBox()

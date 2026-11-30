@@ -3249,6 +3249,10 @@ defineClientPayload({
     }
   })
   const browserPreviewTools = state(null)
+  const previewWindowOpen = state(false)
+  const previewWindowPending = state(false)
+  const previewWindowAvailable = derived(() => Boolean(browserPreviewTools()?.canOpenPreviewWindow(desktop()?.window)))
+  let previewWindow = null
   const browserPreviewEmbedded = state(false)
   const browserPreviewCaptureAvailable = state(false)
   const browserPreviewCapturing = state(false)
@@ -3286,6 +3290,7 @@ defineClientPayload({
   let previewCropDrag = null
   onDestroy(() => {
     browserPreviewCaptureGeneration++
+    previewWindow?.abort()
     cancelPreviewRecording()
     releaseBrowserPreviewCrop()
   })
@@ -4183,6 +4188,7 @@ defineClientPayload({
   }
 
   function closeBrowserPreview(restoreFocus = true) {
+    previewWindow?.abort()
     cancelPreviewElementPick()
     cancelPreviewRecording()
     cancelPreviewResize()
@@ -4192,6 +4198,39 @@ defineClientPayload({
     const trigger = browserPreviewTrigger
     browserPreviewTrigger = null
     if (restoreFocus) void nextTick(() => [trigger, browserPreviewToggle.current, workspaceActionsToggle.current].find(element => element?.getClientRects().length)?.focus())
+  }
+
+  async function togglePreviewWindow() {
+    if (previewWindow) {
+      previewWindow.abort()
+      return
+    }
+    const tools = browserPreviewTools()
+    const bridge = desktop()?.window
+    const url = activePreviewUrl()
+    if (!url || !tools?.canOpenPreviewWindow(bridge)) return
+    const request = new AbortController()
+    previewWindow = request
+    previewWindowPending.set(true)
+    previewError.set('')
+    const clear = () => {
+      if (previewWindow !== request) return
+      previewWindow = null
+      previewWindowOpen.set(false)
+      previewWindowPending.set(false)
+    }
+    try {
+      await tools.openPreviewWindow(bridge, url, previewOwnerOrigin(), request.signal, clear)
+      if (previewWindow === request) previewWindowOpen.set(true)
+    }
+    catch {
+      clear()
+      if (!request.signal.aborted)
+        previewError.set('Could not open a separate preview window. Try Open in browser from the Browser pane.')
+    }
+    finally {
+      if (previewWindow === request) previewWindowPending.set(false)
+    }
   }
 
   function floatBrowserPreview() {
@@ -4491,6 +4530,9 @@ defineClientPayload({
   }
 
   function setBrowserPreview(tabs, active) {
+    const nextTab = tabs.find(tab => tab.id === active)
+    if (active !== activePreviewTab()?.id || nextTab?.history[nextTab.index] !== activePreviewUrl())
+      previewWindow?.abort()
     cancelPreviewElementPick()
     cancelPreviewRecording()
     cancelPreviewResize()
