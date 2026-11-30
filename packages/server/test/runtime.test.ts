@@ -12,7 +12,7 @@ import { decode, defaultHostSettings, encode } from '@harness/contract'
 import { ChatGptCredentialStore, CodexDriver, PREVIEW_THREAD_ENV } from '@harness/drivers'
 import { derivedId, reduce, workspaceSettings } from '@harness/engine'
 import { ClaudeInstance } from '../../drivers/src/claude'
-import { addSavedProvider, removeSavedProvider } from '../src/provider-instances'
+import { addSavedProvider, removeSavedProvider, setSavedProviderEnabled } from '../src/provider-instances'
 import { ProviderRuntime } from '../src/runtime'
 import { serve as serveHarness } from '../src/server'
 
@@ -2117,13 +2117,62 @@ describe('a turn drives the provider', () => {
       expect(launched).toMatchObject([expected])
       expect(JSON.stringify(creation.events)).not.toContain('/fixture/personal')
 
+      // Turning an account off from Providers settings keeps the row and its
+      // launch settings. The host stops using it everywhere at once: the
+      // catalog reports it without probing its CLI, new threads refuse it, and
+      // the thread that already selected it says so on its next send.
+      const setEnabled = (body: unknown, headers: Record<string, string> = {}) =>
+        fetch(`http://127.0.0.1:${port}/providers/enabled?profile=${profileId}`, {
+          method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+        })
+      expect((await setEnabled({ account: 2, enabled: false }, { 'sec-fetch-site': 'cross-site' })).status).toBe(403)
+      expect((await setEnabled({ account: 2 })).status).toBe(400)
+      expect((await setEnabled({ account: 99, enabled: false })).status).toBe(404)
+      expect(setSavedProviderEnabled(databasePath, otherProfileId, 2, false)).toBe(false)
+      expect(await setEnabled({ account: 2, enabled: false }).then(response => response.json())).toEqual({ account: 2, enabled: false })
+      probed.length = 0
+      expect((await catalog()).accounts).toEqual([
+        { id: 1, kind: 'claude', name: 'Work', status: 'ready' },
+        { id: 2, kind: 'claude', name: 'Personal', status: 'disabled' },
+        { id: 4, kind: 'codex', name: 'Codex', status: 'ready' },
+      ])
+      expect(probed.some(config => config.binaryPath === '/fixture/personal/claude')).toBe(false)
+      await expect(harness.engine.dispatch({
+        id: 'turned-off-session', at: 7,
+        command: { type: 'session.create', workspaceId, driverKind: 'claude', providerInstanceId: 2 },
+      })).rejects.toThrow('turned off')
+      await expect(harness.engine.dispatch({
+        id: 'turned-off-scratch', at: 7,
+        command: { type: 'session.scratch.create', profileId, driverKind: 'claude', providerInstanceId: 2, label: 'Off' },
+      })).rejects.toThrow('turned off')
+
+      // Its own settings stay editable while it is off: the command changes how
+      // the account would run, not whether it runs now.
+      client.send({ t: 'dispatch', envelope: { id: 'turned-off-compaction', at: 7, command: {
+        type: 'profile.claude-compaction.update', profileId, providerInstanceId: 2, changes: { idleCompaction: 'off' },
+      } } })
+      expect(await client.waitFor('profile.claude-compaction.updated')).toMatchObject({ providerInstanceId: 2 })
+      client.send({ t: 'dispatch', envelope: {
+        id: 'turned-off-turn', at: 7, command: { type: 'session.turn.start', sessionId, text: 'while it is off' },
+      } })
+      expect(await client.waitFor('session.failed', 3000, payload => String(payload.message).includes('turned off')))
+        .toMatchObject({ message: expect.stringContaining('Providers settings') })
+      expect(launched).toHaveLength(1)
+
+      expect(await setEnabled({ account: 2, enabled: true }).then(response => response.json())).toEqual({ account: 2, enabled: true })
+      expect((await catalog()).accounts).toMatchObject([{ id: 1 }, { id: 2, status: 'ready' }, { id: 4 }])
+      const reopened = await harness.engine.dispatch({
+        id: 'turned-on-session', at: 8,
+        command: { type: 'session.create', workspaceId, driverKind: 'claude', providerInstanceId: 2, model: 'fixture-model' },
+      })
+      expect(reopened.events[0]?.payload).toMatchObject({ providerInstanceId: 2 })
+
       expect(removeSavedProvider(databasePath, profileId, 2)).toBe(true)
       client.send({ t: 'dispatch', envelope: {
         id: 'removed-account-turn', at: 7, command: { type: 'session.turn.start', sessionId, text: 'another turn' },
       } })
-      expect(await client.waitFor('session.failed')).toMatchObject({
-        message: expect.stringContaining('account is no longer available'),
-      })
+      expect(await client.waitFor('session.failed', 3000, payload => String(payload.message).includes('no longer available')))
+        .toMatchObject({ message: expect.stringContaining('account is no longer available') })
       expect(launched).toHaveLength(1)
     }
     finally {

@@ -1581,6 +1581,18 @@ defineClientPayload({
             <span :if="account.auth === 'kiro-key'" class="text-xs">API key</span>
             <span class="text-[11px] opacity-60" :text="account.stateText"></span>
           </div>
+          {{--
+            Turning an account off keeps its launch settings and its stored
+            credentials; the host simply stops launching it, and threads that
+            selected it say so on their next send.
+          --}}
+          <label :if="canEditProviderAccounts() && account.status !== 'deleted'" class="flex gap-2 items-center mt-1 min-h-9 w-fit text-xs">
+            <input type="checkbox" data-provider-account-enabled :data-provider-instance="account.id"
+              :checked="account.status !== 'disabled'" :disabled="providerEnablementBusy()"
+              :aria-label="'Turned on for ' + account.name" @change="changeProviderAccountEnabled" />
+            Turned on
+          </label>
+          <p role="alert" :if="providerEnablementError()?.id === account.id" :text="providerEnablementError()?.message" class="mt-1 text-red-700 text-xs dark:text-red-300"></p>
           <div :if="account.auth === 'kiro-key' && canEditProviderAccounts()" class="flex flex-wrap gap-2 mt-1">
             <button type="button" :disabled="kiroKeyBusy()" @click="openKiroKeyForm(account)" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15"
               :aria-label="(account.keyConfigured ? 'Replace key for ' : 'Set key for ') + account.name" :text="account.keyConfigured ? 'Replace key' : 'Set key'"></button>
@@ -2237,6 +2249,8 @@ defineClientPayload({
   const accountCompaction = state(initialAccountCompaction)
   const accountCompactionError = state(null)
   const canEditProviderAccounts = state(false)
+  const providerEnablementBusy = state(false)
+  const providerEnablementError = state(null)
   const kiroKeyEditor = state(null)
   const kiroKeyBusy = state(false)
   const kiroKeyFeedback = state(null)
@@ -6324,6 +6338,7 @@ defineClientPayload({
     if (status === 'ready') return version ? `ready · ${version}` : 'ready'
     if (status === 'unauthenticated') return 'signed out'
     if (status === 'unavailable') return 'not installed'
+    if (status === 'disabled') return 'turned off'
     if (status === 'deleted') return 'account unavailable'
     return 'check failed'
   }
@@ -6437,6 +6452,33 @@ defineClientPayload({
         login.hidden = info.status !== 'unauthenticated'
       }
     }
+  }
+
+  async function changeProviderAccountEnabled(event) {
+    const input = event.currentTarget
+    const id = Number(input.dataset.providerInstance)
+    const enabled = input.checked
+    if (providerEnablementBusy()) return
+    providerEnablementBusy.set(true)
+    providerEnablementError.set(null)
+    try {
+      const response = await fetch('/providers/enabled?profile=' + encodeURIComponent(providerProfileId), {
+        method: 'POST',
+        mode: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ account: id, enabled }),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(result?.error || 'Could not save the provider account on this host.')
+      await annotateDriverPickers(true)
+    }
+    catch (error) {
+      // Put the control back where the host left it, so the row never claims a
+      // state the host did not save.
+      input.checked = !enabled
+      providerEnablementError.set({ id, message: error.message || 'Could not save the provider account on this host.' })
+    }
+    finally { providerEnablementBusy.set(false) }
   }
 
   function openKiroKeyForm(account) {

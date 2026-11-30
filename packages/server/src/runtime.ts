@@ -29,7 +29,7 @@ import { appendReferencedThreadContext } from './referenced-thread-context'
 import type { KiroCredentialStore } from './kiro-accounts'
 import { missingReferences, resolveForDriver } from './mcp'
 import type { SavedProviderInstances, SavedProviderLaunch } from './provider-instances'
-import { providerLaunchConfig } from './provider-instances'
+import { providerLaunchConfig, turnedOffAccount } from './provider-instances'
 import { resolveProjectRepository, scanProjectRepositories } from './project-repositories'
 import type { ProjectSetupScope } from './project-setup'
 import { openScratchWorkspace } from './scratch-workspace'
@@ -39,7 +39,7 @@ export interface RuntimeOptions {
   engine: Engine
   /** Injectable so tests bind a fake driver instead of spawning an agent. */
   resolve?: (kind: DriverKind) => Driver | null
-  savedProviders?: Pick<SavedProviderInstances, 'find'>
+  savedProviders?: Pick<SavedProviderInstances, 'find' | 'turnedOff'>
   chatGptCredentials?: ChatGptCredentialStore
   kiroCredentials?: KiroCredentialStore
   composerAttachmentPath?: (attachment: ComposerAttachment) => string
@@ -193,10 +193,12 @@ export class ProviderRuntime {
       ? this.options.savedProviders?.find(savedId, workspace.profileId, driverKind, workspace.path) ?? undefined
       : undefined
     if (savedId !== undefined && !savedLaunch) {
+      const turnedOff = workspace !== undefined
+        && (this.options.savedProviders?.turnedOff(savedId, workspace.profileId, driverKind) ?? false)
       await this.emit({
         type: 'thread.error',
         sessionId,
-        message: 'The selected provider account is no longer available. Start a session with another account.',
+        message: turnedOff ? turnedOffAccount : 'The selected provider account is no longer available. Start a session with another account.',
       })
       return null
     }
