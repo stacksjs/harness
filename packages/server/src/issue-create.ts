@@ -1,5 +1,5 @@
 import type { HarnessState } from '@harness/engine'
-import type { ForgejoIssueRepository, WritableIssueRepository } from './issue-repositories'
+import type { ForgejoIssueRepository, IssueRepository } from './issue-repositories'
 import type { PullRequestReplyReceipts } from './pull-request-reply-receipts'
 import { createHash } from 'node:crypto'
 import { issueRepositoryKey, parseForgejoIssueUrl, parseIssueUrl } from '@harness/contract'
@@ -8,6 +8,7 @@ import { forgejoLabels, forgejoRepoPath, readForgejoRepositoryAuthority } from '
 import { forgejoTeaRequest } from './forgejo-tea'
 import { githubIssueTemplates } from './github-issue-templates'
 import { bindGitLabIssueCreation } from './gitlab-issue-creation'
+import { bindLinearIssueCreation, linearEntityKey } from './linear-issues'
 import { issueReferenceForSelection, trustedIssueProjects } from './issue-repositories'
 import { issueTextLimits } from './issue-text'
 import { repositoryGitHubCredential, repositoryGitHubRequest, RepositoryPullRequestError } from './repository-pull-request'
@@ -18,17 +19,22 @@ const pageSize = 50
 const pages = 10
 
 type CreationResult = { key: string, displayKey: string, url: string }
-type RawIssue = { number?: unknown, html_url?: unknown, user?: { id?: unknown }, title?: unknown, body?: unknown, pull_request?: unknown }
+type RawIssue = { id?: unknown, number?: unknown, html_url?: unknown, user?: { id?: unknown }, title?: unknown, body?: unknown, pull_request?: unknown }
 type GitLabCreatedIssue = { iid?: unknown, web_url?: unknown, author?: { id?: unknown }, title?: unknown, description?: unknown }
 type Authority = { repoId: number | string, viewer: number | string, createType?: string, archived: unknown, issuesEnabled: boolean, canCreate?: boolean, canTriage: boolean, multipleAssignees?: boolean }
-type TemplateList = Awaited<ReturnType<typeof githubIssueTemplates>>
+type TemplateList = Awaited<ReturnType<typeof githubIssueTemplates>> & {
+  externalTemplates?: { name: string, about: string, url: string }[]
+  labelChoices?: { key: string, name: string, description: string }[]
+  assigneeChoices?: { key: string, name: string, description: string }[]
+}
 type CreationPayload = { title: string, body: string, labels: string[], assignees: string[] }
 export type IssueCreationAdapter = {
   readAuthority: () => Promise<Authority | null>
   templates: () => Promise<TemplateList>
-  prepare: (payload: CreationPayload, authority: Authority) => Promise<{ body: object } | { status: 'refused' | 'denied' | 'unknown-label' | 'unknown-assignee' }>
+  prepare: (payload: CreationPayload, authority: Authority, externalId: string) => Promise<{ body: object } | { status: 'refused' | 'denied' | 'unknown-label' | 'unknown-assignee' }>
   submit: (body: object) => Promise<unknown>
-  list: (page: number, title: string) => Promise<{ body: unknown, more?: boolean }>
+  recover?: (id: string) => Promise<unknown>
+  list?: (page: number, title: string) => Promise<{ body: unknown, more?: boolean }>
 }
 
 function hash(parts: unknown[]) {
@@ -49,7 +55,6 @@ async function destination(state: HarnessState, query: URLSearchParams, signal: 
       throw new Error('Issue tracker discovery is unavailable.')
     return null
   }
-  if (repository.tracker === 'linear') return null
   const trusted = () => {
     const current = state.workspaces.get(workspaceId)
     return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === workspace.path)
@@ -57,19 +62,20 @@ async function destination(state: HarnessState, query: URLSearchParams, signal: 
   return { repository, trusted }
 }
 
-export async function issueCreationProjects(state: HarnessState, profile: number, signal: AbortSignal) {
+export async function issueCreationProjects(state: HarnessState, profile: number, signal: AbortSignal, tracker: 'azure-devops' | 'linear' = 'azure-devops') {
   const projects = await trustedIssueProjects(state.workspaces.values(), profile, signal)
   const choices = new Map<string, { key: string, label: string, workspace: number }>()
   for (const project of projects) {
     for (const repository of project.repositories.values()) {
-      if (repository.tracker === 'azure-devops' && !choices.has(repository.key))
-        choices.set(repository.key, { key: repository.key, label: repository.organization + ' / ' + repository.project, workspace: project.workspace.id })
+      if (repository.tracker === tracker && !choices.has(repository.key))
+        choices.set(repository.key, { key: repository.key, label: repository.organization + ' / ' + (repository.tracker === 'linear' ? repository.team : repository.project),
+          workspace: project.workspace.id })
     }
   }
   return [...choices.values()].sort((left, right) => left.label.localeCompare(right.label))
 }
 
-function scopeFor(repository: WritableIssueRepository, authority: Authority) {
+function scopeFor(repository: IssueRepository, authority: Authority) {
   const connection = repository.tracker === 'forgejo' ? [repository.base, repository.login] : [repository.tracker === 'github' ? 'github.com' : repository.host]
   return hash([repository.tracker + '-issue-create', ...connection, repository.key, repository.workspace.profileId,
     repository.workspace.id, authority.repoId, authority.viewer])
@@ -132,8 +138,9 @@ function positiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-async function bindAdapter(repository: WritableIssueRepository, signal: AbortSignal): Promise<IssueCreationAdapter> {
+async function bindAdapter(repository: IssueRepository, signal: AbortSignal): Promise<IssueCreationAdapter> {
   if (repository.tracker === 'azure-devops') return bindAzureIssueCreation(repository, signal, pageSize)
+  if (repository.tracker === 'linear') return bindLinearIssueCreation(repository, signal)
   if (repository.tracker === 'gitlab') return bindGitLabIssueCreation(repository, signal, pageSize)
   if (repository.tracker === 'forgejo') {
     const endpoint = forgejoRepoPath(repository) + '/issues'
@@ -202,12 +209,12 @@ export async function issueTemplates(state: HarnessState, query: URLSearchParams
   return { scope, canCreate, canTriage: canCreate && current.canTriage, createType: current.createType, ...choices }
 }
 
-function validateResult(repository: WritableIssueRepository, value: unknown): CreationResult | null {
+function validateResult(repository: IssueRepository, value: unknown): CreationResult | null {
   const issue = value as { key?: unknown, url?: unknown } | null
   if (typeof issue?.key !== 'string' || typeof issue.url !== 'string') return null
   const ref = repository.tracker === 'forgejo' ? parseForgejoIssueUrl(issue.url) : parseIssueUrl(issue.url)
   return ref?.tracker === repository.tracker && issueRepositoryKey(ref) === repository.key && issue.key === String(ref.number)
-    ? { key: issue.key, displayKey: '#' + issue.key, url: issue.url } : null
+    ? { key: issue.key, displayKey: repository.tracker === 'linear' ? repository.team + '-' + issue.key : '#' + issue.key, url: issue.url } : null
 }
 
 export async function createIssue(state: HarnessState, query: URLSearchParams, value: unknown, signal: AbortSignal,
@@ -226,7 +233,10 @@ export async function createIssue(state: HarnessState, query: URLSearchParams, v
     const target = await destination(state, query, signal)
     if (!target) return result('changed')
     const { repository, trusted } = target
-    if (repository.tracker !== 'azure-devops' && assignees.some(name => !/^[a-z\d._-]{1,100}$/iu.test(name))) return null
+    if (repository.tracker === 'linear') {
+      if (assignees.length > 1 || ![...assignees, ...labels].every(linearEntityKey)) return null
+    }
+    else if (repository.tracker !== 'azure-devops' && assignees.some(name => !/^[a-z\d._-]{1,100}$/iu.test(name))) return null
     const adapter = await bindAdapter(repository, signal)
     const read = adapter.readAuthority
     const authority = await read()
@@ -245,13 +255,19 @@ export async function createIssue(state: HarnessState, query: URLSearchParams, v
       return issue ? { status: 'created' as const, issue, replayed: true } : result('pending')
     }
     attempted = prior === 'pending'
-    const marker = '<!-- harness:issue-create:' + hash([scope, intent]) + ' -->'
+    const creationKey = hash([scope, intent])
+    // Linear echoes a client-supplied v4 UUID, so recovery does not need a
+    // marker in the user's Markdown or a replay of an ambiguous mutation.
+    const externalId = creationKey.slice(0, 8) + '-' + creationKey.slice(8, 12) + '-4' + creationKey.slice(13, 16)
+      + '-a' + creationKey.slice(17, 20) + '-' + creationKey.slice(20, 32)
+    const marker = '<!-- harness:issue-create:' + creationKey + ' -->'
     const matches = (value: unknown): CreationResult | null => {
       const gitLab = repository.tracker === 'gitlab' ? value as GitLabCreatedIssue | null : null
       const raw = gitLab ? { number: gitLab.iid, html_url: gitLab.web_url, title: gitLab.title, body: gitLab.description, user: gitLab.author }
         : value as RawIssue | null
-      if (!raw || raw.pull_request || raw.user?.id !== authority.viewer || raw.title !== title
-        || typeof raw.body !== 'string' || (raw.body !== marker && !raw.body.startsWith(marker + '\n\n'))) return null
+      if (!raw || raw.pull_request || raw.user?.id !== authority.viewer) return null
+      if (adapter.recover ? raw.id !== externalId
+        : raw.title !== title || typeof raw.body !== 'string' || (raw.body !== marker && !raw.body.startsWith(marker + '\n\n'))) return null
       return validateResult(repository, { key: String(raw.number), url: raw.html_url })
     }
     const accept = async (issue: CreationResult, replayed: boolean) => {
@@ -264,7 +280,7 @@ export async function createIssue(state: HarnessState, query: URLSearchParams, v
       const allowed = (current: Authority) => current.issuesEnabled && current.archived === false && current.canCreate !== false
         && (current.canTriage || (!labels.length && !assignees.length))
       if (!allowed(authority)) return result('denied')
-      const prepared = await adapter.prepare({ title, body: marker + '\n\n' + body, labels, assignees }, authority)
+      const prepared = await adapter.prepare({ title, body: adapter.recover ? body : marker + '\n\n' + body, labels, assignees }, authority, externalId)
       if ('status' in prepared) return result(prepared.status)
       const current = await read()
       if (!current || !sameAccount(current) || current.multipleAssignees !== authority.multipleAssignees || current.createType !== authority.createType) return result('changed')
@@ -287,7 +303,11 @@ export async function createIssue(state: HarnessState, query: URLSearchParams, v
         }
       }
     }
-    for (let page = 1; page <= pages; page++) {
+    if (adapter.recover) {
+      const issue = matches(await adapter.recover(externalId))
+      return issue ? await accept(issue, true) : result('pending')
+    }
+    for (let page = 1; adapter.list && page <= pages; page++) {
       const reply = await adapter.list(page, title)
       if (!Array.isArray(reply.body)) break
       const issue = reply.body.map(matches).find(candidate => candidate !== null)

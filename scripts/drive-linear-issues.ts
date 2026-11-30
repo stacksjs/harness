@@ -65,6 +65,14 @@ const issue = { id: 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd96', identifier: 'ENG-42'
   createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z', state: states[1]!,
   team: { key: 'ENG', states: { nodes: states, pageInfo: { hasNextPage: false } } }, creator: { displayName: 'Kara' }, assignee: originalAssignee as typeof originalAssignee | null,
   labels: { nodes: [trace], pageInfo: { hasNextPage: false } }, description: 'Mirror the **field marker** before publishing.' as string | null }
+const teamId = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd97'
+const markdownTemplate = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd98'
+const formTemplate = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd99'
+let createdIssue: (Omit<typeof issue, 'creator'> & { creator: typeof viewer }) | undefined
+let createDenied = false
+let loseCreateResponse = false
+let hideCreated = false
+let createAttempts = 0
 const queries: Record<string, unknown>[] = []
 let rejected = false
 let wrongOrganization = false
@@ -113,6 +121,48 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   if (rejected) return Response.json({ errors: [{ message: secret }] }, { status: 403 })
   const organization = { urlKey: wrongOrganization ? 'another-workspace' : 'atlas' }
   if (query.includes('HarnessLinearViewer')) return Response.json({ data: { organization, viewer } })
+  if (query.includes('query HarnessLinearCreateAuthority(')) {
+    assert.equal(variables.team, 'ENG')
+    return Response.json({ data: { organization, viewer, teams: { nodes: [{ id: teamId, key: 'ENG', archivedAt: null }] } } })
+  }
+  if (query.includes('query HarnessLinearCreateChoices(')) {
+    assert.equal(variables.team, 'ENG')
+    assert.deepEqual(variables.members.active, { eq: true })
+    const onlyLabels: string[] | undefined = variables.labels.id?.in
+    const onlyMembers: string[] | undefined = variables.members.id?.in
+    const pageInfo = { hasNextPage: false }
+    const templates = [
+      { id: markdownTemplate, type: 'issue', name: 'Field report', content: 'Keep the **field notes**.', hasFormFields: false,
+        templateData: { title: 'Reconnect the marker', labelIds: [workspaceReview.id], assigneeId: secondAssignee.id } },
+      { id: formTemplate, type: 'issue', name: 'Detailed report', hasFormFields: true, templateData: {} },
+    ]
+    return Response.json({ data: { organization, viewer, teams: { nodes: [{
+      id: teamId, key: 'ENG', templates: { nodes: templates },
+      members: { nodes: teamMembers.filter(member => !onlyMembers || onlyMembers.includes(member.id)), pageInfo },
+    }] }, issueLabels: { nodes: labels.filter(label => !onlyLabels || onlyLabels.includes(label.id)), pageInfo } } })
+  }
+  if (query.includes('mutation HarnessLinearIssueCreate')) {
+    createAttempts++
+    if (createDenied) return Response.json({ errors: [{ path: ['issueCreate'], extensions: { code: 'FORBIDDEN' } }] })
+    const { id, title, teamId: submittedTeam, description, assigneeId, labelIds } = variables.input
+    assert.equal(submittedTeam, teamId)
+    assert.match(id, /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/u)
+    assert.equal(createdIssue, undefined, 'one mutation created the issue')
+    assert.ok(!description.includes('harness:issue-create'))
+    assert.deepEqual(labelIds, [workspaceReview.id])
+    assert.equal(assigneeId, secondAssignee.id)
+    createdIssue = {
+      ...issue, id, title, number: 70, identifier: 'ENG-70', url: 'https://linear.app/atlas/issue/ENG-70/reconnect-the-marker',
+      updatedAt: new Date(now).toISOString(), createdAt: new Date(now).toISOString(),
+      description, labels: { nodes: [workspaceReview], pageInfo: { hasNextPage: false } }, assignee: secondAssignee, creator: { ...viewer },
+    }
+    if (loseCreateResponse) throw new Error('fixture lost response after issue creation')
+    return Response.json({ data: { issueCreate: { success: true, issue: createdIssue } } })
+  }
+  if (query.includes('query HarnessLinearCreatedIssue(')) {
+    const found = !hideCreated && createdIssue?.id === variables.id ? createdIssue : null
+    return Response.json({ data: { organization, issue: found } })
+  }
   if (query.includes('query HarnessLinearStatusAuthority(')) {
     assert.equal(variables.id, 'ENG-42')
     if (++statusAuthorityReads === 2 && statusChangeOnPreflight) {
@@ -259,10 +309,12 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   }
   if (query.includes('HarnessLinearIssues')) {
     assert.equal(variables.filter.team.key.eq, 'ENG')
-    const issueRows = variables.after ? [issue] : [{ ...issue, identifier: 'OPS-42', team: { key: 'OPS' }, url: 'https://linear.app/atlas/issue/OPS-42' }]
+    const issueRows = variables.after ? [issue, ...(createdIssue ? [createdIssue] : [])] : [{ ...issue, identifier: 'OPS-42', team: { key: 'OPS' }, url: 'https://linear.app/atlas/issue/OPS-42' }]
     return Response.json({ data: { organization, issues: { nodes: issueRows,
       pageInfo: { hasNextPage: !variables.after, endCursor: 'more' } } } })
   }
+  if (variables.id === 'ENG-70' && createdIssue)
+    return Response.json({ data: { organization, viewer, issue: { ...createdIssue, comments: { nodes: [], pageInfo: { hasPreviousPage: false } } } } })
   assert.equal(variables.id, 'ENG-42')
   const older = variables.before === 'previous'
   return Response.json({ data: { organization, viewer, issue: { ...issue, comments: { nodes: [{
@@ -745,6 +797,83 @@ try {
   host.stop()
   host = await startHost(port)
   assert.deepEqual(host.engine.current.sessions.get(session.id)?.linkedIssues, links)
+  const createPage = await browser.newPage({ colorScheme, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  createPage.setDefaultTimeout(60_000)
+  createPage.on('pageerror', error => errors.push(error.message))
+  await createPage.goto(url + '/issues')
+  await createPage.getByRole('link', { name: 'New issue', exact: true }).click()
+  await createPage.getByRole('link', { name: 'Detailed report in Linear' }).waitFor()
+  assert.match(await createPage.getByRole('link', { name: 'Detailed report in Linear' }).getAttribute('href') ?? '', /^https:\/\/linear\.app\/team\/ENG\/new\?template=/u)
+  await createPage.getByLabel('Template', { exact: true }).selectOption(markdownTemplate)
+  await createPage.getByRole('button', { name: 'Load template' }).click()
+  const newIssue = createPage.getByRole('form', { name: 'New Linear issue' })
+  const create = newIssue.getByRole('button', { name: 'Create issue' })
+  const issueTitle = newIssue.getByRole('textbox', { name: 'Title' })
+  const issueBody = newIssue.getByRole('textbox', { name: 'Description' })
+  await create.waitFor()
+  assert.equal(await issueTitle.inputValue(), 'Reconnect the marker')
+  assert.equal(await issueBody.inputValue(), 'Keep the **field notes**.')
+  assert.equal(await newIssue.getByRole('checkbox', { name: 'Field Review Workspace label' }).isChecked(), true)
+  assert.equal(await newIssue.getByLabel('Assignee', { exact: true }).inputValue(), secondAssignee.id)
+  if (destination) {
+    await createPage.screenshot({ path: join(destination, 'linear-create-390x844.png') })
+    await createPage.setViewportSize({ width: 1440, height: 900 })
+    await createPage.screenshot({ path: join(destination, 'linear-create-1440x900.png') })
+    await createPage.setViewportSize({ width: 390, height: 844 })
+  }
+  const reviewedCreate = () => newIssue.evaluate((form: HTMLFormElement) => ({
+    url: form.action, body: new URLSearchParams(Array.from(new FormData(form), ([key, value]) => [key, String(value)])).toString(),
+  }))
+  const replayCreate = (form: { url: string, body: string }) => createPage.request.post(form.url, {
+    data: form.body, headers: { Origin: url, 'Content-Type': 'application/x-www-form-urlencoded' }, maxRedirects: 0,
+  })
+  const invalid = await reviewedCreate()
+  const changedLabel = new URLSearchParams(invalid.body)
+  changedLabel.set('labels', '9caba813-1ecf-437a-93bb-debbaa1decaf')
+  const invalidLabel = await replayCreate({ ...invalid, body: changedLabel.toString() })
+  assert.match(await invalidLabel.text(), /Choose labels from the bound Linear team or workspace/u)
+  assert.equal(createAttempts, 0)
+
+  createDenied = true
+  await create.click()
+  await createPage.getByRole('status').getByText('The Linear account cannot create this issue.').waitFor()
+  assert.equal(await issueTitle.inputValue(), 'Reconnect the marker')
+  assert.equal(await issueBody.inputValue(), 'Keep the **field notes**.')
+  assert.equal(createdIssue, undefined)
+  createDenied = false
+  loseCreateResponse = true
+  hideCreated = true
+  await create.click()
+  const checkIssue = newIssue.getByRole('button', { name: 'Check Linear' })
+  await checkIssue.waitFor()
+  const pending = await reviewedCreate()
+  assert.equal(await issueTitle.getAttribute('readonly'), '')
+  if (destination) await createPage.screenshot({ path: join(destination, 'linear-create-pending-390x844.png') })
+  host.stop()
+  host = await startHost(port)
+  hideCreated = false
+  viewer = { ...viewer, id: alternateViewerId }
+  assert.match(await (await replayCreate(pending)).text(), /The project, account, or form changed/u)
+  viewer = { ...viewer, id: viewerId }
+  const changedTitle = new URLSearchParams(pending.body)
+  changedTitle.set('title', 'A different issue')
+  assert.match(await (await replayCreate({ ...pending, body: changedTitle.toString() })).text(), /The project, account, or form changed/u)
+  await checkIssue.click()
+  await createPage.getByRole('heading', { name: 'Reconnect the marker', exact: true }).waitFor()
+  assert.equal(new URL(createPage.url()).searchParams.get('issue'), '70')
+  await createPage.locator('[data-issue-markdown=description] strong').getByText('field notes', { exact: true }).waitFor()
+  assert.equal((await replayCreate(pending)).status(), 303)
+  assert.equal(createAttempts, 2)
+  if (destination) await createPage.screenshot({ path: join(destination, 'linear-create-saved-390x844.png') })
+  await createPage.getByRole('link', { name: 'Open as draft' }).click()
+  await createPage.getByRole('button', { name: 'Open project draft' }).click()
+  await createPage.locator('[data-draft-issue] a').filter({ hasText: /^ENG-70$/u }).waitFor()
+  await createPage.getByRole('button', { name: 'Send', exact: true }).click()
+  await createPage.getByText('Linear context reached the fixture provider.').waitFor()
+  const linked = [...host.engine.current.sessions.values()].find(thread => thread.linkedIssues?.some(issue => issue.number === 70))
+  assert.equal(linked?.workspaceId, project.id)
+  await createPage.close()
+
   rejected = true
   await page.goto(url + '/issues')
   await page.getByText('The Linear account could not read this team.', { exact: false }).waitFor()
@@ -755,7 +884,7 @@ try {
   await page.locator('[data-issue-detail]').getByText('The Linear account belongs to a different workspace.', { exact: true }).waitFor()
   assert.ok(!(await page.content()).includes('Mirror the'))
   assert.deepEqual(errors, [])
-  console.log(`Linear Issues, durable comments, text edits, status changes, labels, and assignees passed in ${engine.name()} ${colorScheme}`)
+  console.log(`Linear Issues, durable comments, text edits, status changes, labels, assignees, and creation passed in ${engine.name()} ${colorScheme}`)
 }
 finally {
   globalThis.fetch = previousFetch

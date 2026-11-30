@@ -1,4 +1,5 @@
 <script server>
+export const newLinearIssueHref = $props.newLinearIssueHref
 export const newAzureIssueHref = $props.newAzureIssueHref
 export const attentionCodecUrl = $props.attentionCodecUrl || ''
 export const profiles = $props.profiles
@@ -241,6 +242,9 @@ function closeIssueFilters(event) {
           </button>
         </div>
         <div data-issue-filter-toolbar>
+          @if(newLinearIssueHref)
+            <a data-issue-button href="{{ newLinearIssueHref }}">New issue</a>
+          @endif
           @if(newAzureIssueHref)
             <a data-issue-button href="{{ newAzureIssueHref }}">New work item</a>
           @endif

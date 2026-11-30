@@ -1,4 +1,5 @@
 import type { WorkspaceState } from '@harness/engine'
+import type { IssueCreationAdapter } from './issue-create'
 import type { IssueActivityItem } from './issue-activity'
 import type { LinearIssueRepository } from './issue-repositories'
 import type { IssueStatusPlan } from './issue-status'
@@ -407,8 +408,8 @@ export function linearEntityKey(value: unknown): value is string {
   return typeof value === 'string' && uuid.test(value)
 }
 
-function linearLabelOptions(connection: Connection<LinearLabel> | undefined, team: string) {
-  if (!Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== 'boolean' || connection.nodes.length > 100)
+function linearLabelOptions(connection: Connection<LinearLabel> | undefined, team: string, maximum = 100) {
+  if (!Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== 'boolean' || connection.nodes.length > maximum)
     return null
   const seen = new Set<string>()
   const choices = []
@@ -559,6 +560,134 @@ export async function linearIssueAssigneeWriter(repository: LinearIssueRepositor
       if (denied) return 'denied' as const
       if (mutation?.success === false) return 'refused' as const
       return 'ambiguous' as const
+    },
+  }
+}
+
+type LinearIssueTemplate = {
+  id?: string
+  type?: string
+  name?: string
+  description?: string | null
+  content?: string | null
+  hasFormFields?: boolean
+  templateData?: { title?: unknown, description?: unknown, descriptionData?: unknown, labelIds?: unknown, assigneeId?: unknown }
+}
+type LinearCreatedIssue = LinearIssueIdentity & { number?: number, url?: string, creator?: LinearUser | null }
+const createdIssueFields = 'id identifier number url team { key } creator { id }'
+
+export async function bindLinearIssueCreation(repository: LinearIssueRepository, signal: AbortSignal): Promise<IssueCreationAdapter> {
+  const key = await linearCredential(repository)
+  type Team = { id?: string, key?: string, archivedAt?: string | null, templates?: { nodes?: LinearIssueTemplate[] }, members?: Connection<LinearUser> }
+  const readAuthority = async () => {
+    const data = await linearQuery<LinearViewer & { teams?: Connection<Team> }>(repository, `
+      query HarnessLinearCreateAuthority($team: String!) {
+        ${identity}
+        ${viewerIdentity}
+        teams(first: 1, filter: { key: { eq: $team } }) { nodes { id key archivedAt } }
+      }`, { team: repository.team }, signal, key)
+    const team = data.teams?.nodes?.[0]
+    const viewer = data.viewer?.id
+    return team?.key === repository.team && linearEntityKey(team.id) && linearEntityKey(viewer)
+      ? { repoId: team.id, viewer, archived: team.archivedAt !== null, issuesEnabled: true, canTriage: true, multipleAssignees: false } : null
+  }
+  const readChoices = async (requested?: { labels: string[], assignees: string[] }) => {
+    const labelFilter = {
+      or: [{ team: { key: { eq: repository.team } } }, { team: { null: true } }],
+      isGroup: { eq: false },
+      ...(requested && { id: { in: requested.labels } }),
+    }
+    const memberFilter = { active: { eq: true }, ...(requested && { id: { in: requested.assignees } }) }
+    const data = await linearQuery<LinearViewer & { teams?: Connection<Team>, issueLabels?: Connection<LinearLabel> }>(repository, `
+      query HarnessLinearCreateChoices($team: String!, $labels: IssueLabelFilter!, $members: UserFilter!, $templates: Boolean!) {
+        ${identity}
+        ${viewerIdentity}
+        teams(first: 1, filter: { key: { eq: $team } }) {
+          nodes {
+            id key
+            members(first: 250, filter: $members) { nodes { ${assigneeFields} } pageInfo { hasNextPage } }
+            templates @include(if: $templates) { nodes { id type name description content hasFormFields templateData } }
+          }
+        }
+        issueLabels(first: 250, filter: $labels) { nodes { ${labelFields} } pageInfo { hasNextPage } }
+      }`, { team: repository.team, labels: labelFilter, members: memberFilter, templates: !requested }, signal, key)
+    const team = data.teams?.nodes?.[0]
+    const labels = linearLabelOptions(data.issueLabels, repository.team, 250)
+    const members = team?.members
+    if (team?.key !== repository.team || !linearEntityKey(team.id) || !linearEntityKey(data.viewer?.id) || !labels
+      || !Array.isArray(members?.nodes) || typeof members.pageInfo?.hasNextPage !== 'boolean' || members.nodes.length > 250)
+      throw new RepositoryPullRequestError('Linear could not read issue creation choices.')
+    return {
+      team, viewer: data.viewer.id, labels: labels.choices,
+      assignees: members.nodes.flatMap(member => {
+        const user = linearAssignee(member)
+        return user ? [user] : []
+      }),
+    }
+  }
+  const result = (issue: LinearCreatedIssue | undefined, id: string) => {
+    if (issue?.id !== id || issue.team?.key !== repository.team || !Number.isSafeInteger(issue.number)
+      || issue.identifier !== repository.team + '-' + issue.number) return null
+    return { id, number: issue.number, html_url: issue.url, user: issue.creator }
+  }
+  return {
+    readAuthority,
+    async templates() {
+      const { team, labels, assignees } = await readChoices()
+      const templates = []
+      const externalTemplates = []
+      for (const template of (team.templates?.nodes ?? []).slice(0, 100)) {
+        if (!linearEntityKey(template?.id) || template.type !== 'issue' || !template.name?.trim() || !template.templateData) continue
+        const data = template.templateData
+        const name = template.name.slice(0, 255)
+        const about = template.description?.slice(0, 1024) ?? ''
+        const body = template.content ?? (typeof data.description === 'string' ? data.description : null)
+        if (template.hasFormFields || (body === null && data.descriptionData != null)) {
+          const url = new URL('https://linear.app/team/' + encodeURIComponent(repository.team) + '/new')
+          url.searchParams.set('template', template.id)
+          externalTemplates.push({ name, about, url: url.href })
+          continue
+        }
+        const defaults = Array.isArray(data.labelIds) ? data.labelIds : []
+        templates.push({
+          key: template.id, name, about, title: typeof data.title === 'string' ? data.title.slice(0, 255) : '',
+          body: body?.slice(0, 65_536) ?? '',
+          labels: labels.filter(label => defaults.includes(label.key)).map(label => label.key),
+          assignees: assignees.filter(user => user.key === data.assigneeId).map(user => user.key),
+        })
+      }
+      return { blankIssuesEnabled: true, templates, externalTemplates, labelChoices: labels, assigneeChoices: assignees }
+    },
+    async prepare(payload, authority, id) {
+      if (payload.labels.length || payload.assignees.length) {
+        const choices = await readChoices(payload)
+        if (choices.team.id !== authority.repoId || choices.viewer !== authority.viewer) return { status: 'denied' }
+        if (payload.labels.some(id => !choices.labels.some(label => label.key === id))) return { status: 'unknown-label' }
+        if (payload.assignees.some(id => !choices.assignees.some(user => user.key === id))) return { status: 'unknown-assignee' }
+      }
+      return { body: {
+        id, teamId: authority.repoId, title: payload.title, description: payload.body, labelIds: payload.labels,
+        ...(payload.assignees[0] && { assigneeId: payload.assignees[0] }),
+      } }
+    },
+    async submit(input) {
+      const { denied, mutation } = await linearMutation<'issueCreate', { success?: boolean, issue?: LinearCreatedIssue }>(
+        key, 'issueCreate', `
+          mutation HarnessLinearIssueCreate($input: IssueCreateInput!) {
+            issueCreate(input: $input) { success issue { ${createdIssueFields} } }
+          }`, { input }, signal,
+      )
+      if (denied) throw new RepositoryPullRequestError('Linear denied issue creation.', 403)
+      if (mutation?.success === false) throw new RepositoryPullRequestError('Linear refused issue creation.', 422)
+      return mutation?.success === true ? result(mutation.issue, (input as { id: string }).id) : null
+    },
+    async recover(id) {
+      const data = await linearQuery<{ issue?: LinearCreatedIssue }>(repository, `
+        query HarnessLinearCreatedIssue($id: String!) {
+          ${identity}
+          issue(id: $id) { ${createdIssueFields} }
+        }`, { id }, signal, key)
+      return result(data.issue, id)
     },
   }
 }

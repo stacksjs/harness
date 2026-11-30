@@ -460,6 +460,9 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
       : '/pull-requests?' + new URLSearchParams({ profile: String(profile), selectedUrl: item.url }) }
   })
   return {
+    newLinearIssueHref: [...repositories.values()].some(repo => repo.tracker === 'linear')
+      ? '/issues/new?' + new URLSearchParams({ profile: String(profile), tracker: 'linear',
+        ...(repository?.tracker === 'linear' && { repository: repository.key }) }) : '',
     newAzureIssueHref: [...repositories.values()].some(repo => repo.tracker === 'azure-devops')
       ? '/issues/new?' + new URLSearchParams({ profile: String(profile), ...(repository?.tracker === 'azure-devops' && { repository: repository.key }) }) : '',
     profiles, profile, repositories: [...repositories.keys()].sort(),

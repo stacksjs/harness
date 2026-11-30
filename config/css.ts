@@ -801,13 +801,22 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
   min-inline-size: 0; min-block-size: 38px; border: 1px solid var(--workspace-line); border-radius: 7px;
   padding-inline: 10px; background: var(--workspace-surface);
 }
-[data-issue-create] :is(input:not([type=hidden]), textarea) {
+[data-issue-creation] [data-issue-metadata-editor] { margin-block: 0; }
+[data-issue-create-select] select,
+[data-issue-create] :is(input:not([type=hidden], [type=checkbox]), textarea) {
   min-inline-size: 0; min-block-size: 44px; padding: 8px 10px;
   border: 1px solid var(--workspace-line); border-radius: 7px; background: var(--workspace-surface);
 }
+[data-issue-create-select] { position: relative; }
+[data-issue-create-select] select { appearance: none; width: 100%; color: inherit; padding-inline-end: 30px; text-overflow: ellipsis; }
+[data-issue-create-select]::after {
+  content: ''; pointer-events: none; position: absolute; inset-inline-end: 14px; inset-block-start: calc(50% - 5px);
+  width: 7px; height: 7px; border-inline-end: 1px solid; border-block-end: 1px solid; transform: rotate(45deg);
+}
+[data-issue-create] legend { margin-block-end: 4px; }
 [data-issue-create] textarea { resize: vertical; }
 @media (max-width: 767px) {
-  [data-issue-create] :is(input, textarea) { font-size: 16px; }
+  [data-issue-create] :is(input, textarea), [data-issue-create-select] select { font-size: 16px; }
 }
 [data-issue-metadata-editor] fieldset { min-width: 0; max-block-size: 14rem; }
 [data-issue-metadata-editor] small { display: block; opacity: .8; }

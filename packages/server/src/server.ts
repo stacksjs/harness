@@ -2897,24 +2897,28 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60_000)])
           return (async () => {
             const profile = Number(url.searchParams.get('profile'))
-            const query = new URLSearchParams({ profile: String(profile) })
-            const projects = await issueCreationProjects(engine.current, profile, signal)
+            const tracker = url.searchParams.get('tracker') === 'linear' ? 'linear' : 'azure-devops'
+            const linear = tracker === 'linear'
+            const forge = linear ? 'Linear' : 'Azure DevOps'
+            const noun = linear ? 'issue' : 'work item'
+            const query = new URLSearchParams({ profile: String(profile), ...(linear && { tracker }) })
+            const projects = await issueCreationProjects(engine.current, profile, signal, tracker)
             const supplied = url.searchParams.get('repository')
             const project = projects.find(choice => choice.key === supplied) ?? (supplied === null && projects.length === 1 ? projects[0] : undefined)
-            const listHref = '/issues?' + query
+            const listHref = '/issues?' + new URLSearchParams({ profile: String(profile) })
             if (project) {
               query.set('repository', project.key)
               query.set('workspace', url.searchParams.get('workspace') ?? String(project.workspace))
             }
             const messages = {
               changed: 'The project, account, or form changed. Open a fresh form to submit this draft.',
-              denied: 'The Azure DevOps account cannot create this work item.',
-              unavailable: 'Azure DevOps could not be reached. Try again.',
-              invalid: 'Enter a title and check the length of the description, tags, and assignee.',
-              refused: 'Azure DevOps rejected the work item. Check the project rules and try again.',
-              'unknown-label': 'Use tags that already exist in this Azure Boards project.',
-              'unknown-assignee': 'Choose one account from the Azure Boards project team roster.',
-              pending: 'Azure DevOps has yet to confirm creation. Check the request before sending another one.',
+              denied: 'The ' + forge + ' account cannot create this ' + noun + '.',
+              unavailable: forge + ' could not be reached. Try again.',
+              invalid: linear ? 'Enter a title and check the description, labels, and assignee.' : 'Enter a title and check the length of the description, tags, and assignee.',
+              refused: forge + ' rejected the ' + noun + '. Check the project rules and try again.',
+              'unknown-label': linear ? 'Choose labels from the bound Linear team or workspace.' : 'Use tags that already exist in this Azure Boards project.',
+              'unknown-assignee': linear ? 'Choose one active member of the bound Linear team.' : 'Choose one account from the Azure Boards project team roster.',
+              pending: forge + ' has yet to confirm creation. Check the request before sending another one.',
             }
             const draft = { title: '', body: '', labels: '', assignee: '', scope: '', intent: String(crypto.randomUUID()), type: '' }
             let status: keyof typeof messages | undefined
@@ -2922,11 +2926,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               if (!project || request.headers.get('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded')
                 return new Response(null, { status: project ? 415 : 404, headers })
               const raw = await readRepositoryBody(request, 450_000)
-              if (raw === null) return new Response('Invalid work item form.', { status: 400, headers })
+              if (raw === null) return new Response('Invalid ' + noun + ' form.', { status: 400, headers })
               const form = new URLSearchParams(raw)
               draft.title = (form.get('title') ?? '').slice(0, 513)
               draft.body = (form.get('body') ?? '').slice(0, 65_537)
-              draft.labels = (form.get('labels') ?? '').slice(0, 13_000)
+              draft.labels = (linear ? form.getAll('labels').join(',') : form.get('labels') ?? '').slice(0, 13_000)
               draft.assignee = (form.get('assignee') ?? '').slice(0, 256)
               draft.scope = (form.get('scope') ?? '').slice(0, 64)
               draft.intent = (form.get('intent') ?? '').slice(0, 36)
@@ -2946,14 +2950,26 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               if (status !== 'changed') draft.type = authority.createType ?? ''
               if (status && status !== 'changed') draft.intent = crypto.randomUUID()
             }
-            const message = status ? messages[status] : project && !authority?.canCreate ? 'This Azure Boards project could not accept a new work item.' : ''
+            const templateId = request.method === 'GET' && linear ? url.searchParams.get('template') : null
+            const template = templateId ? authority?.templates.find(option => option.key === templateId) : undefined
+            if (template) {
+              draft.title = template.title
+              draft.body = template.body
+              draft.labels = template.labels.join(',')
+              draft.assignee = template.assignees[0] ?? ''
+            }
+            const message = status ? messages[status]
+              : templateId && !template ? 'That Linear template is unavailable. Start a blank issue or choose another template.'
+                : project && !authority?.canCreate ? 'This ' + (linear ? 'Linear team' : 'Azure Boards project') + ' could not accept a new ' + noun + '.' : ''
             const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-issue-new.stx'), {
-              projects, project, profile, listHref, draft, message, pending: status === 'pending',
+              projects, project, profile, listHref, draft, message, linear, selectedLabels: draft.labels.split(',').filter(Boolean),
+              templateId, templates: authority?.templates ?? [], externalTemplates: authority?.externalTemplates ?? [],
+              labelChoices: authority?.labelChoices ?? [], assigneeChoices: authority?.assigneeChoices ?? [], pending: status === 'pending',
               canCreate: status === 'pending' || Boolean(authority?.canCreate && status !== 'changed'),
               action: '/issues/new?' + query,
             })
             return new Response(html, { status: status === 'pending' ? 202 : 200, headers })
-          })().catch(() => new Response('Could not open work item creation.', { status: 503, headers }))
+          })().catch(() => new Response('Could not open issue creation.', { status: 503, headers }))
         }
         if (url.pathname === '/issues/templates' || url.pathname === '/issues/create') {
           const templates = url.pathname === '/issues/templates'
