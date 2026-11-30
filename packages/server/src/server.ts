@@ -42,6 +42,7 @@ import { trustedIssueRepositories } from './issue-repositories'
 import { ComposerAttachments } from './composer-attachments'
 import { buildClientCodec, buildNativeProbe } from './client-bundle'
 import { PreviewBrowser, PreviewBrowserError, previewBrowserDestination } from './preview-browser'
+import { parsePreviewBrowserInput } from './preview-browser-input'
 import { readPreviewServers } from './preview-servers'
 import type { PreviewForwardInventory, PreviewTunnelTarget } from './preview-tunnel'
 import { PreviewTunnels, previewTunnelDestination } from './preview-tunnel'
@@ -3167,11 +3168,24 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
             return new Response(frame, { headers: { ...headers, 'content-type': 'image/jpeg' } })
           }
+          if (id && request.method === 'PATCH') {
+            const raw = await readRepositoryBody(request, 16_384)
+            let input
+            try { input = raw ? parsePreviewBrowserInput(JSON.parse(raw)) : undefined }
+            catch { return error(400, 'Invalid preview input.') }
+            if (!input) return error(400, 'Invalid preview input.')
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
+            if (request.signal.aborted) return error(400, 'The preview input was cancelled.')
+            await previewBrowser.interact(id, scope, input)
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            return new Response(null, { status: 204, headers })
+          }
           if (id && request.method === 'DELETE') {
             await previewBrowser.close(id, scope)
             return new Response(null, { status: 204, headers })
           }
-          return new Response(null, { status: 405, headers: { ...headers, allow: id ? 'GET, DELETE' : 'GET, POST' } })
+          return new Response(null, { status: 405, headers: { ...headers, allow: id ? 'GET, PATCH, DELETE' : 'GET, POST' } })
         }
         catch (cause) {
           if (!authorised()) return error(401, 'This device has lost access to the preview.')

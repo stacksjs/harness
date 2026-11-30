@@ -724,6 +724,12 @@ for await (const line of createInterface({ input: process.stdin })) {
           expect([...new Uint8Array(await frame.arrayBuffer()).slice(0, 2)]).toEqual([0xFF, 0xD8])
           expect((await fetch(endpoint(other) + '/' + id, { headers: cookies(viewer) })).status).toBe(404)
           expect((await fetch(url, { headers: cookies(secondViewer) })).status).toBe(404)
+          const input = (address: string, credential: string, body: unknown) => fetch(address, {
+            method: 'PATCH', headers: { ...cookies(credential), 'content-type': 'application/json' }, body: JSON.stringify(body),
+          })
+          expect((await input(url, secondViewer, { type: 'key', key: 'Enter' })).status).toBe(404)
+          expect((await input(url, viewer, { type: 'click', x: 2, y: 0 })).status).toBe(400)
+          expect((await input(url, viewer, { type: 'key', key: 'Enter' })).status).toBe(204)
           expect((await fetch(url, { headers: cookies(secondViewer), method: 'DELETE' })).status).toBe(204)
           expect((await fetch(url, { headers: cookies(viewer) })).status).toBe(200)
           const renewed = await pair('Preview viewer', new Request(url, { headers: cookies(viewer) }))
@@ -736,6 +742,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           send('revoke-preview-device', { type: 'device.revoke', deviceId })
           expect(await client.waitForDispatch('revoke-preview-device')).toMatchObject({ t: 'dispatched' })
           expect((await fetch(current, { headers: cookies(renewed) })).status).toBe(401)
+          expect((await input(current, renewed, { type: 'key', key: 'Enter' })).status).toBe(401)
           expect((await fetch(inventory(sessionId), { headers: cookies(renewed) })).status).toBe(401)
         }
         process.kill(fixturePids()[0]!)

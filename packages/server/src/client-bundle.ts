@@ -43,7 +43,7 @@ export { MAX_PREVIEW_TABS, PREVIEW_DEVICE_PRESETS, PREVIEW_INK_COLOR, PREVIEW_IN
 export { PREVIEW_RECORDING_SECONDS, canRecordBrowserPreview, recordBrowserPreview } from './packages/server/src/browser-preview-recording'
 export { canOpenPreviewWindow, openPreviewWindow } from './packages/server/src/browser-preview-window'
 export { canPrepareHostPreviewPictureInPicture, canPreparePreviewPictureInPicture, prepareHostPreviewPictureInPicture, preparePreviewPictureInPicture } from './packages/server/src/browser-preview-picture-in-picture'
-export { followHostPreview, hostPreviewAvailable } from './packages/server/src/browser-host-preview'
+export { followHostPreview, hostPreviewAvailable, hostPreviewKeyInput, hostPreviewPoint } from './packages/server/src/browser-host-preview'
 export { captureBrowserPreviewImage, terminalPreviewAddress } from './packages/server/src/browser-preview'
 export { desktopPreviewAvailable, desktopPreviewRequest, watchDesktopPreviewForwards } from './packages/server/src/browser-preview'
 export { sendModelBatch } from './packages/server/src/browser-model-batch'

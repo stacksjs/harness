@@ -22,8 +22,18 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
   let documents = 0
   let stateRequests = 0
   let changed = false
+  let typed = ''
+  let scrollTop = 0
   const site = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
-    const path = new URL(request.url).pathname
+    const { pathname: path, searchParams } = new URL(request.url)
+    if (path === '/typed') {
+      typed = searchParams.get('value') ?? ''
+      return new Response(null, { status: 204 })
+    }
+    if (path === '/scrolled') {
+      scrollTop = Number(searchParams.get('top'))
+      return new Response(null, { status: 204 })
+    }
     if (path === '/state') {
       stateRequests++
       return new Response(changed ? 'red' : 'green')
@@ -31,13 +41,18 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     if (path === '/redirect') return Response.redirect(outside.url.href)
     if (path !== '/') return new Response(null, { status: 404 })
     documents++
-    return new Response(`<!doctype html><html style="background:green"><script>
+    return new Response(`<!doctype html><html style="background:green"><body style="height:2300px">
+      <input aria-label="Fixture text" style="position:absolute;left:20px;top:40px">
+      <script>
+      const entry = document.querySelector('input');
+      entry.addEventListener('input', () => fetch('/typed?value=' + encodeURIComponent(entry.value)));
+      addEventListener('scroll', () => fetch('/scrolled?top=' + scrollY));
       setInterval(async () => {
         document.documentElement.style.background = await fetch('/state').then(r => r.text());
       }, 200);
       fetch('/redirect').catch(() => {});
       new Image().src = ${JSON.stringify(outside.url.href)};
-    </script></html>`, { headers: { 'content-type': 'text/html' } })
+    </script></body></html>`, { headers: { 'content-type': 'text/html' } })
   } })
   const browser = new PreviewBrowser(executable!)
   const scope = { sessionId: 1, workspaceId: 2, deviceId: 'viewer', tokenHash: 'original' }
@@ -48,6 +63,18 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     await expect(browser.frame(id, { ...scope, sessionId: 3 })).rejects.toMatchObject({ status: 404 })
     await expect(browser.frame(id, { ...scope, deviceId: 'other' })).rejects.toMatchObject({ status: 404 })
     await expect(browser.frame(id, { ...scope, tokenHash: 'renewed' })).rejects.toMatchObject({ status: 404 })
+    const point = { x: 40 / 1024, y: 50 / 720 }
+    await expect(browser.interact(id, { ...scope, deviceId: 'other' }, { type: 'click', ...point }))
+      .rejects.toMatchObject({ status: 404 })
+    await browser.interact(id, scope, { type: 'click', ...point })
+    await browser.interact(id, scope, { type: 'text', text: 'hello π' })
+    await browser.interact(id, scope, { type: 'key', key: 'ArrowRight' })
+    await browser.interact(id, scope, { type: 'text', text: '!' })
+    await browser.interact(id, scope, { type: 'scroll', ...point, dx: 0, dy: 300 })
+    const inputDeadline = Date.now() + 5000
+    while ((typed !== 'hello π!' || scrollTop !== 300) && Date.now() < inputDeadline) await Bun.sleep(50)
+    expect(typed).toBe('hello π!')
+    expect(scrollTop).toBe(300)
     changed = true
     const deadline = Date.now() + 7000
     let updated = initial

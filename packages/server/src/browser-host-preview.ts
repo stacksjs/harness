@@ -1,10 +1,33 @@
+import { isPreviewBrowserKey } from './preview-browser-input'
+import type { PreviewBrowserInput } from './preview-browser-input'
+
 export type HostPreviewStatus = 'live' | 'reconnecting'
+export type SendPreviewInput = (input: PreviewBrowserInput, signal: AbortSignal) => Promise<void>
 
 class HostPreviewRequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
 
 const hostPreviewPath = (thread: number) => `/s/${thread}/preview-browser`
+
+export function hostPreviewPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number): { x: number, y: number } | undefined {
+  const box = canvas.getBoundingClientRect()
+  const scale = Math.min(box.width / canvas.width, box.height / canvas.height)
+  if (!Number.isFinite(scale) || scale <= 0) return
+  const width = canvas.width * scale
+  const height = canvas.height * scale
+  const x = (clientX - box.left - (box.width - width) / 2) / width
+  const y = (clientY - box.top - (box.height - height) / 2) / height
+  if (x >= 0 && x < 1 && y >= 0 && y < 1) return { x, y }
+}
+
+export function hostPreviewKeyInput(event: KeyboardEvent): PreviewBrowserInput | undefined {
+  if (event.isComposing || event.altKey) return
+  if ([...event.key].length === 1 && !event.ctrlKey && !event.metaKey) return { type: 'text', text: event.key }
+  const keyName = event.key.length === 1 ? event.key.toLowerCase() : event.key
+  const key = [event.ctrlKey && 'Control', event.metaKey && 'Meta', event.shiftKey && 'Shift', keyName].filter(Boolean).join('+')
+  if (isPreviewBrowserKey(key)) return { type: 'key', key }
+}
 
 export async function hostPreviewAvailable(thread: number, signal: AbortSignal): Promise<boolean> {
   try {
@@ -26,6 +49,7 @@ export async function followHostPreview(
   url: string,
   signal: AbortSignal,
   onStatus: (status: HostPreviewStatus) => void,
+  onInput?: (send: SendPreviewInput) => void,
 ): Promise<void> {
   signal.throwIfAborted()
   const context = canvas.getContext('2d')
@@ -56,6 +80,26 @@ export async function followHostPreview(
     const id = receipt && typeof receipt === 'object' && 'id' in receipt ? receipt.id : null
     if (typeof id !== 'string' || !/^[a-f\d-]{36}$/u.test(id)) throw new Error('The host returned an invalid preview session.')
     endpoint = base + '/' + id
+    if (!stopSignal.aborted && onInput) {
+      const target = endpoint
+      let queued = 0
+      let chain = Promise.resolve()
+      onInput((input, controlSignal) => {
+        const requestSignal = AbortSignal.any([stopSignal, controlSignal])
+        if (requestSignal.aborted) return Promise.reject(requestSignal.reason)
+        if (queued >= 8) return Promise.reject(new Error('The preview is still processing earlier input.'))
+        queued++
+        const send = chain.then(async () => {
+          requestSignal.throwIfAborted()
+          await requireResponse(await fetch(target, {
+            method: 'PATCH', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(input), signal: AbortSignal.any([requestSignal, AbortSignal.timeout(9000)]),
+          }), 'Could not send preview input.')
+        }).finally(() => { queued-- })
+        chain = send.catch(() => {})
+        return send
+      })
+    }
     while (!stopSignal.aborted) {
       try {
         const response = await requireResponse(await fetch(endpoint, {

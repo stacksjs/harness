@@ -3258,10 +3258,18 @@ defineClientPayload({
   const hostPreviewCanvas = useRef('hostPreviewCanvasBox')
   const hostPreviewStart = useRef('hostPreviewStartBox')
   const hostPreviewDirect = useRef('hostPreviewDirectBox')
+  const hostPreviewInteract = useRef('hostPreviewInteractBox')
+  const hostPreviewInteractive = state(false)
+  const hostPreviewInputError = state('')
+  const hostPreviewText = state('')
   const hostPreviewSelected = derived(() => hostPreviewPhase() !== 'idle')
   const hostPreviewOffered = derived(() => previewDiscoveryAllowed && hostPreviewEnabled() && Boolean(browserPreviewTools()
     ?.terminalPreviewAddress(activePreviewUrl(), previewOwnerOrigin())))
   let hostPreviewRequest = null
+  let sendHostPreviewInput = null
+  let hostPreviewControl = null
+  let hostPreviewTouchStart = null
+  let hostPreviewIgnoreClickUntil = 0
   const previewWindowOpen = state(false)
   const previewWindowPending = state(false)
   const previewPictureInPicture = state(null)
@@ -3327,6 +3335,7 @@ defineClientPayload({
     browserPreviewCaptureGeneration++
     previewWindow?.abort()
     hostPreviewRequest?.abort()
+    hostPreviewControl?.abort()
     cancelPreviewRecording()
     releaseBrowserPreviewCrop()
   })
@@ -4252,13 +4261,105 @@ defineClientPayload({
 
   function stopHostPreview(restoreFocus = false) {
     if (hostPreviewSelected()) previewWindow?.abort()
+    stopHostPreviewControl()
     hostPreviewRequest?.abort()
     hostPreviewRequest = null
+    sendHostPreviewInput = null
     hostPreviewPhase.set('idle')
     hostPreviewAddress.set('')
     hostPreviewError.set('')
     if (restoreFocus) void nextTick(() => [browserPreviewFloating() ? previewFloatHandle.current : null,
       hostPreviewStart.current, browserPreviewAddress.current].find(element => element?.getClientRects().length)?.focus())
+  }
+
+  function stopHostPreviewControl(restoreFocus = false) {
+    hostPreviewControl?.abort()
+    hostPreviewControl = null
+    hostPreviewTouchStart = null
+    hostPreviewIgnoreClickUntil = 0
+    hostPreviewInteractive.set(false)
+    hostPreviewInputError.set('')
+    hostPreviewText.set('')
+    if (restoreFocus) void nextTick(() => hostPreviewInteract.current?.focus())
+  }
+
+  function toggleHostPreviewControl() {
+    if (hostPreviewInteractive()) { stopHostPreviewControl(true); return }
+    if (hostPreviewPhase() !== 'live' || !sendHostPreviewInput) return
+    hostPreviewControl = new AbortController()
+    hostPreviewInteractive.set(true)
+    void nextTick(() => hostPreviewCanvas.current?.focus({ preventScroll: true }))
+  }
+
+  function sendHostInput(input) {
+    const control = hostPreviewControl
+    if (!control || !sendHostPreviewInput || hostPreviewPhase() !== 'live') return
+    void sendHostPreviewInput(input, control.signal).then(() => {
+      if (hostPreviewControl === control) hostPreviewInputError.set('')
+    }).catch(error => {
+      if (hostPreviewControl === control) hostPreviewInputError.set(error?.message || 'Could not send input to the preview.')
+    })
+  }
+
+  function clickHostPreview(event) {
+    if (!hostPreviewInteractive() || Date.now() < hostPreviewIgnoreClickUntil) return
+    const point = browserPreviewTools()?.hostPreviewPoint(event.currentTarget, event.clientX, event.clientY)
+    if (!point) return
+    event.currentTarget.focus({ preventScroll: true })
+    sendHostInput({ type: 'click', ...point })
+  }
+
+  function scrollHostPreview(event) {
+    if (!hostPreviewInteractive()) return
+    const point = browserPreviewTools()?.hostPreviewPoint(event.currentTarget, event.clientX, event.clientY)
+    if (!point) return
+    event.preventDefault()
+    const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? event.currentTarget.height : 1
+    const bound = delta => Math.max(-2400, Math.min(2400, delta * factor))
+    sendHostInput({ type: 'scroll', ...point, dx: bound(event.deltaX), dy: bound(event.deltaY) })
+  }
+
+  function beginHostPreviewTouch(event) {
+    if (!hostPreviewInteractive() || event.pointerType !== 'touch' || !event.isPrimary) return
+    const point = browserPreviewTools()?.hostPreviewPoint(event.currentTarget, event.clientX, event.clientY)
+    if (point) hostPreviewTouchStart = { id: event.pointerId, x: event.clientX, y: event.clientY, point }
+  }
+
+  function endHostPreviewTouch(event) {
+    const start = hostPreviewTouchStart
+    hostPreviewTouchStart = null
+    if (!start || start.id !== event.pointerId) return
+    const dx = start.x - event.clientX
+    const dy = start.y - event.clientY
+    if (Math.hypot(dx, dy) < 8) return
+    hostPreviewIgnoreClickUntil = Date.now() + 500
+    sendHostInput({ type: 'scroll', ...start.point, dx, dy })
+  }
+
+  function cancelHostPreviewTouch() {
+    hostPreviewTouchStart = null
+  }
+
+  function hostPreviewKeydown(event) {
+    if (!hostPreviewInteractive()) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      stopHostPreviewControl(true)
+      return
+    }
+    const input = browserPreviewTools()?.hostPreviewKeyInput(event)
+    if (!input) return
+    event.preventDefault()
+    event.stopPropagation()
+    sendHostInput(input)
+  }
+
+  function submitHostPreviewText() {
+    const text = hostPreviewText()
+    if (!hostPreviewInteractive() || !text) return
+    sendHostInput({ type: 'text', text })
+    hostPreviewText.set('')
   }
 
   async function startHostPreview(url = shownPreviewUrl()) {
@@ -4280,12 +4381,19 @@ defineClientPayload({
     void nextTick(() => hostPreviewDirect.current?.focus())
     try {
       await tools.followHostPreview(canvas, sessionId, url, request.signal, phase => {
-        if (hostPreviewRequest === request) hostPreviewPhase.set(phase)
+        if (hostPreviewRequest === request) {
+          if (phase === 'reconnecting') stopHostPreviewControl()
+          hostPreviewPhase.set(phase)
+        }
+      }, send => {
+        if (hostPreviewRequest === request) sendHostPreviewInput = send
       })
     }
     catch (error) {
       if (hostPreviewRequest === request) {
         previewWindow?.abort()
+        stopHostPreviewControl()
+        sendHostPreviewInput = null
         hostPreviewError.set(error?.message || 'Could not render this preview on the host.')
         hostPreviewPhase.set('failed')
       }

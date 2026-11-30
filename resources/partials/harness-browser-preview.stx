@@ -117,9 +117,16 @@
   </div>
   <div data-host-preview-controls class="gap-2 items-center px-3 py-1 text-xs" hidden :hidden="!hostPreviewSelected() && (!hostPreviewOffered() || browserPreviewFloating())">
     <button type="button" ref="hostPreviewStartBox" class="px-2 min-h-9 rounded-md border border-current" hidden :hidden="hostPreviewSelected()" @click="startHostPreview()">Render on host</button>
-    <span role="status" class="flex-1 leading-tight" hidden :hidden="!hostPreviewSelected() || hostPreviewPhase() === 'failed'" :text="hostPreviewPhase() === 'starting' ? 'Starting host preview…' : hostPreviewPhase() === 'reconnecting' ? 'Reconnecting to host preview…' : 'Host preview · read-only'"></span>
+    <span role="status" class="flex-1 leading-tight" hidden :hidden="!hostPreviewSelected() || hostPreviewPhase() === 'failed'" :text="hostPreviewPhase() === 'starting' ? 'Starting host preview…' : hostPreviewPhase() === 'reconnecting' ? 'Reconnecting to host preview…' : hostPreviewInteractive() ? 'Host preview · interactive' : 'Host preview · read-only'"></span>
+    <button type="button" ref="hostPreviewInteractBox" class="shrink-0 px-2 min-h-9 border border-current rounded-md" hidden :hidden="hostPreviewPhase() !== 'live'" :aria-pressed="hostPreviewInteractive()" @click="toggleHostPreviewControl" :text="hostPreviewInteractive() ? 'Stop input' : 'Interact'">Interact</button>
     <button type="button" ref="hostPreviewDirectBox" class="px-2 min-h-9 shrink-0" hidden :hidden="!hostPreviewSelected()" @click="stopHostPreview(true)" :text="hostPreviewReturnLabel()">Direct preview</button>
   </div>
+  <form data-host-preview-input class="gap-2 items-center px-3 py-1 text-xs" hidden :hidden="!hostPreviewInteractive()" @submit.prevent="submitHostPreviewText">
+    <p id="host-preview-input-help" class="sr-only">Use the pointer and keyboard in the preview. Escape stops input.</p>
+    <input type="text" maxlength="2048" x-model="hostPreviewText" aria-label="Text for the host preview" placeholder="Type into the focused field" class="flex-1 px-2 min-h-9 min-w-0 bg-transparent border border-current rounded-md">
+    <button type="submit" class="shrink-0 px-2 min-h-9" :disabled="!hostPreviewText()">Send text</button>
+  </form>
+  <p role="alert" class="px-3 py-1 text-xs" hidden :hidden="!hostPreviewInputError()" :text="hostPreviewInputError()"></p>
   <div class="px-3 pb-2 text-xs" hidden :hidden="hostPreviewPhase() !== 'failed'">
     <p role="alert" :text="hostPreviewError()"></p>
     <button type="button" class="min-h-9 px-2 rounded-md border border-current" @click="startHostPreview()">Retry host preview</button>
@@ -127,7 +134,7 @@
   <p role="status" data-preview-recording class="px-3 py-2 text-xs" hidden :hidden="previewRecordingPhase() === 'idle'" :text="previewRecordingPhase() === 'saving' ? 'Saving recording…' : 'Recording preview · ' + browserPreviewTools()?.PREVIEW_RECORDING_SECONDS + '-second limit'"></p>
   <p role="status" class="px-3 py-2 text-xs" hidden :hidden="!browserPreviewCaptureStatus()" :text="browserPreviewCaptureStatus()"></p>
   <div ref="previewDocumentsBox" data-preview-documents :data-device="!hostPreviewSelected() && Boolean(previewViewport())" class="relative flex-1 min-h-0 min-w-0">
-    <canvas data-host-preview-frame ref="hostPreviewCanvasBox" aria-label="Live page rendered on the host" role="img" hidden :hidden="!hostPreviewSelected()"></canvas>
+    <canvas data-host-preview-frame ref="hostPreviewCanvasBox" :data-interactive="hostPreviewInteractive() ? 'true' : 'false'" :role="hostPreviewInteractive() ? 'application' : 'img'" :tabindex="hostPreviewInteractive() ? 0 : -1" :aria-describedby="hostPreviewInteractive() ? 'host-preview-input-help' : null" aria-label="Live page rendered on the host" hidden :hidden="!hostPreviewSelected()" @click="clickHostPreview" @wheel="scrollHostPreview" @keydown="hostPreviewKeydown" @pointerdown="beginHostPreviewTouch" @pointerup="endHostPreviewTouch" @pointercancel="cancelHostPreviewTouch"></canvas>
     <div data-preview-empty class="grid absolute inset-0 gap-1 place-content-center px-4 text-center" :hidden="Boolean(shownPreviewUrl() || desktopForwardPanel() || previewServerRows().length || previewRecentRows().length)">
       <p class="font-medium text-sm">New tab</p>
       <p class="text-neutral-600 text-xs dark:text-neutral-400">Enter a website or local development server address.</p>

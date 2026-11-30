@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Browser, BrowserContext, Page, Route } from 'playwright-core'
 import { isLoopbackHost } from './access'
+import type { PreviewBrowserInput } from './preview-browser-input'
 import { previewTunnelDestination } from './preview-tunnel'
 
 const maxSessions = 4
@@ -23,6 +24,7 @@ interface Preview extends PreviewScope {
   lastFrameAt?: number
   lastFrame?: Uint8Array<ArrayBuffer>
   pendingFrame?: Promise<Uint8Array<ArrayBuffer>>
+  inputPending?: boolean
 }
 
 export class PreviewBrowserError extends Error {
@@ -172,6 +174,56 @@ export class PreviewBrowser {
       })
       .finally(() => { entry.pendingFrame = undefined })
     return entry.pendingFrame
+  }
+
+  async interact(id: string, scope: PreviewScope, input: PreviewBrowserInput): Promise<void> {
+    const entry = this.scoped(id, scope)
+    if (!entry?.page) throw new PreviewBrowserError(404, 'The preview session closed.')
+    if (!entry.lastFrame) throw new PreviewBrowserError(409, 'Wait for the first preview frame before sending input.')
+    if (entry.inputPending) throw new PreviewBrowserError(409, 'The preview is still handling input.')
+    entry.expiresAt = Date.now() + idleTimeout
+    entry.inputPending = true
+    const page = entry.page
+    const assertActive = () => {
+      if (this.scoped(id, scope) !== entry) throw new PreviewBrowserError(404, 'The preview session closed.')
+    }
+    const deliver = async () => {
+      if (input.type === 'key') await page.keyboard.press(input.key)
+      else if (input.type === 'text') await page.keyboard.insertText(input.text)
+      else {
+        const viewport = page.viewportSize()
+        if (!viewport) throw new PreviewBrowserError(409, 'The host preview has no viewport.')
+        const x = viewport.width * input.x
+        const y = viewport.height * input.y
+        if (input.type === 'click') await page.mouse.click(x, y)
+        else {
+          await page.mouse.move(x, y)
+          assertActive()
+          await page.mouse.wheel(input.dx, input.dy)
+        }
+      }
+      assertActive()
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        void this.close(id, scope)
+        reject(new PreviewBrowserError(504, 'The host preview stopped responding to input. Reopen it to continue.'))
+      }, 7000)
+    })
+    try {
+      await Promise.race([deliver(), timeout])
+      entry.lastFrameAt = undefined
+    }
+    catch (error) {
+      if (error instanceof PreviewBrowserError) throw error
+      assertActive()
+      throw new PreviewBrowserError(502, 'Could not deliver the preview input.', error)
+    }
+    finally {
+      clearTimeout(timer)
+      entry.inputPending = false
+    }
   }
 
   async close(id: string, scope: PreviewScope): Promise<void> {
