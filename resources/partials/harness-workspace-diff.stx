@@ -150,6 +150,7 @@
               <div data-diff-file-content>
                 <p data-diff-empty-patch :hidden="file.rows.length > 0" :text="file.status === 'untracked' ? 'Untracked file' : 'No text patch available.'"></p>
                 <p data-diff-empty-patch role="status" :hidden="!file.contextError" :text="file.contextError"></p>
+                <button type="button" data-diff-more :hidden="!file.contextUnavailable" @click="loadDiffContext(file.path)">Load unchanged lines</button>
                 <button type="button" data-diff-more :hidden="!file.contextError" @click="loadDiffContext(file.path, true)">Retry context</button>
                 <button type="button" data-diff-more :hidden="!file.earlier" @click="diffLineReveal.set(null)">Show from beginning</button>
                 <div data-diff-lines role="region" :aria-label="'Patch for ' + file.path" :data-diff-path="file.path" tabindex="0" :hidden="!file.rows.length" @keydown="navigateDiffLines">

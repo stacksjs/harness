@@ -7,6 +7,7 @@ describe('workspace settings routes', () => {
     expect(settingsSection('/settings/providers')).toBe('providers')
     expect(settingsSection('/settings/keybindings')).toBe('keybindings')
     expect(settingsSection('/settings/chat')).toBe('chat')
+    expect(settingsSection('/settings/diffs')).toBe('diffs')
     expect(settingsSection('/settings/projects')).toBe('projects')
     expect(settingsSection('/settings/archived')).toBe('archived')
     expect(settingsSection('/settings/about')).toBe('about')

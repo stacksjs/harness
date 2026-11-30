@@ -1306,6 +1306,42 @@ defineClientPayload({
           <button type="button" :hidden="['granted', 'denied', 'unavailable'].includes(threadNotificationPermission())" :disabled="!threadAttentionController()" @click="threadAttentionController()?.requestPermission()" class="px-3 min-h-11 border border-black/10 rounded-[6px] dark:border-white/15">Allow notifications</button>
         </div>
       </section>
+      <section :hidden="settingsSelection() !== 'diffs'" data-settings-pane>
+        <h3 data-workspace-focus-target data-settings-section="diffs" tabindex="-1">Diffs</h3>
+        <div data-settings-fields>
+          <div data-settings-field>
+            <div>
+              <label for="settings-diff-layout">Diff layout</label>
+              <p id="settings-diff-layout-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Show changes in one column or compare both sides.</p>
+            </div>
+            <div data-chat-select>
+              <select id="settings-diff-layout" aria-describedby="settings-diff-layout-description" :value="diffLayout() === 'split' ? 'split' : 'stacked'" @change="changeDiffLayout($event.target.value)" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="stacked">Stacked</option>
+                <option value="split">Split</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
+          </div>
+          <div data-settings-field>
+            <div>
+              <label for="settings-diff-files">Default file state</label>
+              <p id="settings-diff-files-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Applies when opening a new comparison.</p>
+            </div>
+            <div data-chat-select>
+              <select id="settings-diff-files" aria-describedby="settings-diff-files-description" :value="diffFileOpening()" @change="updateDiffFileOpening" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="first">First changed file open</option>
+                <option value="collapsed">All collapsed</option>
+                <option value="expanded">All expanded</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
+          </div>
+          <label data-settings-field class="min-h-11 cursor-pointer">
+            <span>Wrap diff lines</span>
+            <input type="checkbox" :checked="diffWrap()" @change="toggleDiffWrap" class="accent-neutral-900 dark:accent-neutral-100" />
+          </label>
+        </div>
+      </section>
       <section :hidden="settingsSelection() !== 'appearance'" data-settings-pane>
         <h3 data-workspace-focus-target data-settings-section="appearance" tabindex="-1">Appearance</h3>
         <AppearancePicker v-model:value="appearancePreference" label="Appearance" :options="[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'auto', label: 'System' }]" />
@@ -2030,6 +2066,13 @@ defineClientPayload({
   const diffFileLimits = state(new Map())
   const diffLayout = useLocalStorage('harness.diffLayout', 'stacked')
   const diffWrap = useLocalStorage('harness.diffWrap', true)
+  const storedDiffFileOpening = useLocalStorage('harness.diffFileOpening', 'first')
+  const diffFileOpening = derived(() => ['first', 'collapsed', 'expanded'].includes(storedDiffFileOpening()) ? storedDiffFileOpening() : 'first')
+
+  function updateDiffFileOpening(event) {
+    const value = event.target.value
+    if (['first', 'collapsed', 'expanded'].includes(value)) storedDiffFileOpening.set(value)
+  }
   const diffRefresh = state(0)
   const diffReviewMode = state('session')
   const diffRepository = state('')
@@ -2086,7 +2129,11 @@ defineClientPayload({
       if (limit && fileHunks) view = reveal?.path === file.path
         ? diffTools.workspaceDiffLinkedRows(fileHunks, split, limit, reveal, diffPageSize, context?.value)
         : diffTools.workspaceDiffRows(fileHunks, split, limit, context?.value)
-      return { ...file, open: limit > 0, rows: view?.rows ?? [], more: view?.more ?? false, earlier: view?.earlier ?? false, contextError: context?.error }
+      return {
+        ...file, open: limit > 0, rows: view?.rows ?? [], more: view?.more ?? false, earlier: view?.earlier ?? false,
+        contextUnavailable: diffFileOpening() === 'expanded' && canExpandDiffContext && !context && Boolean(diffTools?.workspaceDiffContextKey(fileHunks)),
+        contextError: context?.error,
+      }
     })
   })
   const changesWatcher = state(null)
@@ -8340,6 +8387,7 @@ defineClientPayload({
   useEventListener('resize', revealSelectedDiffLine)
 
   function changeDiffLayout(layout) {
+    if (layout !== 'stacked' && layout !== 'split') return
     diffLayout.set(layout)
     revealSelectedDiffLine()
   }
@@ -8435,9 +8483,16 @@ defineClientPayload({
       const paths = new Set(files.map(file => file.path))
       for (const path of limits.keys()) if (!paths.has(path)) limits.delete(path)
       if (!previousFiles.length) {
-        const first = selectedFile ? files.find(file => file.path === selectedFile) : files.find(file => hunks.has(file.path))
-        if (first) limits.set(first.path, diffPageSize)
+        const opening = diffFileOpening()
+        if (opening === 'expanded') {
+          for (const file of files) limits.set(file.path, diffPageSize)
+        }
+        else if (opening === 'first' && !selectedFile) {
+          const first = files.find(file => hunks.has(file.path))
+          if (first) limits.set(first.path, diffPageSize)
+        }
       }
+      if (selectedFile && paths.has(selectedFile)) limits.set(selectedFile, diffPageSize)
       const selection = diffLineSelection()
       const selectionHunks = selection && hunks.get(selection.path)
       if (selection && !diffTools.hasWorkspaceDiffLine(selectionHunks, selection, matchingDiffContext(selection.path, selectionHunks)?.value)) {
@@ -8451,7 +8506,11 @@ defineClientPayload({
       diffHunks.set(hunks)
       diffFileLimits.set(limits)
     })
-    for (const [path] of diffFileLimits()) void loadDiffContext(path)
+    // Expanding the full patch must not fetch a base document for every file.
+    if (diffFileOpening() !== 'expanded') {
+      for (const [path] of diffFileLimits()) void loadDiffContext(path)
+    }
+    else if (selectedFile && diffFileLimits().has(selectedFile)) void loadDiffContext(selectedFile)
     if (linked) void selectLinkedDiffLine(linked)
     if (selectedFile && diffOpen()) void nextTick(() => diffTools.focusWorkspaceDiffFile(changesPane.current, selectedFile))
   }
