@@ -589,11 +589,16 @@ function closeIssueFilters(event) {
               @include('../partials/harness-issue-reaction-result')
             @endif
             @if(selected.activityDegraded && selected.activityAvailable)
-              @if(selected.tracker === 'forgejo')
+              @if(selected.tracker === 'azure-devops')
+                <p role="status">Some Azure DevOps activity could not load. Refresh to try again.</p>
+              @elseif(selected.tracker === 'forgejo')
                 <p role="status">Some Forgejo activity could not load. Refresh to try again.</p>
               @else
                 <p role="status">GitHub could only load comments. Refresh for issue events.</p>
               @endif
+            @endif
+            @if(selected.tracker === 'azure-devops' && selected.activityLimited)
+              <p role="status">Showing the first 500 work-item revisions.</p>
             @endif
             @if(!selected.activityAvailable)
               <p role="status">{{ textForge }} could not load activity. Refresh to try again.</p>

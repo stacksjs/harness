@@ -19,6 +19,7 @@ let markdown: InstanceType<typeof MarkdownIt> | undefined
 const wiqlLiteral = (value: string) => "'" + value.replaceAll("'", "''") + "'"
 
 type RawItem = { id?: unknown, fields?: Record<string, unknown> }
+type TimedActivity = IssueActivityItem & { at: number }
 type Comment = { id?: number, workItemId?: number, text?: string, createdDate?: string, createdBy?: unknown, isDeleted?: boolean }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -42,16 +43,19 @@ function identity(value: unknown, key: 'uniqueName' | 'displayName') {
   return typeof name === 'string' ? name.trim().slice(0, 160) : ''
 }
 
+function tagNames(value: unknown) {
+  return typeof value === 'string'
+    ? value.split(';').map(name => name.trim()).filter(Boolean).slice(0, 100).map(name => name.slice(0, 100))
+    : []
+}
+
 function issueRow(repository: AzureDevOpsIssueRepository, item: RawItem | null, closed: ReadonlySet<string>) {
   const { id, fields } = item ?? {}
   if (!positive(id) || !fields || typeof fields['System.TeamProject'] !== 'string'
     || fields['System.TeamProject'].toLowerCase() !== repository.project.toLowerCase()
     || typeof fields['System.Title'] !== 'string' || typeof fields['System.State'] !== 'string') return null
   const assignee = identity(fields['System.AssignedTo'], 'uniqueName')
-  const tags = fields['System.Tags']
-  const labels = typeof tags === 'string'
-    ? tags.split(';').map(name => name.trim()).filter(Boolean).slice(0, 30).map(name => ({ name: name.slice(0, 100), color: '', description: '' }))
-    : []
+  const labels = tagNames(fields['System.Tags']).slice(0, 30).map(name => ({ name, color: '', description: '' }))
   const status = fields['System.State']
   return {
     tracker: repository.tracker,
@@ -218,44 +222,127 @@ async function relatedPullRequests(repository: AzureDevOpsIssueRepository, relat
   return pulls
 }
 
+function revisionEvents(revision: Record<string, unknown>, id: number, closed: ReadonlySet<string>) {
+  const fields = record(revision.fields)
+  if (id === 1 || !fields) return []
+  // Azure's revised date is the end of the revision, with an open-ended date
+  // on the latest one. The field delta is the time the change actually happened.
+  const revised = typeof revision.revisedDate === 'string' && !revision.revisedDate.startsWith('9999-') ? time(revision.revisedDate) : 0
+  const at = time(record(fields['System.ChangedDate'])?.newValue) || revised
+  const author = identity(revision.revisedBy, 'displayName') || identity(revision.revisedBy, 'uniqueName')
+  const events: TimedActivity[] = []
+  const add = (label: string, detail: string) => {
+    events.push({ kind: 'event', id: 'azure-update-' + id + '-' + events.length,
+      at, dateLabel: dateLabel(at), author, label: label + ' ' + detail.slice(0, 512) })
+  }
+  const state = record(fields['System.State'])
+  if (typeof state?.oldValue === 'string' && typeof state.newValue === 'string' && state.oldValue !== state.newValue) {
+    const wasClosed = closed.has(state.oldValue.toLowerCase())
+    const isClosed = closed.has(state.newValue.toLowerCase())
+    add(wasClosed === isClosed ? 'changed status to' : isClosed ? 'closed the work item as' : 'reopened the work item as', state.newValue)
+  }
+  const title = record(fields['System.Title'])
+  if (typeof title?.oldValue === 'string' && typeof title.newValue === 'string' && title.oldValue !== title.newValue)
+    add('renamed the work item to', title.newValue)
+  const tags = record(fields['System.Tags'])
+  if (tags) {
+    const before = new Map(tagNames(tags.oldValue).map(name => [name.toLowerCase(), name]))
+    const after = new Map(tagNames(tags.newValue).map(name => [name.toLowerCase(), name]))
+    for (const [key, name] of before) if (!after.has(key)) add('removed label', name)
+    for (const [key, name] of after) if (!before.has(key)) add('added label', name)
+  }
+  const assigned = record(fields['System.AssignedTo'])
+  if (assigned) {
+    const beforeName = identity(assigned.oldValue, 'displayName')
+    const afterName = identity(assigned.newValue, 'displayName')
+    const beforeId = identity(assigned.oldValue, 'uniqueName') || beforeName
+    const afterId = identity(assigned.newValue, 'uniqueName') || afterName
+    if (beforeId.toLowerCase() !== afterId.toLowerCase()) {
+      if (beforeId) add('unassigned', beforeName || beforeId)
+      if (afterId) add('assigned', afterName || afterId)
+    }
+  }
+  return events
+}
+
+async function readRevisionHistory(repository: AzureDevOpsIssueRepository, workItem: number, closed: ReadonlySet<string>, signal: AbortSignal) {
+  const events: TimedActivity[] = []
+  const revisions = new Set<number>()
+  const pageSize = 100
+  const pageLimit = 5
+  let available = false
+  for (let page = 0; page < pageLimit; page++) {
+    const result = await invoke(repository, signal, 'updates', {
+      route: ['id=' + workItem],
+      query: ['$top=' + pageSize, ...(page ? ['$skip=' + page * pageSize] : [])],
+    }).catch(() => null)
+    signal.throwIfAborted()
+    if (!Array.isArray(result?.value)) return { events, available, incomplete: true, limited: false }
+    available = true
+    for (const value of result.value.slice(0, pageSize)) {
+      const revision = record(value)
+      if (!revision || !positive(revision.id) || revisions.has(revision.id)
+        || (revision.workItemId != null && revision.workItemId !== workItem)) continue
+      revisions.add(revision.id)
+      for (const event of revisionEvents(revision, revision.id, closed)) events.push(event)
+    }
+    if (result.value.length < pageSize) return { events, available, incomplete: false, limited: false }
+  }
+  return { events, available, incomplete: false, limited: true }
+}
+
 export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
   const route = ['workItemId=' + number]
+  const window = /^az-(\d{1,15}):(.+)$/u.exec(cursor)
+  const continuation = window?.[2] ?? cursor
+  const upper = window ? Number(window[1]) : 0
   const [states, item] = await Promise.all([
     workItemStates(repository, signal),
     runAzure(repository, signal, ['boards', 'work-item', 'show', '--detect', 'false',
       '--organization', 'https://dev.azure.com/' + repository.organization, '--id', String(number), '--expand', 'relations']),
   ])
-  const issue = issueRow(repository, item, new Set(states.map(state => state.toLowerCase())))
+  const closed = new Set(states.map(state => state.toLowerCase()))
+  const issue = issueRow(repository, item, closed)
   if (!issue || issue.number !== number) throw new RepositoryPullRequestError('This work item is unavailable in the selected Azure DevOps project.')
   const raw = (item as RawItem).fields!
-  const [comments, relatedRequests] = await Promise.all([
+  const [comments, relatedRequests, history] = await Promise.all([
     invoke(repository, signal, 'comments', {
       version: '7.1-preview',
       route,
-      query: ['$top=20', 'order=desc', 'api-version=7.1-preview.4', ...(cursor ? ['continuationToken=' + cursor] : [])],
+      query: ['$top=20', 'order=desc', 'api-version=7.1-preview.4', ...(continuation ? ['continuationToken=' + continuation] : [])],
     }).catch(() => null),
     relatedPullRequests(repository, item?.relations, signal),
+    readRevisionHistory(repository, number, closed, signal),
   ])
   signal.throwIfAborted()
-  const commentsAvailable = Array.isArray(comments?.comments)
-  const activity: IssueActivityItem[] = commentsAvailable
-    ? (comments!.comments as Comment[]).slice(0, 20).flatMap((comment): IssueActivityItem[] => comment && !comment.isDeleted
-      && positive(comment.id) && comment.workItemId === number && typeof comment.text === 'string'
-      ? [{ kind: 'comment', id: comment.id, dateLabel: dateLabel(time(comment.createdDate)),
-          author: identity(comment.createdBy, 'displayName'), body: azureText(comment.text, 32_768) }] : []).reverse()
-    : []
-  const next = comments?.continuationToken
+  const entries = comments?.comments
+  const commentsAvailable = Array.isArray(entries) || (comments !== null && (entries === null || comments.count === 0))
+  const discussion = Array.isArray(entries) ? (entries as Comment[]).slice(0, 20).flatMap((comment): TimedActivity[] => {
+    if (!comment || comment.isDeleted || !positive(comment.id) || comment.workItemId !== number || typeof comment.text !== 'string') return []
+    const at = time(comment.createdDate)
+    return [{ kind: 'comment', id: comment.id, at, dateLabel: dateLabel(at),
+      author: identity(comment.createdBy, 'displayName'), body: azureText(comment.text, 32_768) }]
+  }).reverse() : []
+  const token = comments?.continuationToken
+  const more = typeof token === 'string' && /^[A-Za-z0-9_+/=:-]{1,1000}$/u.test(token) && token !== continuation ? token : ''
+  // Carry the oldest date into the next page. Revisions between two pages of
+  // comments belong to the earlier page, with equal timestamps kept together.
+  const oldest = discussion.reduce((earliest, comment) => comment.at && (!earliest || comment.at < earliest) ? comment.at : earliest, 0)
+  const lower = more ? oldest : 0
+  const activity = [...discussion, ...history.events.filter(event => (!upper || event.at < upper) && (!lower || event.at >= lower))]
+    .sort((left, right) => left.at - right.at)
   return {
     ...issue,
     description: azureText(raw['System.Description'] ?? raw['Microsoft.VSTS.TCM.ReproSteps'], 65_536),
     dateLabel: dateLabel(issue.created),
     activity,
-    activityAvailable: commentsAvailable || !positive(raw['System.CommentCount']),
-    activityDegraded: false,
-    commentTotal: positive(raw['System.CommentCount']) ? raw['System.CommentCount'] : activity.length,
+    activityAvailable: commentsAvailable || history.available,
+    activityDegraded: history.incomplete || !commentsAvailable,
+    activityLimited: history.limited,
+    commentTotal: positive(raw['System.CommentCount']) ? raw['System.CommentCount'] : discussion.length,
     commentPage: 0,
     moreComments: false,
-    olderActivity: typeof next === 'string' && /^[A-Za-z0-9_+/=:-]{1,1024}$/u.test(next) ? next : '',
+    olderActivity: more ? 'az-' + oldest + ':' + more : '',
     newerActivity: '',
     reactions: null,
     relatedRequests,

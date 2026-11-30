@@ -6,6 +6,7 @@ import { Database } from 'bun:sqlite'
 import { chromium, webkit } from 'playwright-core'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/server'
+import { fixtureAzureCli } from '../packages/server/test/fixtures/azure-cli'
 import { fixtureGitHubCli } from '../packages/server/test/fixtures/github-cli'
 
 const fixture = mkdtempSync(join(tmpdir(), 'harness-azure-issues-'))
@@ -34,59 +35,7 @@ const state = JSON.parse(readFileSync(github.state, 'utf8'))
 state.issues = { 'fixture/notes': [{ number: 11, title: 'GitHub note', state: 'open', html_url: 'https://github.com/fixture/notes/issues/11',
   user: { login: 'fixture-user' }, created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-15T00:00:00Z' }] }
 writeFileSync(github.state, JSON.stringify(state))
-const azureFailure = join(fixture, 'azure-unavailable')
-writeFileSync(join(github.bin, 'az'), `#!/usr/bin/env bun
-import { existsSync, readFileSync } from 'node:fs'
-const argv = process.argv.slice(2)
-const opt = flag => argv[argv.indexOf(flag) + 1]
-const output = data => process.stdout.write(JSON.stringify(data))
-const fail = () => process.exit(1)
-if (existsSync(${JSON.stringify(azureFailure)}) || opt('--organization') !== 'https://dev.azure.com/atlas'
-  || opt('--detect') !== 'false' || process.env.AZURE_EXTENSION_USE_DYNAMIC_INSTALL !== 'no') fail()
-const pullProject = '12345678-abcd-1111-aaaa-123456789000'
-const pullRepo = '12345678-abcd-2222-bbbb-123456789000'
-const workItem = (id, project = 'Field Notes') => ({ id, relations: [{ rel: 'ArtifactLink',
-  url: 'vstfs:///Git/PullRequestId/' + encodeURIComponent(pullProject + '/' + pullRepo + '/14') }], fields: {
-  'System.TeamProject': project, 'System.Title': id === 42 ? 'Restore field notes' : 'Archive the map',
-  'System.State': id === 42 ? 'Doing' : 'Shipped', 'System.CreatedDate': '2026-11-01T00:00:00Z',
-  'System.ChangedDate': '2026-11-20T00:00:00Z', 'System.CreatedBy': { displayName: 'Fixture Reporter' },
-  'System.AssignedTo': { uniqueName: 'reviewer@example.test' }, 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>',
-  'System.CommentCount': 2, 'System.Tags': 'Mobile; Offline',
-} })
-if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
-  const id = Number(opt('--id'))
-  output(workItem(id, id === 99 ? 'Other Project' : 'Field Notes'))
-} else if (argv[0] === 'repos' && argv.slice(1, 3).join(' ') === 'pr show' && opt('--id') === '14') {
-  output({ pullRequestId: 14, title: 'Preserve the field draft', status: 'completed',
-    repository: { name: 'Notebook', id: pullRepo, project: { name: 'Field Notes', id: pullProject } } })
-} else if (argv[0] === 'devops' && opt('--route-parameters') === 'project=Field Notes') {
-  const resource = opt('--resource')
-  switch (resource) {
-    case 'workitemtypes': output({ value: [{ states: [{ name: 'Shipped', category: 'Completed' }] }] }); break
-    case 'wiql': {
-      const { query } = JSON.parse(readFileSync(opt('--in-file'), 'utf8'))
-      if (!query.includes("[System.TeamProject] = 'Field Notes'") || !argv.some(value => value.startsWith('$top='))) fail()
-      output({ workItems: [{ id: query.includes("[System.State] IN ('Shipped')") ? 43 : 42 }] })
-      break
-    }
-    case 'workitemsbatch': {
-      const { ids } = JSON.parse(readFileSync(opt('--in-file'), 'utf8'))
-      output({ value: ids.map(id => workItem(id)) })
-      break
-    }
-    case 'comments': {
-      if (!argv.includes('workItemId=42')) fail()
-      const older = argv.includes('continuationToken=next-42')
-      output({ continuationToken: older ? null : 'next-42', comments: [{
-        id: older ? 1 : 2, workItemId: 42, text: older ? '<p>Earlier board note.</p>' : '<p>Latest board note.</p>',
-        createdDate: '2026-11-20T00:00:00Z', createdBy: { displayName: 'Fixture Reviewer' },
-      }] })
-      break
-    }
-    default: fail()
-  }
-} else fail()
-`, { mode: 0o700 })
+const { azureFailure, historyFailure } = fixtureAzureCli(github.bin, fixture)
 process.env.PATH = [github.bin, previousPath].join(delimiter)
 const startHost = (port = 0) => serve({ port, databasePath, resolveDriver: kind => ({
   kind,
@@ -115,6 +64,7 @@ try {
   await page.clock.setFixedTime(now)
   page.on('pageerror', error => errors.push(error.message))
   page.setDefaultTimeout(15_000)
+  page.setDefaultNavigationTimeout(60_000)
   const rows = () => page.locator('[data-issue-row]')
   const azureKey = 'azure-devops:dev.azure.com/atlas/field notes'
   const issueAddress = 'https://dev.azure.com/atlas/field%20notes/_workitems/edit/42'
@@ -131,10 +81,21 @@ try {
   assert.equal(await view.getAttribute('href'), issueAddress)
   await page.getByText('Restored & ready', { exact: false }).waitFor()
   await page.getByText('Latest board note.').waitFor()
+  const timeline = page.locator('[data-issue-comments]')
+  const activity = timeline.locator('article, [data-issue-event]')
+  const latest = (await activity.allTextContents()).map(text => text.replace(/\s+/gu, ' ').trim())
+  assert.equal(latest.length, 8)
+  for (const [index, text] of ['Latest board note.', 'closed the work item as Shipped',
+    'renamed the work item to Restore field notes', 'reopened the work item as Doing',
+    'removed label Draft', 'added label Mobile', 'unassigned Sam', 'assigned Riley'].entries())
+    assert.ok(latest[index]?.includes(text), latest.join(' | '))
+  assert.ok(latest.every(text => !text.includes('Other project event') && !text.includes('9999')))
   assert.equal(await page.getByRole('link', { name: 'Preserve the field draft #14' }).getAttribute('href'),
     'https://dev.azure.com/atlas/Field%20Notes/_git/Notebook/pullrequest/14')
   await page.getByRole('link', { name: 'Load older comments' }).click()
   await page.getByText('Earlier board note.').waitFor()
+  assert.match((await activity.last().textContent()) ?? '', /changed status to Doing/u)
+  assert.equal(await activity.count(), 2)
   await page.getByRole('link', { name: 'Latest comments' }).click()
   await page.getByText('Latest board note.').waitFor()
   assert.equal(await page.getByRole('button', { name: 'Post comment' }).count(), 0)
@@ -158,6 +119,11 @@ try {
   host.stop()
   host = await startHost(port)
   assert.deepEqual(host.engine.current.sessions.get(session.id)?.linkedIssues, links)
+  writeFileSync(historyFailure, '')
+  await page.goto(url + '/issues?' + new URLSearchParams({ selected: azureKey, issue: '42' }))
+  await page.getByText('Latest board note.').waitFor()
+  await page.getByText('Some Azure DevOps activity could not load. Refresh to try again.').waitFor()
+  rmSync(historyFailure)
   await page.goto(url + '/issues?' + new URLSearchParams({ selected: azureKey, issue: '99' }))
   await page.getByText('This work item is unavailable in the selected Azure DevOps project.').waitFor()
   writeFileSync(azureFailure, '')
