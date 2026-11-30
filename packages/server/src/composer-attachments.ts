@@ -79,7 +79,7 @@ export class ComposerAttachments {
     return this.files.path(0, sourceBucket(file), { questionId: 'composer', ...file })
   }
 
-  async respond(request: Request, url: URL, owner: string): Promise<Response | undefined> {
+  async respond(request: Request, url: URL, owner: string, relayedOrigin = false): Promise<Response | undefined> {
     const route = attachmentRoute.exec(url.pathname)
     const stashId = composerStashRoute.exec(url.pathname)?.[1]
     const rewinding = url.pathname === '/composer-attachments/rewind'
@@ -119,7 +119,7 @@ export class ComposerAttachments {
         : new Response(null, { status: 404, headers })
     }
     const origin = request.headers.get('origin')
-    if (origin !== null && origin !== url.origin) return new Response(null, { status: 403, headers })
+    if (origin !== null && origin !== url.origin && !relayedOrigin) return new Response(null, { status: 403, headers })
     try {
       if (stashId && request.method === 'DELETE') {
         await this.stashes.remove(stashId, owner)

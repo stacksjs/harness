@@ -731,6 +731,15 @@ for await (const line of createInterface({ input: process.stdin })) {
           expect((await input(url, secondViewer, { type: 'key', key: 'Enter' })).status).toBe(404)
           expect((await input(url, viewer, { type: 'click', x: 2, y: 0 })).status).toBe(400)
           expect((await input(url, viewer, { type: 'key', key: 'Enter' })).status).toBe(204)
+          const draftQuery = new URLSearchParams({ scope: `session:${sessionId}`, draft: 'a'.repeat(32), name: 'preview.txt' })
+          const draftUrl = new URL('/composer-attachments?' + draftQuery, url)
+          const publicOrigin = 'https://' + draftUrl.host
+          const upload = (origin: string, site: string) => fetch(draftUrl, {
+            method: 'POST', headers: { ...cookies(viewer), origin, 'sec-fetch-site': site }, body: 'Preview capture fixture',
+          })
+          expect((await upload(publicOrigin, 'cross-site')).status).toBe(403)
+          expect((await upload('https://other.invalid', 'same-origin')).status).toBe(403)
+          expect((await upload(publicOrigin, 'same-origin')).status).toBe(201)
           const viewport = { type: 'viewport', size: { width: 390, height: 844 } }
           expect((await input(url, secondViewer, viewport)).status).toBe(404)
           expect((await input(url, viewer, { type: 'viewport', size: { width: 3840, height: 3840 } })).status).toBe(400)

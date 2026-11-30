@@ -20,7 +20,7 @@ import { CborError, decode, encode, environmentDescriptorPath, issueReference, i
 import { findDenShell } from './pty'
 import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
-import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
+import { AccessControl, isLoopbackHost, matchesLoopbackTlsOrigin, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
 import type { DesktopTailnetState, EnvironmentRouteFailure } from './direct-environment'
 import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, desktopTailnetPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId, tailnetHttpsOrigin } from './direct-environment'
@@ -2976,7 +2976,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
       if (url.pathname === '/composer-attachments' || url.pathname.startsWith('/composer-attachments/')) {
         if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403 })
-        return composerAttachments.respond(request, url, access?.authenticate(request).deviceId ?? 'local')
+        const owner = access ? access.authenticate(request).deviceId : 'local'
+        if (!owner) return new Response(null, { status: 401 })
+        const relayed = Boolean(access && matchesLoopbackTlsOrigin(request, url, srv.requestIP(request)?.address ?? ''))
+        return composerAttachments.respond(request, url, owner, relayed)
           .then(response => response ?? new Response(null, { status: 404 }))
       }
 
@@ -3111,13 +3114,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const error = (status: number, message: string) => Response.json({ error: message }, { status, headers })
         const origin = request.headers.get('origin')
         const site = request.headers.get('sec-fetch-site')
-        const originUrl = origin === null ? null : URL.parse(origin)
-        // A loopback relay can terminate TLS while preserving Host. Only an
-        // exact authority and a browser's same-origin assertion allow that
-        // scheme change. The paired credential is still checked below.
-        const relayed = site === 'same-origin' && url.protocol === 'http:' && originUrl?.protocol === 'https:'
-          && originUrl.origin === origin && originUrl.host === url.host
-          && isLoopbackHost(srv.requestIP(request)?.address ?? '')
+        const relayed = matchesLoopbackTlsOrigin(request, url, srv.requestIP(request)?.address ?? '')
         if (site === 'cross-site' || site === 'same-site' || (origin !== null && origin !== url.origin && !relayed))
           return error(403, 'Open this preview from the Harness Browser pane.')
         const deviceId = access ? access.authenticate(request).deviceId : 'local'

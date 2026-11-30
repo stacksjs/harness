@@ -146,6 +146,15 @@ export function isLoopbackHost(hostname: string): boolean {
     || (isIPv4(hostname) && hostname.startsWith('127.'))
 }
 
+/** Match an HTTPS origin when a local relay keeps the public Host authority. */
+export function matchesLoopbackTlsOrigin(request: Request, url: URL, peer: string): boolean {
+  if (request.headers.get('sec-fetch-site') !== 'same-origin' || url.protocol !== 'http:' || !isLoopbackHost(peer))
+    return false
+  const origin = request.headers.get('origin')
+  const publicUrl = origin === null ? null : URL.parse(origin)
+  return publicUrl?.protocol === 'https:' && publicUrl.origin === origin && publicUrl.host === url.host
+}
+
 export interface AccessOptions {
   /** Require a token on every connection. Off is the loopback-only default. */
   remote: boolean
