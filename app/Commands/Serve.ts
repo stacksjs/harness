@@ -13,6 +13,32 @@ import { lanAddress } from '../Support/network'
 
 export default function (cli: CLI) {
   cli
+    .command('harness:ssh:serve', 'Serve a paired Harness over an SSH session')
+    .option('--port <port>', 'Loopback port on the SSH host', { default: 3789 })
+    .action(async (options: { port?: string | number }) => {
+      const port = Number(options.port ?? 3789)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        console.error('Enter a valid Harness port.')
+        process.exit(1)
+      }
+      // Avoid starting recovery or rotating the host token when the requested
+      // address is already occupied.
+      const reservation = Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } })
+      reservation.stop()
+      let host: Awaited<ReturnType<typeof serve>> | undefined
+      const stop = () => {
+        host?.stop()
+        process.exit(0)
+      }
+      process.once('SIGINT', stop)
+      process.once('SIGTERM', stop)
+      process.stdin.once('end', stop)
+      process.stdin.resume()
+      host = await serve({ port, hostname: '127.0.0.1', remote: true })
+      console.log(`Harness is ready on the SSH host. Pairing code: ${host.access!.openPairing().code}`)
+    })
+
+  cli
     .command('harness:serve', 'Run the harness server')
     .alias('hserve')
     .option('-p, --port [port]', 'Port to listen on', { default: 3789 })

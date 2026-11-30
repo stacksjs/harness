@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { directOrigin } from '@harness/server/direct-environment'
 import { ExitCode } from '@stacksjs/types'
+import { openDesktopSsh, sshDestination, sshHarnessPort, sshProjectPath } from '../Support/desktop-ssh'
 import { readDesktopOrigin, saveDesktopOrigin } from '../Support/desktop-startup'
 import { lanAddress } from '../Support/network'
 
@@ -63,12 +64,12 @@ function openWindow(craftBin: string, args: string[]) {
 // Craft reserves this result for the configured native menu action.
 const returnFromRemote = 42
 
-function openRemoteWindow(craftBin: string, origin: string, dimensions: string[], canReturn: boolean) {
-  const storeKey = createHash('sha256').update(origin).digest('hex').slice(0, 32)
+function openRemoteWindow(craftBin: string, origin: string, dimensions: string[], canReturn: boolean, environment?: { key: string, label: string }) {
+  const storeKey = createHash('sha256').update(environment?.key ?? origin).digest('hex').slice(0, 32)
   return openWindow(craftBin, [
     '--external-webview', `harness-remote-${storeKey}`,
     '--url', origin,
-    '--title', `Harness • ${new URL(origin).host}`,
+    '--title', `Harness • ${environment?.label ?? new URL(origin).host}`,
     '--app-name', 'Harness Remote',
     '--frame-autosave', 'harness-remote',
     ...(canReturn ? ['--external-return-label', 'Open Local Environment'] : []),
@@ -95,10 +96,24 @@ export default function (cli: CLI) {
     .option('--tray', 'Show a system tray icon', { default: false })
     .option('--remote', 'Also accept paired devices, so a phone can drive this window', { default: false })
     .option('--connect <origin>', 'Open an existing host in an isolated desktop window')
+    .option('--ssh <host>', 'Connect to a Harness server through an OpenSSH host or alias')
+    .option('--ssh-project <path>', 'Installed Harness project on the SSH host to start if needed')
+    .option('--ssh-harness-port <port>', 'Harness server port on the SSH host', { default: 3789 })
     .option('--local', 'Clear the saved remote address and start the local environment', { default: false })
-    .action(async (options: { port?: number | string, craft?: string, width?: number, height?: number, tray?: boolean, remote?: boolean, connect?: string, local?: boolean }) => {
+    .action(async (options: { port?: number | string, craft?: string, width?: number, height?: number, tray?: boolean, remote?: boolean, connect?: string, local?: boolean, ssh?: string, sshProject?: string, sshHarnessPort?: string | number }) => {
       const remote = options.remote === true
       const address = directOrigin(options.connect)
+      const sshHost = sshDestination(options.ssh)
+      const sshPort = sshHarnessPort(options.sshHarnessPort ?? 3789)
+      const sshProject = sshProjectPath(options.sshProject)
+      if (options.sshProject !== undefined && (!sshHost || !sshProject)) {
+        console.error('Use --ssh-project with --ssh and an absolute project path on the remote host.')
+        process.exit(ExitCode.FatalError)
+      }
+      if (options.ssh !== undefined && (!sshHost || !sshPort || options.connect !== undefined || options.local || remote || options.tray)) {
+        console.error('Enter an OpenSSH host or alias and a valid Harness port. Use --ssh on its own.')
+        process.exit(ExitCode.FatalError)
+      }
       const preferencePath = process.env.HARNESS_DESKTOP_STARTUP_FILE || join(process.cwd(), 'storage/private/desktop-startup')
       if (options.local && options.connect !== undefined) {
         console.error('Choose either --local or --connect.')
@@ -109,7 +124,7 @@ export default function (cli: CLI) {
         process.exit(ExitCode.FatalError)
       }
       if (options.local) await rm(preferencePath, { force: true })
-      let origin = address ?? await readDesktopOrigin(preferencePath)
+      let origin = sshHost ? undefined : (address ?? await readDesktopOrigin(preferencePath))
       let oneShot = Boolean(address)
       if (origin && (remote || options.tray)) {
         console.error('Use --local to start a host with --remote or --tray.')
@@ -124,6 +139,43 @@ export default function (cli: CLI) {
       }
 
       const dimensions = ['--width', String(options.width ?? 1280), '--height', String(options.height ?? 820)]
+      if (sshHost && sshPort) {
+        const canReturn = checkRemoteWindow(craftBin)
+        const controller = new AbortController()
+        const interrupt = () => controller.abort()
+        process.once('SIGINT', interrupt)
+        process.once('SIGTERM', interrupt)
+        let tunnel: Awaited<ReturnType<typeof openDesktopSsh>> | undefined
+        let code: number
+        try {
+          tunnel = await openDesktopSsh(sshHost, sshPort, controller.signal, sshProject)
+          console.log(`SSH connected to ${sshHost}. Enter a pairing code from that Harness host if prompted.`)
+          const window = openRemoteWindow(craftBin, tunnel.origin, dimensions, canReturn, { key: `ssh:${sshHost}:${sshPort}`, label: sshHost })
+          let tunnelDropped = false
+          void tunnel.exited.then(() => {
+            tunnelDropped = true
+            window.close()
+          })
+          code = await window.exited
+          if (tunnelDropped && !controller.signal.aborted) {
+            console.error('The SSH connection closed.')
+            code = ExitCode.FatalError
+          }
+        }
+        catch (error) {
+          if (!controller.signal.aborted) throw error
+          code = 0
+        }
+        finally {
+          process.off('SIGINT', interrupt)
+          process.off('SIGTERM', interrupt)
+          await tunnel?.close()
+        }
+        if (!canReturn || code !== returnFromRemote) process.exit(code)
+        // SSH is a one-off route. Returning to the local workspace leaves any
+        // saved direct connection in place.
+      }
+
       for (;;) {
         if (origin) {
           const canReturn = checkRemoteWindow(craftBin)
