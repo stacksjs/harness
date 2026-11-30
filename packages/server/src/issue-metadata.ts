@@ -7,6 +7,7 @@ import type { PullRequestReplyReceipts } from './pull-request-reply-receipts'
 import { patchForgejoIssue, readForgejoIssueAuthority, searchForgejoIssueChoices, writeForgejoTriage } from './forgejo-issues'
 import { createHash } from 'node:crypto'
 import { issueRepositoryKey } from '@harness/contract'
+import { azureDevOpsIssueStatusWriter } from './azure-devops-issues'
 import { gitLabIssueCredential, gitLabTriageKey, readGitLabIssueText, searchGitLabTriage, writeGitLabIssueStatus, writeGitLabTriage } from './gitlab-issues'
 import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { issueCreationMarker } from './issue-creation-marker'
@@ -27,7 +28,7 @@ export function issueMetadataKind(value: string | null): IssueMetadataKind | nul
 }
 
 type Person = { key: string, name: string, description: string }
-type Option = Person & { applied: boolean, checked: boolean, archived?: boolean }
+type Option = Person & { state?: 'open' | 'closed', applied: boolean, checked: boolean, archived?: boolean }
 type Change = Option & { apply: boolean }
 type Authority = { repositoryId: string, issueId: string, viewer: string, canEdit: boolean, canEditText: boolean, text: { title: string, body: string } | null, commentBlocked: string, assignees: Person[], status: ReturnType<typeof issueStatusPlan>, creationMarker: string }
 type MetadataContext = { repository: GitHubWorkspaceRepository, number: number, credential?: string, signal: AbortSignal, includeText?: boolean }
@@ -165,7 +166,7 @@ function statusEditor(status: IssueStatusPlan | null, version: (form: StatusEdit
   const form = { kind: 'state' as const, intent, scope: status.scope }
   return { ...form, revision: version(form), checked: [], search: '', more: false,
     matches: status.choices.length, options: status.choices.map(option => ({
-      key: option.key, name: option.name, description: '', applied: false, checked: false,
+      key: option.key, name: option.name, state: option.state, description: '', applied: false, checked: false,
     })) }
 }
 
@@ -444,7 +445,7 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
   const reviewed = values.get('revision') ?? ''
   const selected = values.getAll('choice').sort()
   const operation = values.get('operation') ?? 'save'
-  if (!reference || reference.tracker === 'azure-devops' || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
+  if (!reference || (reference.tracker === 'azure-devops' && kind !== 'state') || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
     || !scope.startsWith('[') || scope.length > 950_000 || !['save', 'search'].includes(operation)) return null
   const hostedOptions = reference.tracker !== 'github' && kind !== 'state' ? parseHostedTriage(scope, selected, kind, reference.tracker === 'forgejo') : null
   const labels = reference.tracker === 'github' && kind === 'labels' ? parseLabelSelection(scope, selected) : null
@@ -452,7 +453,7 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
   if (kind === 'state' ? operation !== 'save' || selected.length !== 1 || !id(selected[0]) || scope.length > 40_000
     : !labels && !assignees && !hostedOptions) return null
   const form: IssueMetadataForm = { kind, scope, intent, revision: reviewed, checked: selected }
-  const forge = { github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' }[reference.tracker]
+  const forge = { 'azure-devops': 'Azure DevOps', github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' }[reference.tracker]
   const finish = (result: Result, editor?: IssueMetadataEditor | null) => {
     const denied = kind === 'state' ? forge + ' does not allow this issue status change.'
       : forge === 'GitHub' ? messages.denied : 'This ' + forge + ' account cannot edit labels or assignees.'
@@ -469,7 +470,7 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
       ? (await trustedGitHubRepositories(state.workspaces.values(), profile, signal)).get(repositoryKey) : null
     const repository = reference.tracker === 'github' ? (github ? { ...github, tracker: 'github' as const } : null)
       : (await trustedIssueRepositories(state.workspaces.values(), profile, signal)).get(repositoryKey)
-    if (!repository || repository.tracker === 'azure-devops' || repository.tracker !== reference.tracker) return finish('changed')
+    if (!repository || repository.tracker !== reference.tracker) return finish('changed')
     const trusted = () => {
       const current = state.workspaces.get(repository.workspace.id)
       return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === repository.workspace.path)
@@ -492,6 +493,16 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
         }
         const result = await saveHostedTriage(adapter, triageKind, authority, options, form, fingerprint, receipts, trusted)
         return finish(result, result === 'limit' ? { ...form, options, search: '', more: false, matches: options.length } : null)
+      }
+      if (repository.tracker === 'azure-devops') {
+        const read = () => azureDevOpsIssueStatusWriter(repository, reference.number, signal)
+        const authority = await read()
+        if (!authority) return finish('unavailable')
+        if (!trusted() || hostedMetadataRevision(authority.statusScope, form) !== reviewed) return finish('changed')
+        return finish(await saveIssueStatus(authority.status, selected[0]!, scope, intent, fingerprint, receipts, trusted, async () => {
+          const after = await read()
+          return after?.statusScope === authority.statusScope ? after.status : null
+        }, authority.write))
       }
       if (repository.tracker === 'forgejo') {
         const read = () => readForgejoIssueAuthority(repository, reference.number, signal, undefined, kind === 'state' ? undefined : kind)

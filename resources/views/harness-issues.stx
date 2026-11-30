@@ -45,7 +45,7 @@ export const assigneeChoices = $props.assigneeChoices
 export const canEditMetadata = $props.canEditMetadata
 export const issueStatus = $props.issueStatus
 export const canChangeIssueStatus = $props.canChangeIssueStatus
-export const forgejoStatusMenu = $props.forgejoStatusMenu
+export const issueStatusMenu = $props.issueStatusMenu
 export const statusEditor = $props.statusEditor
 export const statusDraft = $props.statusDraft
 export const statusMessage = $props.statusMessage
@@ -109,7 +109,7 @@ const matchingProjects = derived(() => {
 })
 const issueFilters = useRef('issueFilters')
 const issueFilterTrigger = useRef('issueFilterTrigger')
-const issueStatusMenu = useRef('issueStatusMenu')
+const issueStatusDisclosure = useRef('issueStatusDisclosure')
 const savedViewTitle = 'issue view'
 const savedViewMenuRef = useRef('savedViewMenuRef')
 const savedViewTrigger = useRef('savedViewTrigger')
@@ -139,7 +139,7 @@ useEventListener('pointerdown', event => {
   listViews.dismissOutside(event)
   const filters = issueFilters.current
   if (filters?.open && !filters.contains(event.target)) filters.open = false
-  const status = issueStatusMenu.current
+  const status = issueStatusDisclosure.current
   if (status?.open && !status.contains(event.target)) status.open = false
 })
 
@@ -156,9 +156,15 @@ function issueStatusKeys(event) {
   if (event.key === 'Escape') return closeIssueDisclosure(event)
   if ((event.key !== 'ArrowDown' && event.key !== 'ArrowUp') || event.defaultPrevented || event.isComposing) return
   const menu = event.currentTarget
+  const choices = Array.from(menu.querySelectorAll('button'))
+  const current = choices.indexOf(event.target)
+  const forward = event.key === 'ArrowDown'
+  if (!choices.length) return
   event.preventDefault()
   menu.open = true
-  menu.querySelector('button')?.focus()
+  const next = current < 0 ? (forward ? 0 : choices.length - 1)
+    : (current + (forward ? 1 : -1) + choices.length) % choices.length
+  choices[next]?.focus()
 }
 
 function issueTextShortcut(event) {
@@ -435,20 +441,20 @@ function closeIssueFilters(event) {
               <p role="status" data-issue-metadata-message>{{ textMessage }}</p>
             @endif
             <div data-issue-meta>
-              @if(forgejoStatusMenu)
-                <details data-issue-status-menu ref="issueStatusMenu" @keydown="issueStatusKeys">
+              @if(issueStatusMenu)
+                <details data-issue-status-menu ref="issueStatusDisclosure" @keydown="issueStatusKeys">
                   <summary data-issue-status-control data-issue-button aria-label="Change issue status, {{ issueStatus }}">
                     <span data-issue-state="{{ selected.state }}">{{ issueStatus }}</span>
                     <span class="inline-block size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
                   </summary>
                   <form method="post" action="{{ metadataAction }}#issue-status" aria-label="New issue status">
-                    <input type="hidden" name="kind" value="{{ forgejoStatusMenu.kind }}">
-                    <input type="hidden" name="scope" value="{{ forgejoStatusMenu.scope }}">
-                    <input type="hidden" name="revision" value="{{ forgejoStatusMenu.revision }}">
-                    <input type="hidden" name="intent" value="{{ forgejoStatusMenu.intent }}">
-                    @foreach(forgejoStatusMenu.options as option)
+                    <input type="hidden" name="kind" value="{{ issueStatusMenu.kind }}">
+                    <input type="hidden" name="scope" value="{{ issueStatusMenu.scope }}">
+                    <input type="hidden" name="revision" value="{{ issueStatusMenu.revision }}">
+                    <input type="hidden" name="intent" value="{{ issueStatusMenu.intent }}">
+                    @foreach(issueStatusMenu.options as option)
                       <button type="submit" name="choice" value="{{ option.key }}" data-issue-button>
-                        <span data-issue-state="{{ option.key }}">{{ option.name }}</span>
+                        <span data-issue-state="{{ option.state }}">{{ option.name }}</span>
                       </button>
                     @endforeach
                   </form>

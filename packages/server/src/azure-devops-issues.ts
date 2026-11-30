@@ -6,6 +6,7 @@ import { azureDevOpsIssueProject, issueUrl } from '@harness/contract'
 import MarkdownIt from 'markdown-it'
 import type { IssueActivityItem } from './issue-activity'
 import type { AzureDevOpsIssueRepository } from './issue-repositories'
+import type { IssueStatusPlan } from './issue-status'
 import type { IssueRelatedRequest, IssueScope } from './issue-workspace'
 import { RepositoryPullRequestError } from './repository-pull-request'
 
@@ -427,7 +428,7 @@ function azureBody(fields: Record<string, unknown>, formats: unknown) {
 
 type AzureIssueAccount = NonNullable<Awaited<ReturnType<typeof azureIssueAccount>>>
 
-async function azureTextAuthority(repository: AzureDevOpsIssueRepository, number: number, account: AzureIssueAccount, checkPermission: boolean) {
+async function azureWorkItemAuthority(repository: AzureDevOpsIssueRepository, number: number, account: AzureIssueAccount) {
   const route = '/' + encodeURIComponent(repository.project) + '/_apis/wit/workitems/' + number + '?api-version=7.1'
   const response = await account.request(route)
   if (!response.ok) return null
@@ -437,23 +438,16 @@ async function azureTextAuthority(repository: AzureDevOpsIssueRepository, number
   const title = fields?.['System.Title']
   if (!item || item.id !== number || !positive(item.rev) || !fields
     || typeof title !== 'string' || typeof project !== 'string' || project.toLowerCase() !== repository.project.toLowerCase()) return null
-  const body = azureBody(fields, item.multilineFieldsFormat)
   const guard = { op: 'test', path: '/rev', value: item.rev }
   const patch = (field: string, value: string, validateOnly = false) => account.request(
     route + (validateOnly ? '&validateOnly=true' : ''),
     [guard, { op: 'add', path: '/fields/' + field, value }], 'PATCH',
   )
-  const scope = createHash('sha256').update(JSON.stringify([
-    'azure-issue-text', repository.workspace.profileId, repository.workspace.id, repository.path, repository.key,
-    number, account.viewer, body.field, body.html,
-  ])).digest('hex')
-  const canEditText = !checkPermission || (await patch('System.Title', title, true).catch(() => null))?.ok === true
-
+  const identity = [repository.workspace.profileId, repository.workspace.id, repository.path, repository.key, number, account.viewer]
   return {
-    text: { title, body: body.value }, scope, canEditText, htmlBody: body.html,
-    async write(field: AzureTextField, value: string) {
-      const path = field === 'title' ? 'System.Title' : body.field
-      const result = await patch(path, value).catch(() => null)
+    item, fields, title, patch, identity,
+    async write(field: string, value: string) {
+      const result = await patch(field, value).catch(() => null)
       if (!result) return 'pending' as const
       if (result.status === 401 || result.status === 403) return 'denied' as const
       if (result.status === 409 || result.status === 412) return 'stale' as const
@@ -467,16 +461,77 @@ async function azureTextAuthority(repository: AzureDevOpsIssueRepository, number
       if (!result.ok) return 'pending' as const
       const saved = await result.json().catch(() => null) as RawItem | null
       const project = saved?.fields?.['System.TeamProject']
-      const updated = saved?.fields?.[path]
+      const updated = saved?.fields?.[field]
       return saved?.id === number && typeof project === 'string' && project.toLowerCase() === repository.project.toLowerCase()
         && (updated ?? '') === value ? 'updated' as const : 'pending' as const
     },
   }
 }
 
+type AzureWorkItemAuthority = NonNullable<Awaited<ReturnType<typeof azureWorkItemAuthority>>>
+
+async function azureTextAuthority(workItem: AzureWorkItemAuthority, checkPermission: boolean) {
+  const { item, fields, title, patch, identity } = workItem
+  const body = azureBody(fields, item.multilineFieldsFormat)
+  const scope = createHash('sha256').update(JSON.stringify(['azure-issue-text', ...identity, body.field, body.html])).digest('hex')
+  const canEditText = !checkPermission || (await patch('System.Title', title, true).catch(() => null))?.ok === true
+  return { text: { title, body: body.value }, scope, canEditText, htmlBody: body.html,
+    write: (field: AzureTextField, value: string) => workItem.write(field === 'title' ? 'System.Title' : body.field, value) }
+}
+
+async function azureStatusAuthority(repository: AzureDevOpsIssueRepository, account: AzureIssueAccount, workItem: AzureWorkItemAuthority,
+  signal: AbortSignal, checkTransitions: boolean) {
+  const field = 'System.State'
+  const current = workItem.fields[field]
+  const type = workItem.fields['System.WorkItemType']
+  if (typeof current !== 'string' || typeof type !== 'string' || !type.trim() || type.length > 128 || /[\p{Cc}/\\]/u.test(type) || type === '.' || type === '..') return null
+  const route = '/' + encodeURIComponent(repository.project) + '/_apis/wit/workitemtypes/' + encodeURIComponent(type) + '/states?api-version=7.1'
+  const response = await account.request(route)
+  if (!response.ok) return null
+  const entries = record(await response.json())?.value
+  if (!Array.isArray(entries) || entries.length > 100) return null
+  const all: IssueStatusPlan['all'] = []
+  const names = new Set<string>()
+  for (const entry of entries) {
+    const { name, category } = record(entry) ?? {}
+    if (typeof name !== 'string' || !name.trim() || name.length > 100 || /\p{Cc}/u.test(name) || typeof category !== 'string') return null
+    if (names.has(name)) continue
+    names.add(name)
+    all.push({ key: createHash('sha256').update(name).digest('hex'), name,
+      state: closedCategories.has(category.toLowerCase()) ? 'closed' : 'open', reason: null })
+  }
+  const destinations = all.filter(choice => choice.name !== current)
+  const choices: typeof all = []
+  const canSet = async (value: string) => (await workItem.patch(field, value, true).catch(() => null))?.ok === true
+  if (checkTransitions) {
+    for (let offset = 0; offset < destinations.length; offset += 6) {
+      signal.throwIfAborted()
+      const batch = destinations.slice(offset, offset + 6)
+      const allowed = await Promise.all(batch.map(choice => canSet(choice.name)))
+      choices.push(...batch.filter((_, index) => allowed[index]))
+    }
+  }
+  else choices.push(...destinations)
+  const status: IssueStatusPlan = { current, all, choices, allowed: choices.length > 0,
+    scope: JSON.stringify([workItem.item.rev, current, all]), matches: choice => choice.name === current }
+  const statusScope = createHash('sha256').update(JSON.stringify(['azure-issue-state', ...workItem.identity, type])).digest('hex')
+  return { status, statusScope, state: all.find(choice => choice.name === current)?.state,
+    async write(choice: (typeof all)[number]) {
+      const result = await workItem.write(field, choice.name)
+      return result === 'stale' ? 'changed' as const : result === 'denied' || result === 'refused' ? result : null
+    } }
+}
+
+export async function azureDevOpsIssueStatusWriter(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
+  const account = await azureIssueAccount(repository, signal)
+  const workItem = account && await azureWorkItemAuthority(repository, number, account)
+  return account && workItem && azureStatusAuthority(repository, account, workItem, signal, false)
+}
+
 export async function azureDevOpsIssueTextWriter(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
   const account = await azureIssueAccount(repository, signal)
-  return account && azureTextAuthority(repository, number, account, false)
+  const workItem = account && await azureWorkItemAuthority(repository, number, account)
+  return workItem && azureTextAuthority(workItem, false)
 }
 
 export async function readAzureDevOpsOlderComments(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
@@ -499,10 +554,15 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
     readDiscussion(repository, number, cursor, signal).catch(() => null),
     relatedPullRequests(repository, item.relations, signal),
     readRevisionHistory(repository, number, closed, signal),
-    accountRead.then(async account => account && ({
-      viewer: account.viewer,
-      authority: await azureTextAuthority(repository, number, account, true).catch(() => null),
-    })).catch(() => null),
+    accountRead.then(async (account) => {
+      if (!account) return null
+      const workItem = await azureWorkItemAuthority(repository, number, account).catch(() => null)
+      const [authority, statusAuthority] = workItem ? await Promise.all([
+        azureTextAuthority(workItem, true).catch(() => null),
+        azureStatusAuthority(repository, account, workItem, signal, true).catch(() => null),
+      ]) : [null, null]
+      return { viewer: account.viewer, authority, statusAuthority }
+    }).catch(() => null),
   ])
   signal.throwIfAborted()
   // The live timeline starts with all saved revisions. Direct links to older
@@ -519,6 +579,9 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
   return {
     ...issue,
     title: authority?.text.title ?? issue.title,
+    state: account?.statusAuthority?.state ?? issue.state,
+    status: account?.statusAuthority?.status.current ?? issue.status,
+    statusAuthority: account?.statusAuthority ?? null,
     description: htmlBody ? azureText(body, 65_536) : body.slice(0, 65_536),
     editableText: authority?.canEditText ? { ...authority.text, scope: authority.scope } : null,
     htmlBody,

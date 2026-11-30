@@ -124,23 +124,40 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
       if (address.searchParams.get('api-version') !== '7.1-preview.1') return new Response(null, { status: 400 })
       return Response.json({ authorizedUser: { id: viewer, isActive: Boolean(viewer) } })
     }
+    if (address.pathname === '/atlas/Field%20Notes/_apis/wit/workitemtypes/Bug/states'
+      || address.pathname === '/atlas/Field%20Notes/_apis/wit/workitemtypes/Issue/states') {
+      if (address.searchParams.get('api-version') !== '7.1') return new Response(null, { status: 400 })
+      const bug = address.pathname.includes('/Bug/')
+      return Response.json({ value: [
+        { name: 'Doing', category: 'InProgress' }, { name: 'Shipped', category: 'Completed' },
+        { name: bug ? 'Needs follow-up' : 'Queued', category: 'Proposed' },
+        { name: 'Waiting for approval', category: 'Proposed' },
+      ] })
+    }
     if (address.pathname === '/atlas/Field%20Notes/_apis/wit/workitems/42') {
       if (address.searchParams.get('api-version') !== '7.1') return new Response(null, { status: 400 })
       const current = existsSync(fixture.itemState) ? JSON.parse(readFileSync(fixture.itemState, 'utf8')) : {
         rev: 100, id: 42, fields: { 'System.Title': 'Restore field notes', 'System.TeamProject': 'Field Notes',
-          'System.WorkItemType': 'Issue', 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>' },
+          'System.WorkItemType': 'Issue', 'System.State': 'Doing', 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>' },
       }
       if (init?.method !== 'PATCH') {
-        if (existsSync(fixture.itemResponseFailure) && current.rev > 102) throw new Error('Read unavailable after lost reply.')
+        if (existsSync(fixture.itemResponseFailure)) {
+          const revisionBeforeLoss = Number(readFileSync(fixture.itemResponseFailure, 'utf8')) || 102
+          if (current.rev > revisionBeforeLoss) throw new Error('Read unavailable after lost reply.')
+        }
         return Response.json(current)
       }
       if (existsSync(fixture.itemDenied)) return new Response(null, { status: 403 })
       if (new Headers(init.headers).get('content-type') !== 'application/json-patch+json') return new Response(null, { status: 400 })
       const [guard, update, ...extra] = JSON.parse(String(init.body))
-      const allowed = ['/fields/System.Title', '/fields/System.Description', '/fields/Microsoft.VSTS.TCM.ReproSteps']
+      const allowed = ['/fields/System.Title', '/fields/System.Description', '/fields/Microsoft.VSTS.TCM.ReproSteps', '/fields/System.State']
       if (extra.length || guard.op !== 'test' || guard.path !== '/rev' || update.op !== 'add' || !allowed.includes(update.path))
         return new Response(null, { status: 400 })
-      if (address.searchParams.get('validateOnly') === 'true') return Response.json(current)
+      if (update.path === '/fields/System.State') {
+        const choices = ['Doing', 'Shipped', current.fields['System.WorkItemType'] === 'Bug' ? 'Needs follow-up' : 'Queued']
+        if (!choices.includes(update.value)) return new Response(null, { status: 400 })
+      }
+      if (address.searchParams.get('validateOnly') === 'true') return guard.value === current.rev ? Response.json(current) : new Response(null, { status: 400 })
       if (existsSync(fixture.itemRace) && current.rev === 100) {
         current.rev++
         current.fields['System.Title'] = 'Changed while saving'

@@ -351,6 +351,9 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   const [choices, metadata, gitLabText, hostedTriage] = await Promise.all([lookup, metadataRead, gitLabTextRead, triageRead])
   const forgejoAuthority = selected?.tracker === 'forgejo' ? selected.authority : null
   const hostedAuthority = gitLabText ?? forgejoAuthority
+  const azureStatus = selected?.tracker === 'azure-devops' ? selected.statusAuthority : null
+  const editStatusAuthority = azureStatus ?? gitLabText
+  const editStatusMenu = azureStatus ?? forgejoAuthority
   const azureCommentScope = selected?.tracker === 'azure-devops' ? selected.commentScope : null
   const labelChoices = choices?.kind === 'labels' ? choices : null
   const people = choices?.kind === 'assignees' ? choices : null
@@ -388,7 +391,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   const textConflict = textResult === 'stale'
   const textLocked = textResult === 'changed' || textResult === 'denied'
   const metadataEditor = metadataSubmission ? metadataSubmission.editor : metadata?.editor ?? hostedTriage
-    ?? (gitLabText && editMetadata === 'state' ? hostedStatusEditor(gitLabText.status, gitLabText.statusScope) : null)
+    ?? (editMetadata === 'state' && editStatusAuthority ? hostedStatusEditor(editStatusAuthority.status, editStatusAuthority.statusScope) : null)
   const statusEdit = editMetadata === 'state' || metadataSubmission?.kind === 'state'
   const metadataMessage = metadataSubmission?.message
     ?? (selected && query.get('metadataResult') === 'updated' ? 'Issue updated on ' + textForge + '.' : '')
@@ -474,8 +477,9 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     metadataMessage: statusEdit ? '' : metadataMessage,
     metadataUnavailable: Boolean(selected && editMetadata && !statusEdit && !metadataSubmission && !metadataEditor),
     issueStatus: hostedAuthority?.status?.current ?? metadata?.status ?? (selected?.tracker === 'azure-devops' ? selected.status : null) ?? (selected?.state === 'closed' ? 'Closed' : 'Open'),
-    canChangeIssueStatus: Boolean(selected && (hostedAuthority?.status?.choices.length || metadata?.canChangeStatus)),
-    forgejoStatusMenu: forgejoAuthority && !metadataSubmission?.draft ? hostedStatusEditor(forgejoAuthority.status, forgejoAuthority.statusScope) : null,
+    canChangeIssueStatus: Boolean(selected && (hostedAuthority?.status?.choices.length || azureStatus?.status.choices.length || metadata?.canChangeStatus)),
+    issueStatusMenu: !statusEdit && !metadataSubmission?.draft && editStatusMenu
+      ? hostedStatusEditor(editStatusMenu.status, editStatusMenu.statusScope) : null,
     statusEditor: selected && statusEdit ? metadataEditor : null,
     statusDraft: selected && statusEdit ? metadataSubmission?.draft : null,
     statusMessage,
@@ -536,6 +540,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
       return {
         ...row, href: href({ selected: row.sourceKey, issue: row.number }),
         // A Boards list can trail the revision returned in the selected work item.
+        state: current && selected?.tracker === 'azure-devops' ? selected.state : row.state,
         title: current && selected?.tracker === 'azure-devops' ? selected.title : row.title,
         dateLabel: row[scope.sort] ? dates.format(row[scope.sort]) : '',
         current,

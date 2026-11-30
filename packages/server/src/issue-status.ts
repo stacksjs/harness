@@ -102,7 +102,7 @@ export async function writeGitHubIssueStatus(context: Context, chosen: Destinati
 
 export async function saveIssueStatus(plan: IssueStatusPlan, target: string, scope: string, intent: string, fingerprint: string,
   receipts: PullRequestReplyReceipts, trusted: () => boolean, readUpdated: () => Promise<IssueStatusPlan | null>,
-  write: (choice: Destination) => Promise<'denied' | 'refused' | null>): Promise<Result> {
+  write: (choice: Destination) => Promise<'denied' | 'refused' | 'changed' | null>): Promise<Result> {
   const previous = receipts.inspect(intent, fingerprint)
   if (previous === 'confirmed') return 'confirmed'
   if (previous === 'conflict' || !trusted()) return 'changed'
@@ -120,9 +120,9 @@ export async function saveIssueStatus(plan: IssueStatusPlan, target: string, sco
   if (claimed !== 'claimed') return claimed === 'conflict' ? 'changed' : claimed
   try {
     const result = await write(chosen)
-    if (result === 'denied') {
+    if (result === 'denied' || result === 'changed') {
       receipts.reject(intent, fingerprint)
-      return 'denied'
+      return result
     }
     const updated = await readUpdated()
     if (trusted() && updated?.matches(chosen)) {
