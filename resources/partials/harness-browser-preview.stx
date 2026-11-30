@@ -1,7 +1,7 @@
 <section data-workspace-focus tabindex="-1" id="harness-browser-preview" data-browser-pane ref="browserPreviewPaneBox" aria-labelledby="browser-preview-title" hidden :hidden="!browserPreviewOpen()">
   <header :data-element-picker="previewElementPickerAvailable() ? 'true' : 'false'" class="flex gap-1 items-center px-2 py-1">
     <h2 id="browser-preview-title" class="sr-only">Browser</h2>
-    <div data-preview-tabs class="flex-1 min-w-0" role="group" aria-label="Browser tabs">
+    <div data-preview-tabs role="group" aria-label="Browser tabs">
       <template :for="tab in browserPreviewTabs()" :key="tab.id">
         <div data-preview-tab :data-active="activePreviewTab()?.id === tab.id">
           <button type="button" :aria-current="activePreviewTab()?.id === tab.id ? 'page' : null" :data-preview-select="tab.id" :title="previewTabLabel(tab)" @click="selectPreviewTab(tab.id)" class="min-w-0 truncate" :text="previewTabLabel(tab)"></button>
