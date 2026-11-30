@@ -161,7 +161,7 @@ export async function submitIssueReaction(state: HarnessState, query: URLSearchP
   const scope = values.get('scope') ?? ''
   const intent = values.get('intent') ?? ''
   const [kind, content, extra] = (values.get('reaction') ?? '').split(':')
-  if (!reference || reference.tracker === 'azure-devops' || !state.profiles.has(profile) || !issueReactionId.test(subject) || !digest.test(scope) || !intentPattern.test(intent)
+  if (!reference || reference.tracker === 'linear' || reference.tracker === 'azure-devops' || !state.profiles.has(profile) || !issueReactionId.test(subject) || !digest.test(scope) || !intentPattern.test(intent)
     || extra !== undefined || !content || (kind !== 'add' && kind !== 'remove') || !issueReactionEmoji.some(([value]) => value === content)) return null
   if (reference.tracker === 'gitlab' || reference.tracker === 'forgejo') {
     const form = { subject, scope, intent, content: content as IssueReactionContent, desired: kind === 'add' }

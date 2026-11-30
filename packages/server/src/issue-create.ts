@@ -1,5 +1,5 @@
 import type { HarnessState } from '@harness/engine'
-import type { ForgejoIssueRepository, IssueRepository } from './issue-repositories'
+import type { ForgejoIssueRepository, WritableIssueRepository } from './issue-repositories'
 import type { PullRequestReplyReceipts } from './pull-request-reply-receipts'
 import { createHash } from 'node:crypto'
 import { issueRepositoryKey, parseForgejoIssueUrl, parseIssueUrl } from '@harness/contract'
@@ -49,6 +49,7 @@ async function destination(state: HarnessState, query: URLSearchParams, signal: 
       throw new Error('Issue tracker discovery is unavailable.')
     return null
   }
+  if (repository.tracker === 'linear') return null
   const trusted = () => {
     const current = state.workspaces.get(workspaceId)
     return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === workspace.path)
@@ -68,7 +69,7 @@ export async function issueCreationProjects(state: HarnessState, profile: number
   return [...choices.values()].sort((left, right) => left.label.localeCompare(right.label))
 }
 
-function scopeFor(repository: IssueRepository, authority: Authority) {
+function scopeFor(repository: WritableIssueRepository, authority: Authority) {
   const connection = repository.tracker === 'forgejo' ? [repository.base, repository.login] : [repository.tracker === 'github' ? 'github.com' : repository.host]
   return hash([repository.tracker + '-issue-create', ...connection, repository.key, repository.workspace.profileId,
     repository.workspace.id, authority.repoId, authority.viewer])
@@ -131,7 +132,7 @@ function positiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-async function bindAdapter(repository: IssueRepository, signal: AbortSignal): Promise<IssueCreationAdapter> {
+async function bindAdapter(repository: WritableIssueRepository, signal: AbortSignal): Promise<IssueCreationAdapter> {
   if (repository.tracker === 'azure-devops') return bindAzureIssueCreation(repository, signal, pageSize)
   if (repository.tracker === 'gitlab') return bindGitLabIssueCreation(repository, signal, pageSize)
   if (repository.tracker === 'forgejo') {
@@ -201,7 +202,7 @@ export async function issueTemplates(state: HarnessState, query: URLSearchParams
   return { scope, canCreate, canTriage: canCreate && current.canTriage, createType: current.createType, ...choices }
 }
 
-function validateResult(repository: IssueRepository, value: unknown): CreationResult | null {
+function validateResult(repository: WritableIssueRepository, value: unknown): CreationResult | null {
   const issue = value as { key?: unknown, url?: unknown } | null
   if (typeof issue?.key !== 'string' || typeof issue.url !== 'string') return null
   const ref = repository.tracker === 'forgejo' ? parseForgejoIssueUrl(issue.url) : parseIssueUrl(issue.url)

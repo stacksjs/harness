@@ -453,7 +453,7 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
   const selected = reference?.tracker === 'azure-devops' && kind === 'assignees' && submittedChoices.length === 1 && submittedChoices[0] === ''
     ? [] : submittedChoices.sort()
   const operation = values.get('operation') ?? 'save'
-  if (!reference || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
+  if (!reference || reference.tracker === 'linear' || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
     || !scope.startsWith('[') || scope.length > 950_000 || !['save', 'search'].includes(operation)) return null
   const hostedOptions = reference.tracker !== 'github' && kind !== 'state' ? parseHostedTriage(scope, selected, kind, reference.tracker) : null
   const labels = reference.tracker === 'github' && kind === 'labels' ? parseLabelSelection(scope, selected) : null
@@ -479,7 +479,7 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
       ? (await trustedGitHubRepositories(state.workspaces.values(), profile, signal)).get(repositoryKey) : null
     const repository = reference.tracker === 'github' ? (github ? { ...github, tracker: 'github' as const } : null)
       : (await trustedIssueRepositories(state.workspaces.values(), profile, signal)).get(repositoryKey)
-    if (!repository || repository.tracker !== reference.tracker) return finish('changed')
+    if (!repository || repository.tracker === 'linear' || repository.tracker !== reference.tracker) return finish('changed')
     const trusted = () => {
       const current = state.workspaces.get(repository.workspace.id)
       return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === repository.workspace.path)

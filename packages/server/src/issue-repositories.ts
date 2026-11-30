@@ -3,6 +3,7 @@ import type { TeaIssueTarget } from './forgejo-tea'
 import { azureDevOpsIssueProject, gitLabProject, issueReference } from '@harness/contract'
 import { forgejoTeaLogins, forgejoTeaTarget } from './forgejo-tea'
 import { trustedProjectGitRemotes } from './github-workspace-repositories'
+import { linearIssueBindingsFor } from './linear-issues'
 import { repositoryFromRemote } from './prompt-links'
 
 type Target = { key: string, name: string, path: string, workspace: WorkspaceState }
@@ -10,13 +11,17 @@ export type GitHubIssueRepository = Target & { tracker: 'github' }
 export type GitLabIssueRepository = Target & { tracker: 'gitlab', host: string }
 export type ForgejoIssueRepository = Target & TeaIssueTarget & { tracker: 'forgejo' }
 export type AzureDevOpsIssueRepository = Target & { tracker: 'azure-devops', host: 'dev.azure.com', organization: string, project: string }
-export type IssueRepository = GitHubIssueRepository | GitLabIssueRepository | ForgejoIssueRepository | AzureDevOpsIssueRepository
+export type LinearIssueRepository = Target & {
+  tracker: 'linear', host: 'linear.app', organization: string, team: string, credentialFile: string
+}
+export type WritableIssueRepository = GitHubIssueRepository | GitLabIssueRepository | ForgejoIssueRepository | AzureDevOpsIssueRepository
+export type IssueRepository = WritableIssueRepository | LinearIssueRepository
 
 type RemoteProject = { host: string, name: string }
 
 export function issueReferenceForSelection(source: string | null, number: number) {
   const key = source?.toLowerCase() ?? ''
-  const hosted = /^(gitlab|forgejo|azure-devops):([^/]+)\/(.+)$/u.exec(key)
+  const hosted = /^(gitlab|forgejo|azure-devops|linear):([^/]+)\/(.+)$/u.exec(key)
   return issueReference(hosted
     ? { tracker: hosted[1], host: hosted[2], repository: hosted[3], number }
     : { tracker: 'github', repository: key, number })
@@ -127,6 +132,7 @@ export async function trustedIssueProjects(workspaces: Iterable<WorkspaceState>,
         if (!repositories.has(key)) repositories.set(key, { tracker: 'forgejo', key, ...forgejo, path, workspace })
       }
     }
+    for (const binding of linearIssueBindingsFor(workspace)) repositories.set(binding.key, binding)
     return { workspace, repositories, discoveryFailures }
   })
 }

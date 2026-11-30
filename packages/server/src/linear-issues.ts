@@ -1,0 +1,198 @@
+import type { WorkspaceState } from '@harness/engine'
+import type { IssueActivityItem } from './issue-activity'
+import type { LinearIssueRepository } from './issue-repositories'
+import type { IssueRelatedRequest, IssueScope } from './issue-workspace'
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
+import { issueRepositoryKey, linearIssueTeam, parseIssueUrl } from '@harness/contract'
+import { issueActivityCursor } from './issue-activity'
+import { RepositoryPullRequestError } from './repository-pull-request'
+
+const endpoint = 'https://api.linear.app/graphql'
+const dateLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const closedStates = ['completed', 'canceled', 'duplicate']
+const issueFields = `
+  identifier number title url createdAt updatedAt
+  state { name type } team { key }
+  creator { displayName } botActor { name }
+  assignee { email } labels(first: 30) { nodes { name color } }
+`
+const identity = 'organization { urlKey }'
+const issuesQuery = `
+  query HarnessLinearIssues($first: Int!, $after: String, $filter: IssueFilter!, $orderBy: PaginationOrderBy!) {
+    ${identity}
+    issues(first: $first, after: $after, filter: $filter, orderBy: $orderBy) {
+      nodes { ${issueFields} }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+`
+const issueQuery = `
+  query HarnessLinearIssue($id: String!, $before: String) {
+    ${identity}
+    issue(id: $id) {
+      ${issueFields}
+      description
+      comments(last: 20, before: $before, orderBy: createdAt) {
+        nodes { id body createdAt url user { displayName } botActor { name } }
+        pageInfo { hasPreviousPage startCursor }
+      }
+    }
+  }
+`
+type Connection<T> = { nodes?: T[], pageInfo?: { hasNextPage?: boolean, endCursor?: string, hasPreviousPage?: boolean, startCursor?: string } }
+type LinearUser = { displayName?: string, email?: string }
+type LinearComment = { id?: string, body?: string, createdAt?: string, url?: string, user?: LinearUser, botActor?: { name?: string } }
+type LinearIssue = {
+  identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
+  state?: { type?: string, name?: string }, team?: { key?: string }, creator?: LinearUser, botActor?: { name?: string },
+  assignee?: LinearUser, labels?: Connection<{ name?: string, color?: string }>, description?: string, comments?: Connection<LinearComment>,
+}
+
+/** The host binds teams explicitly. Credential files are never sent to clients or loaded into process.env. */
+export function linearIssueBindingsFor(workspace: WorkspaceState): LinearIssueRepository[] {
+  if (!workspace.trusted || workspace.scratch) return []
+  const raw = process.env.HARNESS_LINEAR_TEAMS
+  if (!raw || raw.length > 32_768) return []
+  let bindings: unknown
+  try { bindings = JSON.parse(raw) }
+  catch { return [] }
+  if (!Array.isArray(bindings)) return []
+  const teams = new Map<string, LinearIssueRepository>()
+  for (const value of bindings.slice(0, 100)) {
+    if (!value || value.profileId !== workspace.profileId || value.workspaceId !== workspace.id) continue
+    const team = linearIssueTeam(value.organization, value.team)
+    if (!team || typeof value.credentialFile !== 'string' || !isAbsolute(value.credentialFile) || value.credentialFile.includes('\0')) continue
+    const key = 'linear:linear.app/' + team.repository
+    if (!teams.has(key)) teams.set(key, {
+      tracker: 'linear', host: 'linear.app', organization: team.workspace, team: team.team,
+      name: team.workspace + '/' + team.team, key, path: workspace.path, workspace, credentialFile: value.credentialFile,
+    })
+  }
+  return [...teams.values()]
+}
+
+async function linearQuery<T>(repository: LinearIssueRepository, query: string, variables: Record<string, unknown>, signal: AbortSignal) {
+  const file = await open(repository.credentialFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null)
+  let key = ''
+  if (file) {
+    try {
+      const stat = await file.stat()
+      if (stat.isFile() && stat.size <= 256 && (process.platform === 'win32' || (stat.mode & 0o077) === 0)) {
+        const buffer = Buffer.alloc(257)
+        const { bytesRead } = await file.read(buffer)
+        if (bytesRead <= 256) key = buffer.toString('utf8', 0, bytesRead).trim()
+      }
+    }
+    finally { await file.close() }
+  }
+  if (!key || !/^lin_api_[a-z\d_-]{8,200}$/iu.test(key))
+    throw new RepositoryPullRequestError('Configure the Linear API key on this host to read this team.')
+  const response = await fetch(endpoint, {
+    method: 'POST', redirect: 'error',
+    headers: { Authorization: key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new RepositoryPullRequestError(response.status === 401 || response.status === 403
+      ? 'The Linear account could not read this team.' : 'Linear could not complete this request. Try again.')
+  }
+  const result = await response.json() as { data?: T & { organization?: { urlKey?: unknown } }, errors?: unknown[] }
+  if (!result?.data || result.errors?.length)
+    throw new RepositoryPullRequestError('Linear could not read this team. Check its access and try again.')
+  if (result.data.organization?.urlKey !== repository.organization)
+    throw new RepositoryPullRequestError('The Linear account belongs to a different workspace.')
+  return result.data
+}
+
+function summary(issue: LinearIssue, repository: LinearIssueRepository) {
+  if (!issue || issue.team?.key !== repository.team || typeof issue.title !== 'string' || typeof issue.url !== 'string'
+    || issue.identifier !== repository.team + '-' + issue.number || !issue.state?.type) return null
+  const reference = parseIssueUrl(issue.url)
+  if (reference?.tracker !== 'linear' || issueRepositoryKey(reference) !== repository.key || reference.number !== issue.number) return null
+  const email = issue.assignee?.email
+  return {
+    tracker: 'linear' as const, sourceLabel: 'Linear', sourceKey: repository.key, repository: reference.repository,
+    number: reference.number, identifier: issue.identifier, title: issue.title.slice(0, 512), url: issue.url,
+    state: closedStates.includes(issue.state.type) ? 'closed' as const : 'open' as const,
+    status: issue.state.name || '', created: Date.parse(issue.createdAt ?? '') || 0, updated: Date.parse(issue.updatedAt ?? '') || 0,
+    author: issue.creator?.displayName ?? issue.botActor?.name ?? '',
+    assignees: typeof email === 'string' && /^[\w.+-]+@[\w.-]+$/u.test(email) ? [email] : [],
+    labels: (issue.labels?.nodes ?? []).slice(0, 30).flatMap(label => typeof label?.name === 'string'
+      ? [{ name: label.name, color: /^#[a-f\d]{6}$/iu.test(label.color ?? '') ? label.color!.slice(1) : '' }] : []),
+  }
+}
+
+export async function listLinearIssues(repository: LinearIssueRepository, scope: IssueScope, signal: AbortSignal) {
+  const rows = new Map<number, NonNullable<ReturnType<typeof summary>>>()
+  const needsViewer = scope.involvement || scope.assignee === '@me'
+  const viewer = needsViewer
+    ? await linearQuery<{ viewer?: { id?: string } }>(repository, 'query HarnessLinearViewer { organization { urlKey } viewer { id } }', {}, signal) : null
+  if (needsViewer && !viewer?.viewer?.id) throw new RepositoryPullRequestError('Linear could not identify the host account.')
+  const account = viewer?.viewer?.id
+  const and = scope.labels.map(name => ({ labels: { some: { name: { eqIgnoreCase: name } } } }))
+  const queryNumber = /^(?:([a-z][a-z\d_]*)-|#)?([1-9]\d*)$/iu.exec(scope.search)
+  const number = queryNumber && (!queryNumber[1] || queryNumber[1].toUpperCase() === repository.team) ? Number(queryNumber[2]) : 0
+  const textMatch = { containsIgnoreCase: scope.search }
+  const filter = {
+    team: { key: { eq: repository.team } },
+    ...(scope.state === 'all' ? {} : { state: { type: { [scope.state === 'closed' ? 'in' : 'nin']: closedStates } } }),
+    and: [
+      ...and,
+      ...(scope.involvement === 'assigned' ? [{ assignee: { id: { eq: account } } }] : []),
+      ...(scope.involvement === 'authored' ? [{ creator: { id: { eq: account } } }] : []),
+      ...(scope.involvement === 'mentioned' ? [{ subscribers: { some: { id: { eq: account } } } }] : []),
+      ...(scope.assignee === '@me' ? [{ assignee: { id: { eq: account } } }]
+        : scope.assignee ? [{ assignee: { email: { eqIgnoreCase: scope.assignee } } }] : []),
+    ],
+    ...(scope.search ? { or: [{ title: textMatch }, { description: textMatch },
+      ...(Number.isSafeInteger(number) && number > 0 ? [{ number: { eq: number } }] : [])] } : {}),
+  }
+  const limit = Math.min(1000, scope.page * 20 + 1)
+  let after = ''
+  let partial = false
+  for (let page = 0; page < 20 && rows.size < limit; page++) {
+    const first = Math.min(50, limit - rows.size)
+    const data = await linearQuery<{ issues?: Connection<LinearIssue> }>(repository, issuesQuery, {
+      first, after: after || null, filter, orderBy: scope.sort === 'created' ? 'createdAt' : 'updatedAt',
+    }, signal)
+    if (!Array.isArray(data.issues?.nodes)) throw new RepositoryPullRequestError('Linear did not return issues for this team.')
+    for (const issue of data.issues.nodes.slice(0, first)) {
+      const row = summary(issue, repository)
+      if (row && (scope.state === 'all' || row.state === scope.state)) rows.set(row.number, row)
+    }
+    if (!data.issues.pageInfo?.hasNextPage) break
+    const next = issueActivityCursor(data.issues.pageInfo.endCursor)
+    if (!next || next === after || page === 19 || limit === 1000 && rows.size === limit) {
+      partial = true
+      break
+    }
+    after = next
+  }
+  return { rows: [...rows.values()], partial }
+}
+
+export async function readLinearIssue(repository: LinearIssueRepository, number: number, before: string, signal: AbortSignal) {
+  const data = await linearQuery<{ issue?: LinearIssue }>(repository, issueQuery, { id: repository.team + '-' + number, before: before || null }, signal)
+  const issue = data.issue
+  const row = issue && summary(issue, repository)
+  if (!issue || !row || row.number !== number)
+    throw new RepositoryPullRequestError('This issue is unavailable to the Linear account on this host.')
+  const activity: IssueActivityItem[] = (issue.comments?.nodes ?? []).slice(0, 20).flatMap(comment => {
+    if (!comment || typeof comment.id !== 'string' || !/^[a-f\d-]{36}$/iu.test(comment.id) || typeof comment.body !== 'string') return []
+    const time = Date.parse(comment.createdAt ?? '')
+    return [{ kind: 'comment' as const, id: comment.id, body: comment.body.slice(0, 32_768),
+      dateLabel: Number.isFinite(time) ? dateLabel.format(time) : '',
+      author: comment.user?.displayName ?? comment.botActor?.name ?? '',
+      url: row.url + '#comment-' + comment.id }]
+  })
+  return {
+    ...row, dateLabel: row.created ? dateLabel.format(row.created) : '', description: issue.description?.slice(0, 65_536) ?? '',
+    activity, reactions: null, activityAvailable: Array.isArray(issue.comments?.nodes), activityDegraded: false,
+    commentTotal: activity.length, olderActivity: issue.comments?.pageInfo?.hasPreviousPage ? issueActivityCursor(issue.comments.pageInfo.startCursor) : '',
+    newerActivity: '', commentPage: 0, moreComments: false, relatedRequests: [] as IssueRelatedRequest[],
+  }
+}

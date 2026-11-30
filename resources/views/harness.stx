@@ -515,7 +515,7 @@ defineClientPayload({
       <nav data-thread-issues aria-label="Linked issues" hidden :hidden="!threadIssues().length">
         <span>Issues</span>
         <template :for="(issue, index) in threadIssues()">
-          <a :href="issueHref(issue)" :text="issue.repository + '#' + issue.number" :target="projectCloneAllowed ? null : '_blank'" rel="noreferrer"></a>
+          <a :href="issueHref(issue)" :text="issueLabel(issue)" :target="projectCloneAllowed ? null : '_blank'" rel="noreferrer"></a>
         </template>
       </nav>
     @endif
@@ -664,7 +664,7 @@ defineClientPayload({
     @if(canCompose)
     <form data-workspace-focus data-composer :data-steer-ready="canSteer()" :data-session-online="sessionOnline()" @if(initialInputs.length || initialNavigation.archivedAt || (initialFork && initialFork.state !== 'ready'))hidden@endif :hidden="Boolean(terminalKeyboardViewport() || inputRequest() || threadNavigation().archivedAt || forkStatus() !== 'ready')" @submit.prevent="submitComposerPrompt()" @dragover="composerDragOver" @drop="composerFileActions()?.drop($event)" class="grid gap-2 items-end shrink-0">
       <div data-draft-issue hidden :hidden="!draftIssue()">
-        <a :href="issueHref(draftIssue())" :text="draftIssue() ? draftIssue().repository + '#' + draftIssue().number : ''"></a>
+        <a :href="issueHref(draftIssue())" :text="issueLabel(draftIssue())"></a>
         <button type="button" @click="removeDraftIssue" :disabled="startPending()" aria-label="Remove issue link" class="harness-icon-button">
           <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
         </button>
@@ -7598,6 +7598,13 @@ defineClientPayload({
   function draftIssue() {
     const issue = composerDraft()?.issue
     return !sessionId && draftProject && issue && draftToolsReady() ? composerDraftTools.issueReference(issue) : null
+  }
+
+  function issueLabel(issue) {
+    if (!issue) return ''
+    return issue.tracker === 'linear'
+      ? issue.repository.split('/')[1].toUpperCase() + '-' + issue.number
+      : issue.repository + '#' + issue.number
   }
 
   function issueHref(issue) {

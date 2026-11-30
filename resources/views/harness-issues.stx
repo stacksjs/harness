@@ -409,7 +409,7 @@ function closeIssueFilters(event) {
                 <span data-issue-state="{{ row.state }}">@if(row.state === 'open')Open@else Closed@endif</span>
                 <span data-issue-row-name>
                   <strong>{{ row.title }}</strong>
-                  <span>{{ row.repository }} #{{ row.number }}@if(row.tracker !== 'github') · {{ row.sourceLabel }}@endif@if(row.author) · {{ row.author }}@endif</span>
+                  <span>@if(row.tracker === 'linear'){{ row.identifier }}@else{{ row.repository }} #{{ row.number }}@endif@if(row.tracker !== 'github') · {{ row.sourceLabel }}@endif@if(row.author) · {{ row.author }}@endif</span>
                 </span>
                 @if(row.dateLabel)<span data-issue-date aria-label="{{ datePurpose }} {{ row.dateLabel }}">{{ row.dateLabel }}</span>@endif
               </a>
@@ -434,7 +434,7 @@ function closeIssueFilters(event) {
         </a>
         @if(selected)
           <header data-issue-detail-heading>
-            <p>{{ selected.repository }} #{{ selected.number }}@if(selected.tracker !== 'github') · {{ selected.sourceLabel }}@endif</p>
+            <p>@if(selected.tracker === 'linear'){{ selected.identifier }}@else{{ selected.repository }} #{{ selected.number }}@endif@if(selected.tracker !== 'github') · {{ selected.sourceLabel }}@endif</p>
             <div data-issue-field-header>
               <h2 id="issue-title" tabindex="-1">{{ selected.title }}</h2>
               @if(canEditText && !textDraft)
@@ -593,14 +593,14 @@ function closeIssueFilters(event) {
             </section>
           @endif
           <section data-issue-comments aria-labelledby="issue-comments">
-            <h3 id="issue-comments" tabindex="-1">Activity@if(selected.commentTotal) ({{ selected.commentTotal }})@endif</h3>
+            <h3 id="issue-comments" tabindex="-1">Activity@if(selected.commentTotal && selected.tracker !== 'linear') ({{ selected.commentTotal }})@endif</h3>
             @if(olderActivityHref || olderCommentsHref)
               <nav data-issue-pages aria-label="Earlier activity">
                 @if(olderActivityHref && selected.tracker === 'azure-devops')
                   <a data-issue-button href="{{ olderActivityHref }}" @click="loadOlderAzureComments">Load older comments</a>
                   <p data-issue-activity-status role="status" hidden></p>
                 @elseif(olderActivityHref)
-                  <a data-issue-button href="{{ olderActivityHref }}">Older activity</a>
+                  <a data-issue-button href="{{ olderActivityHref }}">@if(selected.tracker === 'linear')Older comments@else Older activity@endif</a>
                 @endif
                 @if(olderCommentsHref)<a data-issue-button href="{{ olderCommentsHref }}">Older comments</a>@endif
               </nav>
@@ -630,7 +630,7 @@ function closeIssueFilters(event) {
             </div>
             @if(newerActivityHref || newerCommentsHref)
               <nav data-issue-pages aria-label="Later activity">
-                @if(newerActivityHref)<a data-issue-button href="{{ newerActivityHref }}">@if(selected.tracker === 'azure-devops')Latest comments@else Newer activity@endif</a>@endif
+                @if(newerActivityHref)<a data-issue-button href="{{ newerActivityHref }}">@if(selected.tracker === 'azure-devops' || selected.tracker === 'linear')Latest comments@else Newer activity@endif</a>@endif
                 @if(newerCommentsHref)<a data-issue-button href="{{ newerCommentsHref }}">Newer comments</a>@endif
               </nav>
             @endif
@@ -638,7 +638,7 @@ function closeIssueFilters(event) {
               <p class="text-neutral-600 text-sm dark:text-neutral-400">{{ commentBlocked }}</p>
             @endif
           </section>
-          @if(selected.tracker !== 'azure-devops' || commentScope || commentText)
+          @if(selected.tracker !== 'linear' && (selected.tracker !== 'azure-devops' || commentScope || commentText))
             @include('../partials/harness-issue-comment-composer')
           @endif
         @else

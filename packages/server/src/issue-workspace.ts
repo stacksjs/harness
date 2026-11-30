@@ -12,6 +12,7 @@ import { azureText, listAzureDevOpsIssues, readAzureDevOpsIssue, readAzureDevOps
 import { listForgejoIssues, readForgejoIssue } from './forgejo-issues'
 import { readForgejoIssueReactions } from './forgejo-issue-reactions'
 import { readGitLabIssueReactions } from './gitlab-issue-reactions'
+import { listLinearIssues, readLinearIssue } from './linear-issues'
 import { gitLabIssueUsername, listGitLabIssues, readGitLabIssue, readGitLabIssueText } from './gitlab-issues'
 import type { IssueRepository } from './issue-repositories'
 import { issueReferenceForSelection, mergeIssueRepositories, trustedIssueProjects, trustedIssueRepositories } from './issue-repositories'
@@ -88,7 +89,7 @@ function issueRow(value: unknown, repository: string) {
   }
 }
 
-const issueForge = { 'azure-devops': 'Azure DevOps', github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' } as const
+const issueForge = { 'azure-devops': 'Azure DevOps', github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo', linear: 'Linear' } as const
 
 function issueError(error: unknown, tracker: IssueRepository['tracker']): string {
   return error instanceof RepositoryPullRequestError ? error.message : issueForge[tracker] + ' did not respond. Try again.'
@@ -281,6 +282,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
           activity: issue.activity.map(item => ({ ...item, reactions: reactions.comments.get(Number(item.id)) })) }
       })
     : selection.tracker === 'azure-devops' ? readAzureDevOpsIssue(selection, number, activityBefore, signal)
+    : selection.tracker === 'linear' ? readLinearIssue(selection, number, activityBefore, signal)
     : selection.tracker === 'forgejo' ? readForgejoIssue(selection, number, requestedComments, signal, positiveInteger(query.get('commentFocus')))
       .then(async (issue) => {
         if (!issue.authority) return issue
@@ -306,11 +308,12 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   const targets = [...includedRepositories].flatMap(([key, repo]) =>
     !hidden.has(key) && (!repository || key === repository.key) ? [repo] : [])
   const findLabel = (query.get('findLabel') ?? '').slice(0, 100).replace(/\p{Cc}/gu, '').trim()
-  const filterTargets = targets.filter(target => target.tracker !== 'azure-devops')
+  const filterTargets = targets.filter(target => target.tracker !== 'azure-devops' && target.tracker !== 'linear')
   const lookup = findAssignee ? readRepositoryFilterChoices(filterTargets, { kind: 'assignees', search: findAssignee }, signal)
     : query.has('findLabels') && findLabel ? readRepositoryFilterChoices(filterTargets, { kind: 'labels', search: findLabel }, signal) : null
   const rows: (NonNullable<ReturnType<typeof issueRow>> | Awaited<ReturnType<typeof listGitLabIssues>>['rows'][number]
-    | Awaited<ReturnType<typeof listForgejoIssues>>['rows'][number] | Awaited<ReturnType<typeof listAzureDevOpsIssues>>['rows'][number])[] = []
+    | Awaited<ReturnType<typeof listForgejoIssues>>['rows'][number] | Awaited<ReturnType<typeof listAzureDevOpsIssues>>['rows'][number]
+    | Awaited<ReturnType<typeof listLinearIssues>>['rows'][number])[] = []
   const discoveryFailures = new Set(projects.filter(project => !hiddenProjects.has(project.workspace.id))
     .flatMap(project => [...project.discoveryFailures]))
   const failures: { repository: string, reason: string }[] = [...discoveryFailures].map(tracker => ({
@@ -323,7 +326,8 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     const batch = targets.slice(offset, offset + 4)
     const outcomes = await Promise.allSettled(batch.map(target => target.tracker === 'gitlab' ? listGitLabIssues(target, scope, signal)
       : target.tracker === 'forgejo' ? listForgejoIssues(target, scope, signal)
-      : target.tracker === 'azure-devops' ? listAzureDevOpsIssues(target, scope, signal) : repositoryIssues(target, scope, signal)))
+      : target.tracker === 'azure-devops' ? listAzureDevOpsIssues(target, scope, signal)
+      : target.tracker === 'linear' ? listLinearIssues(target, scope, signal) : repositoryIssues(target, scope, signal)))
     outcomes.forEach((outcome, index) => {
       if (outcome.status === 'fulfilled') {
         rows.push(...outcome.value.rows)
@@ -481,7 +485,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     metadataDraft: selected && !statusEdit ? metadataSubmission?.draft : null,
     metadataMessage: statusEdit ? '' : metadataMessage,
     metadataUnavailable: Boolean(selected && editMetadata && !statusEdit && !metadataSubmission && !metadataEditor),
-    issueStatus: hostedAuthority?.status?.current ?? metadata?.status ?? (selected?.tracker === 'azure-devops' ? selected.status : null) ?? (selected?.state === 'closed' ? 'Closed' : 'Open'),
+    issueStatus: hostedAuthority?.status?.current ?? metadata?.status ?? (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear' ? selected.status : null) ?? (selected?.state === 'closed' ? 'Closed' : 'Open'),
     canChangeIssueStatus: Boolean(selected && (hostedAuthority?.status?.choices.length || azureStatus?.status.choices.length || metadata?.canChangeStatus)),
     issueStatusMenu: editMetadata !== 'state' && !metadataSubmission?.draft && editStatusMenu
       ? hostedStatusEditor(editStatusMenu.status, editStatusMenu.statusScope) : null,
@@ -525,7 +529,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     issueReactions: selected?.reactions ?? null,
     olderActivityHref: selected?.olderActivity ? href({ ...selectedScope, activityBefore: selected.olderActivity }) + '#issue-comments' : '',
     newerActivityHref: selected?.newerActivity ? href({ ...selectedScope, activityAfter: selected.newerActivity }) + '#issue-comments'
-      : selected?.tracker === 'azure-devops' && activityBefore ? href(selectedScope) + '#issue-comments' : '',
+      : (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear') && activityBefore ? href(selectedScope) + '#issue-comments' : '',
     issueThreadAction: selected ? href(selectedScope).replace('/issues?', '/issues/threads?') : '',
     retryHref: href({
       ...(selectionUnavailable ? { selected: selectionName, issue: number } : selectedScope),
