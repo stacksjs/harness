@@ -3322,6 +3322,78 @@ describe('checkpoint and revert', () => {
     }, 45_000)
   }
 
+  it.skipIf(process.platform === 'win32')('settles a turn only after both isolated repository commits finish', async () => {
+    const project = join(dir, 'project')
+    const keys = ['api', 'web']
+    const gate = join(dir, 'finish-turn-commits')
+    const started = keys.map(key => join(dir, key + '-commit-started'))
+    const shellPath = (path: string) => "'" + path.replaceAll("'", "'\\''") + "'"
+    const git = (cwd: string, ...args: string[]) => {
+      const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
+      if (result.status !== 0) throw new Error(result.stderr)
+      return result.stdout.trim()
+    }
+    for (const [index, key] of keys.entries()) {
+      const path = join(project, key)
+      mkdirSync(path, { recursive: true })
+      git(path, 'init', '-qb', 'main')
+      writeFileSync(join(path, 'shared.txt'), 'Original file\n')
+      git(path, 'add', 'shared.txt')
+      git(path, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base')
+      const hooks = join(path, '.git', 'harness-test-hooks')
+      mkdirSync(hooks)
+      writeFileSync(join(hooks, 'pre-commit'), `#!/bin/sh
+touch ${shellPath(started[index]!)}
+attempt=0
+while [ ! -f ${shellPath(gate)} ]; do
+  attempt=$((attempt+1))
+  [ "$attempt" -lt 800 ] || exit 1
+  sleep 0.05
+done
+`, { mode: 0o755 })
+      git(path, 'config', 'core.hooksPath', hooks)
+    }
+    const driver: Driver = {
+      kind: 'claude',
+      async probe() { return { status: 'ready' } },
+      async create({ workspacePath }) {
+        return {
+          async *startTurn() {
+            for (const key of keys) writeFileSync(join(workspacePath, key, 'shared.txt'), `Changed in ${key}\n`)
+            yield { type: 'assistant-delta', text: 'Updated both repositories.' }
+            yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+          },
+          async interrupt() {}, async stop() {},
+        }
+      },
+    }
+    harness = await serve({ port, databasePath: join(dir, 'test.sqlite'), resolveDriver: () => driver })
+    const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    const { sessionId } = await bootstrap(client, project, true, { repositories: keys })
+    client.send({ t: 'dispatch', envelope: { id: 'repo-commit-turn', at: 5, command: { type: 'session.turn.start', sessionId, text: 'Edit both' } } })
+    let startedTogether = false
+    try {
+      const deadline = Date.now() + 20_000
+      while (!started.every(path => existsSync(path)) && Date.now() < deadline) await Bun.sleep(20)
+      startedTogether = started.every(path => existsSync(path))
+      expect(client.payloads('turn.completed')).toHaveLength(0)
+    }
+    finally { writeFileSync(gate, '') }
+    const completed = await client.waitFor('turn.completed', 30_000)
+    expect(completed).toBeTruthy()
+    expect(startedTogether).toBe(true)
+    const session = harness.engine.current.sessions.get(sessionId)!
+    expect(session.checkpoints.find(point => point.kind === 'turn-end')?.repositories?.map(repo => repo.key).sort()).toEqual(keys)
+    const checkouts = session.combinedWorktree?.checkouts ?? []
+    expect(checkouts).toHaveLength(2)
+    for (const checkout of checkouts) {
+      expect(git(checkout.path, 'log', '-1', '--format=%s')).toBe(`harness: turn ${completed.turnId}`)
+      expect(git(checkout.path, 'diff', '--cached', '--name-only')).toBe('')
+      expect(readFileSync(join(checkout.repository, 'shared.txt'), 'utf8')).toBe('Original file\n')
+    }
+    client.close()
+  }, 65_000)
+
   it('runs a turn in a workspace that is not a repository', async () => {
     // Checkpointing is best-effort. A plain directory must not stop a turn.
     const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])

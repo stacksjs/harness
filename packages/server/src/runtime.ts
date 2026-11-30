@@ -937,9 +937,13 @@ export class ProviderRuntime {
       await worktree.commitTurn(session.worktreePath, `harness: turn ${turnId}`)
       return
     }
-    for (const checkout of combined.checkouts) {
-      if (await openCombinedRepository(combined, checkout))
-        await worktree.commitTurn(checkout.path, `harness: turn ${turnId}`, nestedWorktrees(combined, checkout))
+    // Each checkout has its own index. Wait for every commit before taking the
+    // end checkpoints, including when a repository or its hook fails.
+    for (let offset = 0; offset < combined.checkouts.length; offset += 4) {
+      await Promise.allSettled(combined.checkouts.slice(offset, offset + 4).map(async (checkout) => {
+        const path = await openCombinedRepository(combined, checkout)
+        if (path) await worktree.commitTurn(path, `harness: turn ${turnId}`, nestedWorktrees(combined, checkout))
+      }))
     }
   }
 
