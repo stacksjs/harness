@@ -8,7 +8,7 @@ import type { IssueCommentSubmission } from './issue-comment'
 import type { IssueTextSubmission } from './issue-text'
 import type { IssueMetadataEditor, IssueMetadataForm, IssueMetadataKind } from './issue-metadata'
 import type { IssueReactionForm } from './issue-reactions'
-import { listAzureDevOpsIssues, readAzureDevOpsIssue, readAzureDevOpsOlderComments } from './azure-devops-issues'
+import { azureText, listAzureDevOpsIssues, readAzureDevOpsIssue, readAzureDevOpsOlderComments } from './azure-devops-issues'
 import { listForgejoIssues, readForgejoIssue } from './forgejo-issues'
 import { readForgejoIssueReactions } from './forgejo-issue-reactions'
 import { readGitLabIssueReactions } from './gitlab-issue-reactions'
@@ -373,13 +373,17 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   }
   const metadataFields = selected ? Object.fromEntries(savedViewDetail) : {}
   const metadataHref = selected ? href(metadataFields) : ''
-  const editableText = hostedAuthority?.canEditText && hostedAuthority.text
-    ? { ...hostedAuthority.text, scope: hostedAuthority.scope } : metadata?.editableText
+  const editableText = selected?.tracker === 'azure-devops' ? selected.editableText
+    : hostedAuthority?.canEditText && hostedAuthority.text
+      ? { ...hostedAuthority.text, scope: hostedAuthority.scope } : metadata?.editableText
   const textForge = issueForge[selection?.tracker ?? 'github']
   const textDraft = textSubmission?.draft
     ?? (editText && editableText ? createIssueTextDraft(editText, editableText.scope, editableText[editText]) : null)
   const textResult = textSubmission?.result
   const textPreview = textResult === 'preview'
+  const textHtml = Boolean(textDraft?.field === 'body' && selected?.tracker === 'azure-devops' && selected.htmlBody)
+  const textPreviewValue = !textPreview ? undefined : textHtml
+    ? azureText(textDraft?.text, 65_536) : textDraft?.text
   const textPending = textResult === 'pending'
   const textConflict = textResult === 'stale'
   const textLocked = textResult === 'changed' || textResult === 'denied'
@@ -493,6 +497,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     canEditText: Boolean(selected && (metadata?.canEditText || editableText)),
     textForge,
     textDraft, textPreview, textPending, textConflict, textLocked,
+    textHtml, textPreviewValue,
     textLimit: textDraft ? issueTextLimits[textDraft.field] : 0,
     textTitle: textDraft?.field === 'title' ? 'Issue title' : 'Description',
     currentText: textSubmission?.current ?? '',
@@ -526,11 +531,16 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     newerCommentsHref: selected?.tracker === 'gitlab'
       ? commentPage > 1 ? href({ ...selectedScope, comments: commentPage - 1 }) + '#issue-comments' : ''
       : selected?.moreComments && commentPage < 10_000 ? href({ ...selectedScope, comments: commentPage + 1 }) : '',
-    rows: rows.sort((a, b) => b[scope.sort] - a[scope.sort]).slice(pageEnd - pageSize, pageEnd).map(row => ({
-      ...row, href: href({ selected: row.sourceKey, issue: row.number }),
-      dateLabel: row[scope.sort] ? dates.format(row[scope.sort]) : '',
-      current: row.sourceKey === selected?.sourceKey && row.number === selected.number,
-    })),
+    rows: rows.sort((a, b) => b[scope.sort] - a[scope.sort]).slice(pageEnd - pageSize, pageEnd).map((row) => {
+      const current = row.sourceKey === selected?.sourceKey && row.number === selected.number
+      return {
+        ...row, href: href({ selected: row.sourceKey, issue: row.number }),
+        // A Boards list can trail the revision returned in the selected work item.
+        title: current && selected?.tracker === 'azure-devops' ? selected.title : row.title,
+        dateLabel: row[scope.sort] ? dates.format(row[scope.sort]) : '',
+        current,
+      }
+    }),
   }
 }
 
@@ -546,5 +556,5 @@ export function renderIssueActivityMarkdown(html: string, items: IssueActivityIt
 
 export function renderIssueMarkdown(html: string, view: Awaited<ReturnType<typeof issueWorkspace>>) {
   if (!view.selected) return html
-  return renderIssueActivityMarkdown(html, view.selected.activity, view.selected.description, view.textPreview ? view.textDraft?.text : undefined)
+  return renderIssueActivityMarkdown(html, view.selected.activity, view.selected.description, view.textPreviewValue)
 }

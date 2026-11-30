@@ -20,11 +20,13 @@
     <input id="issue-text-input" name="text" value="{{ textDraft.text }}" maxlength="{{ textLimit }}" required
       @if(textLocked || textPending) readonly @endif>
   @else
+    @if(textHtml)<p id="issue-text-format">This field uses HTML. Preview shows its text.</p>@endif
     <textarea id="issue-text-input" name="text" rows="6" maxlength="{{ textLimit }}"
+      @if(textHtml) aria-describedby="issue-text-format" @endif
       @if(textPreview) hidden @endif @if(textLocked || textPending) readonly @endif>{{ textDraft.text }}</textarea>
     @if(textPreview)
-      <div data-issue-text-preview data-issue-markdown="preview" class="transcript-markdown" aria-label="Markdown preview">
-        @if(!textDraft.text.trim())Nothing to preview.@endif
+      <div data-issue-text-preview data-issue-markdown="preview" class="transcript-markdown" aria-label="{{ textHtml ? 'Description preview' : 'Markdown preview' }}">
+        @if(!textPreviewValue?.trim())Nothing to preview.@endif
       </div>
     @endif
   @endif

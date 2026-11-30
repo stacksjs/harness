@@ -7,6 +7,10 @@ export function fixtureAzureCli(bin: string, directory: string) {
   const commentState = join(directory, 'azure-comments.json')
   const commentResponseFailure = join(directory, 'azure-comment-response-lost')
   const commentDenied = join(directory, 'azure-comment-denied')
+  const itemState = join(directory, 'azure-work-item.json')
+  const itemDenied = join(directory, 'azure-item-denied')
+  const itemRace = join(directory, 'azure-item-race')
+  const itemResponseFailure = join(directory, 'azure-item-response-lost')
   const viewerState = join(directory, 'azure-viewer')
   writeFileSync(join(bin, 'az'), `#!/usr/bin/env bun
 import { existsSync, readFileSync } from 'node:fs'
@@ -35,7 +39,10 @@ const workItem = (id, project = 'Field Notes') => ({ id, relations: [{ rel: 'Art
 } })
 if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
   const id = Number(opt('--id'))
-  output(workItem(id, id === 99 ? 'Other Project' : 'Field Notes'))
+  const item = workItem(id, id === 99 ? 'Other Project' : 'Field Notes')
+  const persisted = ${JSON.stringify(itemState)}
+  const edited = id === 42 && existsSync(persisted) ? JSON.parse(readFileSync(persisted, 'utf8')) : null
+  output(edited ? { ...item, ...edited, fields: { ...item.fields, ...edited.fields } } : item)
 } else if (argv[0] === 'repos' && argv.slice(1, 3).join(' ') === 'pr show' && opt('--id') === '14') {
   output({ pullRequestId: 14, title: 'Preserve the field draft', status: 'completed',
     repository: { name: 'Notebook', id: pullRepo, project: { name: 'Field Notes', id: pullProject } } })
@@ -98,7 +105,7 @@ if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
   }
 } else fail()
 `, { mode: 0o700 })
-  return { azureFailure, historyFailure, commentState, commentResponseFailure, commentDenied, viewerState }
+  return { azureFailure, historyFailure, commentState, commentResponseFailure, commentDenied, viewerState, itemState, itemDenied, itemRace, itemResponseFailure }
 }
 
 export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAzureCli>, usePat = false) {
@@ -116,6 +123,35 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
     if (address.pathname === '/atlas/_apis/connectionData') {
       if (address.searchParams.get('api-version') !== '7.1-preview.1') return new Response(null, { status: 400 })
       return Response.json({ authorizedUser: { id: viewer, isActive: Boolean(viewer) } })
+    }
+    if (address.pathname === '/atlas/Field%20Notes/_apis/wit/workitems/42') {
+      if (address.searchParams.get('api-version') !== '7.1') return new Response(null, { status: 400 })
+      const current = existsSync(fixture.itemState) ? JSON.parse(readFileSync(fixture.itemState, 'utf8')) : {
+        rev: 100, id: 42, fields: { 'System.Title': 'Restore field notes', 'System.TeamProject': 'Field Notes',
+          'System.WorkItemType': 'Issue', 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>' },
+      }
+      if (init?.method !== 'PATCH') {
+        if (existsSync(fixture.itemResponseFailure) && current.rev > 102) throw new Error('Read unavailable after lost reply.')
+        return Response.json(current)
+      }
+      if (existsSync(fixture.itemDenied)) return new Response(null, { status: 403 })
+      if (new Headers(init.headers).get('content-type') !== 'application/json-patch+json') return new Response(null, { status: 400 })
+      const [guard, update, ...extra] = JSON.parse(String(init.body))
+      const allowed = ['/fields/System.Title', '/fields/System.Description', '/fields/Microsoft.VSTS.TCM.ReproSteps']
+      if (extra.length || guard.op !== 'test' || guard.path !== '/rev' || update.op !== 'add' || !allowed.includes(update.path))
+        return new Response(null, { status: 400 })
+      if (address.searchParams.get('validateOnly') === 'true') return Response.json(current)
+      if (existsSync(fixture.itemRace) && current.rev === 100) {
+        current.rev++
+        current.fields['System.Title'] = 'Changed while saving'
+        writeFileSync(fixture.itemState, JSON.stringify(current))
+      }
+      if (guard.value !== current.rev) return new Response(null, { status: 400 })
+      current.fields[update.path.slice('/fields/'.length)] = update.value
+      current.rev++
+      writeFileSync(fixture.itemState, JSON.stringify(current))
+      if (existsSync(fixture.itemResponseFailure)) throw new Error('Fixture connection closed after saving the work item.')
+      return Response.json(current)
     }
     if (address.pathname !== '/atlas/Field%20Notes/_apis/wit/workItems/42/comments'
       || address.searchParams.get('api-version') !== '7.1-preview.4') return new Response(null, { status: 404 })

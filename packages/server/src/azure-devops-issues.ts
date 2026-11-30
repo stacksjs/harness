@@ -20,7 +20,8 @@ let markdown: InstanceType<typeof MarkdownIt> | undefined
 const guid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu
 const wiqlLiteral = (value: string) => "'" + value.replaceAll("'", "''") + "'"
 
-type RawItem = { id?: unknown, fields?: Record<string, unknown> }
+type RawItem = { id?: unknown, rev?: unknown, fields?: Record<string, unknown>, multilineFieldsFormat?: unknown }
+type AzureTextField = 'title' | 'body'
 type TimedActivity = IssueActivityItem & { at: number }
 type Comment = { id?: number, workItemId?: number, text?: string, format?: string, createdDate?: string, createdBy?: unknown, isDeleted?: boolean }
 
@@ -168,7 +169,7 @@ export async function listAzureDevOpsIssues(repository: AzureDevOpsIssueReposito
   return { rows, partial }
 }
 
-function azureText(source: unknown, limit: number) {
+export function azureText(source: unknown, limit: number) {
   if (typeof source !== 'string') return ''
   const html = source.slice(0, limit)
   const withoutRawText = new HTMLRewriter().on('script, style, template', { element(node) { node.remove() } }).transform(html)
@@ -299,7 +300,7 @@ async function readWorkItem(repository: AzureDevOpsIssueRepository, number: numb
   if (item?.id !== number || typeof fields?.['System.TeamProject'] !== 'string'
     || fields['System.TeamProject'].toLowerCase() !== repository.project.toLowerCase())
     throw new RepositoryPullRequestError('This work item is unavailable in the selected Azure DevOps project.')
-  return { fields, relations: item.relations }
+  return { fields, relations: item.relations, multilineFieldsFormat: item.multilineFieldsFormat }
 }
 
 async function commentPage(repository: AzureDevOpsIssueRepository, number: number, continuation: string, signal: AbortSignal) {
@@ -339,7 +340,7 @@ async function readDiscussion(repository: AzureDevOpsIssueRepository, number: nu
   return { items, available, upper, lower: more ? oldest : 0, older: more ? 'az-' + oldest + ':' + more : '' }
 }
 
-async function azureCommentAccount(repository: AzureDevOpsIssueRepository, signal: AbortSignal) {
+async function azureIssueAccount(repository: AzureDevOpsIssueRepository, signal: AbortSignal) {
   // Keep identity, write and recovery requests on one credential. Azure CLI's
   // DevOps extension can't discover the organization connectionData endpoint.
   const pat = process.env.AZURE_DEVOPS_EXT_PAT
@@ -348,9 +349,10 @@ async function azureCommentAccount(repository: AzureDevOpsIssueRepository, signa
   if (!pat && (typeof token !== 'string' || !token)) return null
   const authorization = pat ? 'Basic ' + Buffer.from(':' + pat).toString('base64') : 'Bearer ' + token
   const organization = 'https://dev.azure.com/' + repository.organization
-  const request = (route: string, body?: object) => fetch(organization + route, {
-    method: body ? 'POST' : 'GET',
-    headers: { authorization, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
+  const request = (route: string, body?: object, method = body ? 'POST' : 'GET') => fetch(organization + route, {
+    method,
+    headers: { authorization, accept: 'application/json',
+      ...(body ? { 'content-type': method === 'PATCH' ? 'application/json-patch+json' : 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -372,7 +374,7 @@ function azureCommentScope(repository: AzureDevOpsIssueRepository, number: numbe
 }
 
 export async function azureDevOpsIssueCommentWriter(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
-  const [account] = await Promise.all([azureCommentAccount(repository, signal), readWorkItem(repository, number, signal)])
+  const [account] = await Promise.all([azureIssueAccount(repository, signal), readWorkItem(repository, number, signal)])
   if (!account) return null
   const { viewer, request } = account
   const scope = azureCommentScope(repository, number, viewer)
@@ -410,6 +412,73 @@ export async function azureDevOpsIssueCommentWriter(repository: AzureDevOpsIssue
   }
 }
 
+function azureBody(fields: Record<string, unknown>, formats: unknown) {
+  const desc = fields['System.Description']
+  const repro = fields['Microsoft.VSTS.TCM.ReproSteps']
+  const type = fields['System.WorkItemType']
+  const field = !(typeof desc === 'string' && desc.trim())
+    && ((typeof type === 'string' && type.toLowerCase() === 'bug') || (typeof repro === 'string' && repro.trim()))
+    ? 'Microsoft.VSTS.TCM.ReproSteps' : 'System.Description'
+  const value = fields[field]
+  const format = record(formats)?.[field]
+  return { field, value: typeof value === 'string' ? value.replace(/\r\n?/gu, '\n') : '',
+    html: !(typeof format === 'string' && format.toLowerCase() === 'markdown') }
+}
+
+type AzureIssueAccount = NonNullable<Awaited<ReturnType<typeof azureIssueAccount>>>
+
+async function azureTextAuthority(repository: AzureDevOpsIssueRepository, number: number, account: AzureIssueAccount, checkPermission: boolean) {
+  const route = '/' + encodeURIComponent(repository.project) + '/_apis/wit/workitems/' + number + '?api-version=7.1'
+  const response = await account.request(route)
+  if (!response.ok) return null
+  const item = await response.json() as RawItem | null
+  const fields = item?.fields
+  const project = fields?.['System.TeamProject']
+  const title = fields?.['System.Title']
+  if (!item || item.id !== number || !positive(item.rev) || !fields
+    || typeof title !== 'string' || typeof project !== 'string' || project.toLowerCase() !== repository.project.toLowerCase()) return null
+  const body = azureBody(fields, item.multilineFieldsFormat)
+  const guard = { op: 'test', path: '/rev', value: item.rev }
+  const patch = (field: string, value: string, validateOnly = false) => account.request(
+    route + (validateOnly ? '&validateOnly=true' : ''),
+    [guard, { op: 'add', path: '/fields/' + field, value }], 'PATCH',
+  )
+  const scope = createHash('sha256').update(JSON.stringify([
+    'azure-issue-text', repository.workspace.profileId, repository.workspace.id, repository.path, repository.key,
+    number, account.viewer, body.field, body.html,
+  ])).digest('hex')
+  const canEditText = !checkPermission || (await patch('System.Title', title, true).catch(() => null))?.ok === true
+
+  return {
+    text: { title, body: body.value }, scope, canEditText, htmlBody: body.html,
+    async write(field: AzureTextField, value: string) {
+      const path = field === 'title' ? 'System.Title' : body.field
+      const result = await patch(path, value).catch(() => null)
+      if (!result) return 'pending' as const
+      if (result.status === 401 || result.status === 403) return 'denied' as const
+      if (result.status === 409 || result.status === 412) return 'stale' as const
+      if (result.status === 400 || result.status === 422) {
+        // Azure can report a failed /rev test as a validation error.
+        const latest = await account.request(route).catch(() => null)
+        const current = latest?.ok ? record(await latest.json().catch(() => null)) : null
+        if (current?.id === number && positive(current.rev) && current.rev !== item.rev) return 'stale' as const
+        return 'refused' as const
+      }
+      if (!result.ok) return 'pending' as const
+      const saved = await result.json().catch(() => null) as RawItem | null
+      const project = saved?.fields?.['System.TeamProject']
+      const updated = saved?.fields?.[path]
+      return saved?.id === number && typeof project === 'string' && project.toLowerCase() === repository.project.toLowerCase()
+        && (updated ?? '') === value ? 'updated' as const : 'pending' as const
+    },
+  }
+}
+
+export async function azureDevOpsIssueTextWriter(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
+  const account = await azureIssueAccount(repository, signal)
+  return account && azureTextAuthority(repository, number, account, false)
+}
+
 export async function readAzureDevOpsOlderComments(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
   await readWorkItem(repository, number, signal)
   const result = await readDiscussion(repository, number, cursor, signal)
@@ -418,6 +487,7 @@ export async function readAzureDevOpsOlderComments(repository: AzureDevOpsIssueR
 }
 
 export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
+  const accountRead = azureIssueAccount(repository, signal).catch(() => null)
   const [states, item] = await Promise.all([
     workItemStates(repository, signal),
     readWorkItem(repository, number, signal),
@@ -425,11 +495,14 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
   const closed = new Set(states.map(state => state.toLowerCase()))
   const issue = issueRow(repository, { id: number, fields: item.fields }, closed)
   if (!issue) throw new RepositoryPullRequestError('Azure DevOps did not return a readable work item.')
-  const [discussion, relatedRequests, history, viewer] = await Promise.all([
+  const [discussion, relatedRequests, history, account] = await Promise.all([
     readDiscussion(repository, number, cursor, signal).catch(() => null),
     relatedPullRequests(repository, item.relations, signal),
     readRevisionHistory(repository, number, closed, signal),
-    azureCommentAccount(repository, signal).catch(() => null),
+    accountRead.then(async account => account && ({
+      viewer: account.viewer,
+      authority: await azureTextAuthority(repository, number, account, true).catch(() => null),
+    })).catch(() => null),
   ])
   signal.throwIfAborted()
   // The live timeline starts with all saved revisions. Direct links to older
@@ -439,16 +512,23 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
     : history.events
   const activity = [...(discussion?.items ?? []), ...windowEvents].sort((left, right) => left.at - right.at)
   const commentCount = item.fields['System.CommentCount']
+  const authority = account?.authority
+  const fallbackBody = azureBody(item.fields, item.multilineFieldsFormat)
+  const body = authority?.text.body ?? fallbackBody.value
+  const htmlBody = authority?.htmlBody ?? fallbackBody.html
   return {
     ...issue,
-    description: azureText(item.fields['System.Description'] ?? item.fields['Microsoft.VSTS.TCM.ReproSteps'], 65_536),
+    title: authority?.text.title ?? issue.title,
+    description: htmlBody ? azureText(body, 65_536) : body.slice(0, 65_536),
+    editableText: authority?.canEditText ? { ...authority.text, scope: authority.scope } : null,
+    htmlBody,
     dateLabel: dateLabel(issue.created),
     activity,
     activityAvailable: Boolean(discussion?.available || history.available),
     activityDegraded: history.incomplete || !discussion?.available,
     activityLimited: history.limited,
     commentTotal: positive(commentCount) ? commentCount : discussion?.items.length ?? 0,
-    commentScope: azureCommentScope(repository, number, viewer?.viewer ?? ''),
+    commentScope: azureCommentScope(repository, number, account?.viewer ?? ''),
     commentPage: 0,
     moreComments: false,
     olderActivity: discussion?.older ?? '',
