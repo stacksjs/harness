@@ -1,0 +1,60 @@
+<script server>
+export const projects = $props.projects
+export const project = $props.project
+export const profile = $props.profile
+export const listHref = $props.listHref
+export const action = $props.action
+export const draft = $props.draft
+export const message = $props.message
+export const pending = $props.pending
+export const canCreate = $props.canCreate
+</script>
+
+<main data-harness-shell data-issue-workspace class="text-neutral-900 dark:text-neutral-100">
+  <header data-issue-header>
+    <a href="{{ listHref }}" data-issue-back>Issues</a>
+    <h1>New work item</h1>
+  </header>
+  <div class="overflow-y-auto p-4 sm:p-8 min-h-0">
+    <div class="grid gap-4 mx-auto max-w-2xl w-full">
+      @if(projects.length > 1 || (!project && projects.length))
+      <form method="get" action="/issues/new" data-issue-metadata-editor aria-label="Choose an Azure Boards project">
+        <input type="hidden" name="profile" value="{{ profile }}">
+        <label for="new-issue-project">Azure Boards project</label>
+        <select id="new-issue-project" name="repository" required>
+          @if(!project)<option value="">Choose a project</option>@endif
+          @foreach(projects as choice)
+            <option value="{{ choice.key }}" @if(choice.key === project?.key)selected@endif>{{ choice.label }}</option>
+          @endforeach
+        </select>
+        <button type="submit" data-issue-button>Use project</button>
+      </form>
+      @endif
+      @if(!projects.length)<p>No trusted Azure Boards projects are available.</p>@endif
+      @if(message)<p role="status">{{ message }}</p>@endif
+      @if(project)
+        <form method="post" action="{{ action }}" aria-label="New Azure Boards work item" data-issue-metadata-editor data-issue-create>
+          <input type="hidden" name="scope" value="{{ draft.scope }}">
+          <input type="hidden" name="intent" value="{{ draft.intent }}">
+          <input type="hidden" name="type" value="{{ draft.type }}">
+          <p>{{ project.label }}</p>
+          @if(draft.type)<p>Work item type <strong>{{ draft.type }}</strong></p>@endif
+          <label for="new-issue-title">Title</label>
+          <input id="new-issue-title" name="title" value="{{ draft.title }}" maxlength="255" required @if(!canCreate || pending)readonly@endif>
+          <label for="new-issue-body">Description</label>
+          <textarea id="new-issue-body" name="body" rows="5" maxlength="65536" @if(!canCreate || pending)readonly@endif>{{ draft.body }}</textarea>
+          <label for="new-issue-labels">Project tags, separated by commas</label>
+          <input id="new-issue-labels" name="labels" value="{{ draft.labels }}" @if(!canCreate || pending)readonly@endif>
+          <label for="new-issue-assignee">Assignee account</label>
+          <input id="new-issue-assignee" name="assignee" value="{{ draft.assignee }}" maxlength="255" @if(!canCreate || pending)readonly@endif>
+          <div data-issue-metadata-editor-actions>
+            <a href="{{ listHref }}" data-issue-button>Return to issues</a>
+            @if(canCreate)
+              <button type="submit" data-issue-button data-issue-primary>@if(pending)Check Azure DevOps@else Create work item@endif</button>
+            @endif
+          </div>
+        </form>
+      @endif
+    </div>
+  </div>
+</main>

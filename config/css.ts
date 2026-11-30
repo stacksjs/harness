@@ -801,6 +801,14 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
   min-inline-size: 0; min-block-size: 38px; border: 1px solid var(--workspace-line); border-radius: 7px;
   padding-inline: 10px; background: var(--workspace-surface);
 }
+[data-issue-create] :is(input:not([type=hidden]), textarea) {
+  min-inline-size: 0; min-block-size: 44px; padding: 8px 10px;
+  border: 1px solid var(--workspace-line); border-radius: 7px; background: var(--workspace-surface);
+}
+[data-issue-create] textarea { resize: vertical; }
+@media (max-width: 767px) {
+  [data-issue-create] :is(input, textarea) { font-size: 16px; }
+}
 [data-issue-metadata-editor] fieldset { min-width: 0; max-block-size: 14rem; }
 [data-issue-metadata-editor] small { display: block; opacity: .8; }
 [data-issue-metadata-editor-actions] { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }

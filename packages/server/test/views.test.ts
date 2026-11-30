@@ -3,7 +3,7 @@ import { describe, expect, it } from 'bun:test'
 import { join } from 'node:path'
 import { apply, emptyState } from '@harness/engine'
 import { searchThreads } from '../src/thread-search'
-import { renderHarnessView, viewProps } from '../src/views'
+import { renderHarnessTemplate, renderHarnessView, viewProps } from '../src/views'
 
 /**
  * A turn with every field the projection sets.
@@ -352,3 +352,30 @@ describe('the revert control', () => {
     expect(turnsWith([]).map(t => t.checkpointId)).toEqual([0, 0])
   })
 })
+
+
+it('renders checkboxes for shared issue metadata and radios for Azure assignees', async () => {
+  const previousCwd = process.cwd()
+  process.chdir(join(import.meta.dir, '../../..'))
+  try {
+    const path = join(process.cwd(), 'resources/partials/harness-issue-metadata-editor.stx')
+    for (const [tracker, kind, expected] of [
+      ['GitHub', 'labels', ['checkbox']],
+      ['Forgejo', 'assignees', ['checkbox']],
+      ['Azure DevOps', 'labels', ['checkbox']],
+      ['Azure DevOps', 'assignees', ['radio', 'radio']],
+    ] as const) {
+      const html = await renderHarnessTemplate(path, { textForge: tracker, metadataAction: '/issues/metadata',
+        metadataEditor: { kind, options: [{ key: 'sample', name: 'Example', checked: true }], checked: ['sample'] },
+      }, { autoShell: false })
+      const controls: string[] = []
+      new HTMLRewriter().on('input[name=choice]', {
+        element(input) { controls.push(input.getAttribute('type') ?? '') },
+      }).transform(html)
+      expect(controls).toEqual([...expected])
+    }
+  }
+  finally {
+    process.chdir(previousCwd)
+  }
+}, 30_000)

@@ -3,6 +3,7 @@ import type { ForgejoIssueRepository, IssueRepository } from './issue-repositori
 import type { PullRequestReplyReceipts } from './pull-request-reply-receipts'
 import { createHash } from 'node:crypto'
 import { issueRepositoryKey, parseForgejoIssueUrl, parseIssueUrl } from '@harness/contract'
+import { bindAzureIssueCreation } from './azure-devops-issues'
 import { forgejoLabels, forgejoRepoPath, readForgejoRepositoryAuthority } from './forgejo-issues'
 import { forgejoTeaRequest } from './forgejo-tea'
 import { githubIssueTemplates } from './github-issue-templates'
@@ -19,15 +20,15 @@ const pages = 10
 type CreationResult = { key: string, displayKey: string, url: string }
 type RawIssue = { number?: unknown, html_url?: unknown, user?: { id?: unknown }, title?: unknown, body?: unknown, pull_request?: unknown }
 type GitLabCreatedIssue = { iid?: unknown, web_url?: unknown, author?: { id?: unknown }, title?: unknown, description?: unknown }
-type Authority = { repoId: number, viewer: number, archived: unknown, issuesEnabled: boolean, canCreate?: boolean, canTriage: boolean, multipleAssignees?: boolean }
+type Authority = { repoId: number | string, viewer: number | string, createType?: string, archived: unknown, issuesEnabled: boolean, canCreate?: boolean, canTriage: boolean, multipleAssignees?: boolean }
 type TemplateList = Awaited<ReturnType<typeof githubIssueTemplates>>
 type CreationPayload = { title: string, body: string, labels: string[], assignees: string[] }
 export type IssueCreationAdapter = {
   readAuthority: () => Promise<Authority | null>
   templates: () => Promise<TemplateList>
-  prepare: (payload: CreationPayload, authority: Authority) => Promise<{ body: object } | { status: 'refused' | 'unknown-label' | 'unknown-assignee' }>
+  prepare: (payload: CreationPayload, authority: Authority) => Promise<{ body: object } | { status: 'refused' | 'denied' | 'unknown-label' | 'unknown-assignee' }>
   submit: (body: object) => Promise<unknown>
-  list: (page: number) => Promise<{ body: unknown, more?: boolean }>
+  list: (page: number, title: string) => Promise<{ body: unknown, more?: boolean }>
 }
 
 function hash(parts: unknown[]) {
@@ -48,7 +49,6 @@ async function destination(state: HarnessState, query: URLSearchParams, signal: 
       throw new Error('Issue tracker discovery is unavailable.')
     return null
   }
-  if (repository.tracker === 'azure-devops') return null
   const trusted = () => {
     const current = state.workspaces.get(workspaceId)
     return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === workspace.path)
@@ -56,8 +56,20 @@ async function destination(state: HarnessState, query: URLSearchParams, signal: 
   return { repository, trusted }
 }
 
+export async function issueCreationProjects(state: HarnessState, profile: number, signal: AbortSignal) {
+  const projects = await trustedIssueProjects(state.workspaces.values(), profile, signal)
+  const choices = new Map<string, { key: string, label: string, workspace: number }>()
+  for (const project of projects) {
+    for (const repository of project.repositories.values()) {
+      if (repository.tracker === 'azure-devops' && !choices.has(repository.key))
+        choices.set(repository.key, { key: repository.key, label: repository.organization + ' / ' + repository.project, workspace: project.workspace.id })
+    }
+  }
+  return [...choices.values()].sort((left, right) => left.label.localeCompare(right.label))
+}
+
 function scopeFor(repository: IssueRepository, authority: Authority) {
-  const connection = repository.tracker === 'forgejo' ? [repository.base, repository.login] : [repository.tracker === 'gitlab' ? repository.host : 'github.com']
+  const connection = repository.tracker === 'forgejo' ? [repository.base, repository.login] : [repository.tracker === 'github' ? 'github.com' : repository.host]
   return hash([repository.tracker + '-issue-create', ...connection, repository.key, repository.workspace.profileId,
     repository.workspace.id, authority.repoId, authority.viewer])
 }
@@ -119,7 +131,8 @@ function positiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-async function bindAdapter(repository: Exclude<IssueRepository, { tracker: 'azure-devops' }>, signal: AbortSignal): Promise<IssueCreationAdapter> {
+async function bindAdapter(repository: IssueRepository, signal: AbortSignal): Promise<IssueCreationAdapter> {
+  if (repository.tracker === 'azure-devops') return bindAzureIssueCreation(repository, signal, pageSize)
   if (repository.tracker === 'gitlab') return bindGitLabIssueCreation(repository, signal, pageSize)
   if (repository.tracker === 'forgejo') {
     const endpoint = forgejoRepoPath(repository) + '/issues'
@@ -185,7 +198,7 @@ export async function issueTemplates(state: HarnessState, query: URLSearchParams
   const scope = scopeFor(repository, initial)
   if (!trusted() || !current?.issuesEnabled || scopeFor(repository, current) !== scope) return null
   const canCreate = current.archived === false && current.canCreate !== false
-  return { scope, canCreate, canTriage: canCreate && current.canTriage, ...choices }
+  return { scope, canCreate, canTriage: canCreate && current.canTriage, createType: current.createType, ...choices }
 }
 
 function validateResult(repository: IssueRepository, value: unknown): CreationResult | null {
@@ -205,13 +218,14 @@ export async function createIssue(state: HarnessState, query: URLSearchParams, v
     || typeof input.body !== 'string' || input.body.length > issueTextLimits.body || input.body.includes('\0')) return null
   const labels = strings(input.labels, 50)
   const assignees = strings(input.assignees, 25)
-  if (!labels || !assignees || assignees.some(name => !/^[a-z\d._-]{1,100}$/iu.test(name))) return null
+  if (!labels || !assignees) return null
   const result = (status: 'changed' | 'denied' | 'unavailable' | 'unknown-label' | 'unknown-assignee' | 'refused' | 'pending') => ({ status })
   let attempted = false
   try {
     const target = await destination(state, query, signal)
     if (!target) return result('changed')
     const { repository, trusted } = target
+    if (repository.tracker !== 'azure-devops' && assignees.some(name => !/^[a-z\d._-]{1,100}$/iu.test(name))) return null
     const adapter = await bindAdapter(repository, signal)
     const read = adapter.readAuthority
     const authority = await read()
@@ -245,13 +259,14 @@ export async function createIssue(state: HarnessState, query: URLSearchParams, v
       return { status: 'created' as const, issue, replayed }
     }
     if (!prior) {
+      if (repository.tracker === 'azure-devops' && input.type !== undefined && input.type !== authority.createType) return result('changed')
       const allowed = (current: Authority) => current.issuesEnabled && current.archived === false && current.canCreate !== false
         && (current.canTriage || (!labels.length && !assignees.length))
       if (!allowed(authority)) return result('denied')
       const prepared = await adapter.prepare({ title, body: marker + '\n\n' + body, labels, assignees }, authority)
       if ('status' in prepared) return result(prepared.status)
       const current = await read()
-      if (!current || !sameAccount(current) || current.multipleAssignees !== authority.multipleAssignees) return result('changed')
+      if (!current || !sameAccount(current) || current.multipleAssignees !== authority.multipleAssignees || current.createType !== authority.createType) return result('changed')
       if (!allowed(current)) return result('denied')
       const claim = receipts.claim(intent, fingerprint, trusted())
       if (claim !== 'claimed') {
@@ -272,7 +287,7 @@ export async function createIssue(state: HarnessState, query: URLSearchParams, v
       }
     }
     for (let page = 1; page <= pages; page++) {
-      const reply = await adapter.list(page)
+      const reply = await adapter.list(page, title)
       if (!Array.isArray(reply.body)) break
       const issue = reply.body.map(matches).find(candidate => candidate !== null)
       if (issue) return await accept(issue, true)

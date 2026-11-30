@@ -28,7 +28,7 @@ import { workspaceGitEnvironment } from './git-environment'
 import { AttachmentError, QuestionAttachments } from './question-attachments'
 import { openCombinedRepository } from './combined-worktree'
 import { submitIssueReaction } from './issue-activity'
-import { createIssue, issueTemplates } from './issue-create'
+import { createIssue, issueCreationProjects, issueTemplates } from './issue-create'
 import { submitIssueText } from './issue-text'
 import { submitIssueComment } from './issue-comment'
 import { updateIssueMetadata } from './issue-metadata'
@@ -2854,7 +2854,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           .catch(() => Response.json({ error: 'workflow-storage-unavailable' }, { status: 503 }))
       }
 
-      if (['/issues', '/issues/activity', '/issues/threads', '/issues/metadata', '/issues/comments', '/issues/text', '/issues/reactions', '/issues/templates', '/issues/create'].includes(url.pathname)) {
+      if (['/issues', '/issues/new', '/issues/activity', '/issues/threads', '/issues/metadata', '/issues/comments', '/issues/text', '/issues/reactions', '/issues/templates', '/issues/create'].includes(url.pathname)) {
         const headers = { 'cache-control': 'private, no-store', 'content-type': 'text/html; charset=utf-8',
           'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin' }
         const site = request.headers.get('sec-fetch-site')
@@ -2889,6 +2889,71 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             const message = error instanceof InvalidCommand ? error.message : 'Could not update the issue link. Try again.'
             return new Response(message, { status: 409, headers })
           })
+        }
+        if (url.pathname === '/issues/new') {
+          if (request.method !== 'GET' && request.method !== 'POST')
+            return new Response(null, { status: 405, headers: { ...headers, allow: 'GET, POST' } })
+          srv.timeout(request, 70)
+          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60_000)])
+          return (async () => {
+            const profile = Number(url.searchParams.get('profile'))
+            const query = new URLSearchParams({ profile: String(profile) })
+            const projects = await issueCreationProjects(engine.current, profile, signal)
+            const supplied = url.searchParams.get('repository')
+            const project = projects.find(choice => choice.key === supplied) ?? (supplied === null && projects.length === 1 ? projects[0] : undefined)
+            const listHref = '/issues?' + query
+            if (project) {
+              query.set('repository', project.key)
+              query.set('workspace', url.searchParams.get('workspace') ?? String(project.workspace))
+            }
+            const messages = {
+              changed: 'The project, account, or form changed. Open a fresh form to submit this draft.',
+              denied: 'The Azure DevOps account cannot create this work item.',
+              unavailable: 'Azure DevOps could not be reached. Try again.',
+              invalid: 'Enter a title and check the length of the description, tags, and assignee.',
+              refused: 'Azure DevOps rejected the work item. Check the project rules and try again.',
+              'unknown-label': 'Use tags that already exist in this Azure Boards project.',
+              'unknown-assignee': 'Choose one account from the Azure Boards project team roster.',
+              pending: 'Azure DevOps has yet to confirm creation. Check the request before sending another one.',
+            }
+            const draft = { title: '', body: '', labels: '', assignee: '', scope: '', intent: String(crypto.randomUUID()), type: '' }
+            let status: keyof typeof messages | undefined
+            if (request.method === 'POST') {
+              if (!project || request.headers.get('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded')
+                return new Response(null, { status: project ? 415 : 404, headers })
+              const raw = await readRepositoryBody(request, 450_000)
+              if (raw === null) return new Response('Invalid work item form.', { status: 400, headers })
+              const form = new URLSearchParams(raw)
+              draft.title = (form.get('title') ?? '').slice(0, 513)
+              draft.body = (form.get('body') ?? '').slice(0, 65_537)
+              draft.labels = (form.get('labels') ?? '').slice(0, 13_000)
+              draft.assignee = (form.get('assignee') ?? '').slice(0, 256)
+              draft.scope = (form.get('scope') ?? '').slice(0, 64)
+              draft.intent = (form.get('intent') ?? '').slice(0, 36)
+              draft.type = (form.get('type') ?? '').slice(0, 128)
+              const result = await createIssue(engine.current, query, { ...draft, labels: draft.labels.split(',').map(value => value.trim()).filter(Boolean),
+                assignees: draft.assignee.trim() ? [draft.assignee.trim()] : [] }, signal, reviewReplies)
+              if (result?.status === 'created')
+                return new Response(null, { status: 303, headers: { ...headers, location: '/issues?' + new URLSearchParams({
+                  profile: String(profile), selected: project.key, issue: result.issue.key, state: 'all',
+                }) } })
+              status = result?.status ?? 'invalid'
+            }
+            const authority = project && status !== 'pending' ? await issueTemplates(engine.current, query, signal).catch(() => null) : null
+            if (authority) {
+              // Preserve the draft but mint a new reviewed intent after a definite refusal.
+              if (status !== 'changed') draft.scope = authority.scope
+              if (status !== 'changed') draft.type = authority.createType ?? ''
+              if (status && status !== 'changed') draft.intent = crypto.randomUUID()
+            }
+            const message = status ? messages[status] : project && !authority?.canCreate ? 'This Azure Boards project could not accept a new work item.' : ''
+            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-issue-new.stx'), {
+              projects, project, profile, listHref, draft, message, pending: status === 'pending',
+              canCreate: status === 'pending' || Boolean(authority?.canCreate && status !== 'changed'),
+              action: '/issues/new?' + query,
+            })
+            return new Response(html, { status: status === 'pending' ? 202 : 200, headers })
+          })().catch(() => new Response('Could not open work item creation.', { status: 503, headers }))
         }
         if (url.pathname === '/issues/templates' || url.pathname === '/issues/create') {
           const templates = url.pathname === '/issues/templates'

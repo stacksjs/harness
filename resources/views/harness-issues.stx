@@ -1,4 +1,5 @@
 <script server>
+export const newAzureIssueHref = $props.newAzureIssueHref
 export const attentionCodecUrl = $props.attentionCodecUrl || ''
 export const profiles = $props.profiles
 export const profile = $props.profile
@@ -240,6 +241,9 @@ function closeIssueFilters(event) {
           </button>
         </div>
         <div data-issue-filter-toolbar>
+          @if(newAzureIssueHref)
+            <a data-issue-button href="{{ newAzureIssueHref }}">New work item</a>
+          @endif
           <label data-issue-sort>
             <span id="issue-order-label" class="sr-only">Order</span>
             <select name="sort" aria-labelledby="issue-order-label" @change="$event.target.form?.requestSubmit()">

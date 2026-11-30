@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { azureDevOpsIssueProject, issueUrl } from '@harness/contract'
 import MarkdownIt from 'markdown-it'
+import type { IssueCreationAdapter } from './issue-create'
+import { issueCreationMarker } from './issue-creation-marker'
 import type { IssueActivityItem } from './issue-activity'
 import type { AzureDevOpsIssueRepository } from './issue-repositories'
 import type { IssueStatusPlan } from './issue-status'
@@ -353,7 +355,7 @@ async function azureIssueAccount(repository: AzureDevOpsIssueRepository, signal:
   const request = (route: string, body?: object, method = body ? 'POST' : 'GET') => fetch(organization + route, {
     method,
     headers: { authorization, accept: 'application/json',
-      ...(body ? { 'content-type': method === 'PATCH' ? 'application/json-patch+json' : 'application/json' } : {}) },
+      ...(body ? { 'content-type': Array.isArray(body) ? 'application/json-patch+json' : 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -474,9 +476,10 @@ async function azureTextAuthority(workItem: AzureWorkItemAuthority, checkPermiss
   const { item, fields, title, patch, identity } = workItem
   const body = azureBody(fields, item.multilineFieldsFormat)
   const scope = createHash('sha256').update(JSON.stringify(['azure-issue-text', ...identity, body.field, body.html])).digest('hex')
+  const marker = body.value.match(issueCreationMarker)?.[0] ?? ''
   const canEditText = !checkPermission || (await patch('System.Title', title, true).catch(() => null))?.ok === true
-  return { text: { title, body: body.value }, scope, canEditText, htmlBody: body.html,
-    write: (field: AzureTextField, value: string) => workItem.write(field === 'title' ? 'System.Title' : body.field, value) }
+  return { text: { title, body: body.value.slice(marker.length) }, scope, canEditText, htmlBody: body.html,
+    write: (field: AzureTextField, value: string) => field === 'title' ? workItem.write('System.Title', value) : workItem.write(body.field, marker + value) }
 }
 
 async function azureStatusAuthority(repository: AzureDevOpsIssueRepository, account: AzureIssueAccount, workItem: AzureWorkItemAuthority,
@@ -603,6 +606,111 @@ async function azureAssigneeCatalog(repository: AzureDevOpsIssueRepository, acco
   return { choices, limited }
 }
 
+const preferredWorkItemTypes = ['Issue', 'Bug', 'Task', 'User Story', 'Product Backlog Item']
+
+export async function bindAzureIssueCreation(repository: AzureDevOpsIssueRepository, signal: AbortSignal, pageSize: number): Promise<IssueCreationAdapter> {
+  const account = await azureIssueAccount(repository, signal)
+  if (!account) throw new RepositoryPullRequestError('Sign in to Azure DevOps on this host.', 401)
+  const path = '/' + encodeURIComponent(repository.project) + '/_apis/wit/'
+  const getProject = async () => {
+    const response = await account.request('/_apis/projects/' + encodeURIComponent(repository.project) + '?api-version=7.1')
+    if (!response.ok) return null
+    const project = record(await response.json())
+    return typeof project?.id === 'string' && guid.test(project.id) && typeof project.name === 'string'
+      && project.name.toLowerCase() === repository.project.toLowerCase() ? project : null
+  }
+  const getType = async () => {
+    const types = await azureCatalogEntries(account, path + 'workitemtypes?api-version=7.1')
+    const names = (types ?? []).flatMap((type) => {
+      const { name, isDisabled } = record(type) ?? {}
+      return isDisabled !== true && typeof name === 'string' && name.trim() && name.length <= 128 && !/[\p{Cc}/\\]/u.test(name) ? [name] : []
+    })
+    return preferredWorkItemTypes.find(name => names.includes(name)) ?? names[0]
+  }
+  let preparedType: string | undefined
+  const submit = async (type: string, body: object, validateOnly = false) => {
+    const response = await account.request(path + 'workitems/$' + encodeURIComponent(type) + '?api-version=7.1'
+      + (validateOnly ? '&validateOnly=true' : ''), body)
+    if (!response.ok) throw new RepositoryPullRequestError('Azure DevOps refused the work item request.', response.status)
+    return (await response.json()) as RawItem
+  }
+  const normalize = (item: RawItem) => {
+    const fields = item?.fields
+    const project = fields?.['System.TeamProject']
+    if (!positive(item?.id) || typeof project !== 'string' || project.toLowerCase() !== repository.project.toLowerCase() || !fields) return null
+    const author = record(fields['System.CreatedBy'])?.id
+    return {
+      number: item.id, title: fields['System.Title'], body: azureBody(fields, item.multilineFieldsFormat).value,
+      user: { id: typeof author === 'string' ? author.toLowerCase() : null },
+      html_url: issueUrl({ tracker: 'azure-devops', host: repository.host, repository: repository.name, number: item.id }),
+    }
+  }
+  return {
+    async readAuthority() {
+      const [project, type] = await Promise.all([getProject(), getType()])
+      if (!project) return null
+      return { repoId: String(project.id).toLowerCase(), viewer: account.viewer, archived: project.state === 'deleted',
+        issuesEnabled: true, canCreate: Boolean(type), canTriage: true, multipleAssignees: false, createType: type }
+    },
+    async templates() { return { blankIssuesEnabled: true, templates: [] } },
+    async prepare(payload, authority) {
+      const type = authority.createType
+      if (!type) return { status: 'refused' }
+      const { title, body, labels, assignees } = payload
+      if (title.length > 255) return { status: 'refused' }
+      const [labelEntries, people] = await Promise.all([
+        labels.length ? azureCatalogEntries(account, path + 'tags?api-version=7.1') : [],
+        assignees.length ? azureAssigneeCatalog(repository, account, signal) : null,
+      ])
+      const names = new Map<string, string>()
+      for (const entry of labelEntries ?? []) {
+        const tag = azureLabel(record(entry)?.name)
+        if (tag && !names.has(tag.name.toLowerCase())) names.set(tag.name.toLowerCase(), tag.name)
+      }
+      const selected = [...new Set(labels.map(label => names.get(label.toLowerCase())))]
+      if (selected.includes(undefined)) return { status: 'unknown-label' }
+      if (assignees.length > 1 || assignees.some(name => !people?.choices.some(person => person.name.toLowerCase() === name.toLowerCase())))
+        return { status: 'unknown-assignee' }
+      const description = type === 'Bug' ? 'Microsoft.VSTS.TCM.ReproSteps' : 'System.Description'
+      const patch = [
+        { op: 'add', path: '/fields/System.Title', value: title },
+        { op: 'add', path: '/fields/' + description, value: body },
+        { op: 'add', path: '/multilineFieldsFormat/' + description, value: 'Markdown' },
+        ...(selected.length ? [{ op: 'add', path: '/fields/' + labelsField, value: selected.join('; ') }] : []),
+        ...(assignees[0] ? [{ op: 'add', path: '/fields/' + assigneeField, value: assignees[0] }] : []),
+      ]
+      try { await submit(type, patch, true) }
+      catch (error) {
+        if (error instanceof RepositoryPullRequestError && error.status) {
+          if (error.status === 401 || error.status === 403) return { status: 'denied' }
+          if (error.status === 400 || error.status === 404 || error.status === 422) return { status: 'refused' }
+        }
+        throw error
+      }
+      preparedType = type
+      return { body: patch }
+    },
+    async submit(body) {
+      if (!preparedType) throw new RepositoryPullRequestError('The work item type could not be selected.')
+      return normalize(await submit(preparedType, body))
+    },
+    async list(page, title) {
+      const limit = page * pageSize + 1
+      const query = 'SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = ' + wiqlLiteral(repository.project)
+        + ' AND [System.Title] = ' + wiqlLiteral(title) + ' AND [System.CreatedBy] = @Me ORDER BY [System.Id] DESC'
+      const response = await account.request(path + 'wiql?api-version=7.1&$top=' + limit, { query })
+      if (!response.ok) return { body: [], more: false }
+      const rows = record(await response.json())?.workItems
+      if (!Array.isArray(rows)) return { body: [], more: false }
+      const ids = [...new Set(rows.slice((page - 1) * pageSize, page * pageSize).map(row => record(row)?.id).filter(positive))]
+      if (!ids.length) return { body: [], more: false }
+      const batch = await account.request(path + 'workitemsbatch?api-version=7.1', { ids, errorPolicy: 'Omit' })
+      const items = batch.ok ? record(await batch.json())?.value : null
+      return { body: Array.isArray(items) ? items.filter(item => ids.includes(item?.id)).map(normalize) : [], more: rows.length === limit }
+    },
+  }
+}
+
 export async function azureDevOpsIssueTriageWriter(repository: AzureDevOpsIssueRepository, number: number, kind: AzureTriageKind, signal: AbortSignal) {
   const account = await azureIssueAccount(repository, signal)
   if (!account) return null
@@ -703,7 +811,7 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
   const commentCount = item.fields['System.CommentCount']
   const authority = account?.authority
   const fallbackBody = azureBody(item.fields, item.multilineFieldsFormat)
-  const body = authority?.text.body ?? fallbackBody.value
+  const body = authority?.text.body ?? fallbackBody.value.replace(issueCreationMarker, '')
   const htmlBody = authority?.htmlBody ?? fallbackBody.html
   return {
     ...issue,

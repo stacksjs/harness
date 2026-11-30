@@ -45,7 +45,11 @@
         @endif
         @foreach(metadataEditor.options as item)
           <label>
-            <input type="@if(textForge === 'Azure DevOps' && metadataEditor.kind === 'assignees')radio@else checkbox@endif" name="choice" value="{{ item.key }}" @if(item.checked)checked@endif>
+            @if(textForge === 'Azure DevOps' && metadataEditor.kind === 'assignees')
+              <input type="radio" name="choice" value="{{ item.key }}" @if(item.checked)checked@endif>
+            @else
+              <input type="checkbox" name="choice" value="{{ item.key }}" @if(item.checked)checked@endif>
+            @endif
             <span>{{ item.name }}@if(item.archived) <small>Archived</small>@endif
               @if(item.description)<small>{{ item.description }}</small>@endif
             </span>

@@ -11,6 +11,9 @@ export function fixtureAzureCli(bin: string, directory: string) {
   const itemDenied = join(directory, 'azure-item-denied')
   const itemRace = join(directory, 'azure-item-race')
   const itemResponseFailure = join(directory, 'azure-item-response-lost')
+  const createdState = join(directory, 'azure-created-items.json')
+  const createResponseFailure = join(directory, 'azure-create-response-lost')
+  const createDenied = join(directory, 'azure-create-denied')
   const viewerState = join(directory, 'azure-viewer')
   writeFileSync(join(bin, 'az'), `#!/usr/bin/env bun
 import { existsSync, readFileSync } from 'node:fs'
@@ -26,6 +29,8 @@ if (argv[0] === 'account' && argv[1] === 'get-access-token') {
 if (existsSync(${JSON.stringify(azureFailure)}) || opt('--organization') !== 'https://dev.azure.com/atlas'
   || opt('--detect') !== 'false' || process.env.AZURE_EXTENSION_USE_DYNAMIC_INSTALL !== 'no') fail()
 const postedFile = ${JSON.stringify(commentState)}
+const createdFile = ${JSON.stringify(createdState)}
+const createdItems = () => existsSync(createdFile) ? JSON.parse(readFileSync(createdFile, 'utf8')) : []
 const postedComments = () => existsSync(postedFile) ? JSON.parse(readFileSync(postedFile, 'utf8')) : []
 const pullProject = '12345678-abcd-1111-aaaa-123456789000'
 const pullRepo = '12345678-abcd-2222-bbbb-123456789000'
@@ -39,7 +44,7 @@ const workItem = (id, project = 'Field Notes') => ({ id, relations: [{ rel: 'Art
 } })
 if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
   const id = Number(opt('--id'))
-  const item = workItem(id, id === 99 ? 'Other Project' : 'Field Notes')
+  const item = createdItems().find(item => item.id === id) ?? workItem(id, id === 99 ? 'Other Project' : 'Field Notes')
   const persisted = ${JSON.stringify(itemState)}
   const edited = id === 42 && existsSync(persisted) ? JSON.parse(readFileSync(persisted, 'utf8')) : null
   output(edited ? { ...item, ...edited, fields: { ...item.fields, ...edited.fields } } : item)
@@ -58,7 +63,7 @@ if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
     }
     case 'workitemsbatch': {
       const { ids } = JSON.parse(readFileSync(opt('--in-file'), 'utf8'))
-      output({ value: ids.map(id => workItem(id)) })
+      output({ value: ids.map(id => createdItems().find(item => item.id === id) ?? workItem(id)) })
       break
     }
     case 'updates': {
@@ -105,7 +110,7 @@ if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
   }
 } else fail()
 `, { mode: 0o700 })
-  return { azureFailure, historyFailure, commentState, commentResponseFailure, commentDenied, viewerState, itemState, itemDenied, itemRace, itemResponseFailure }
+  return { createdState, createResponseFailure, createDenied, azureFailure, historyFailure, commentState, commentResponseFailure, commentDenied, viewerState, itemState, itemDenied, itemRace, itemResponseFailure }
 }
 
 export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAzureCli>, usePat = false) {
@@ -123,6 +128,58 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
     if (address.pathname === '/atlas/_apis/connectionData') {
       if (address.searchParams.get('api-version') !== '7.1-preview.1') return new Response(null, { status: 400 })
       return Response.json({ authorizedUser: { id: viewer, isActive: Boolean(viewer) } })
+    }
+    const created = existsSync(fixture.createdState) ? JSON.parse(readFileSync(fixture.createdState, 'utf8')) : []
+    const wit = '/atlas/Field%20Notes/_apis/wit/'
+    if (address.pathname === '/atlas/_apis/projects/Field%20Notes')
+      return Response.json({ id: '12345678-abcd-1111-aaaa-123456789000', name: 'Field Notes', state: 'wellFormed' })
+    if (address.pathname === wit + 'workitemtypes')
+      return Response.json({ value: [{ name: 'Task' }, { name: 'Bug' }, { name: 'Issue', isDisabled: false }] })
+    if (address.pathname === wit + 'workitems/$Issue') {
+      if (init?.method !== 'POST' || new Headers(init.headers).get('content-type') !== 'application/json-patch+json')
+        return new Response(null, { status: 400 })
+      if (existsSync(fixture.createDenied)) return new Response(null, { status: 403 })
+      const patch = new Map<string, string>(JSON.parse(String(init.body)).map((entry: { path: string, value: string }) => [entry.path, entry.value]))
+      const title = patch.get('/fields/System.Title')
+      const description = patch.get('/fields/System.Description')
+      if (!title || !description?.startsWith('<!-- harness:issue-create:') || patch.get('/multilineFieldsFormat/System.Description') !== 'Markdown')
+        return new Response(null, { status: 400 })
+      const item = { id: 70 + created.length, rev: 1, fields: { 'System.Title': title, 'System.TeamProject': 'Field Notes',
+        'System.WorkItemType': 'Issue', 'System.State': 'Doing', 'System.CreatedBy': { id: viewer, displayName: 'Fixture Reporter' },
+        'System.Description': description, 'System.Tags': patch.get('/fields/System.Tags'),
+        'System.AssignedTo': patch.has('/fields/System.AssignedTo') ? { uniqueName: patch.get('/fields/System.AssignedTo') } : undefined,
+      }, multilineFieldsFormat: { 'System.Description': 'Markdown' } }
+      if (address.searchParams.get('validateOnly') === 'true') return Response.json(item)
+      writeFileSync(fixture.createdState, JSON.stringify([...created, item]))
+      if (existsSync(fixture.createResponseFailure)) throw new Error('Fixture lost the create response.')
+      return Response.json(item)
+    }
+    if (address.pathname === wit + 'wiql') {
+      if (existsSync(fixture.createResponseFailure)) throw new Error('The recovery query is temporarily unavailable.')
+      const { query } = JSON.parse(String(init?.body))
+      if (!query.includes("[System.TeamProject] = 'Field Notes'") || !query.includes('[System.CreatedBy] = @Me')) return new Response(null, { status: 400 })
+      return Response.json({ workItems: created.filter((item: { fields: Record<string, unknown> }) =>
+        (item.fields['System.CreatedBy'] as { id: string }).id === viewer
+        && query.includes("'" + String(item.fields['System.Title']).replaceAll("'", "''") + "'"))
+        .map((item: { id: number }) => ({ id: item.id })) })
+    }
+    if (address.pathname === wit + 'workitemsbatch') {
+      const { ids } = JSON.parse(String(init?.body))
+      return Response.json({ value: created.filter((item: { id: number }) => ids.includes(item.id)) })
+    }
+    if (address.pathname.startsWith(wit + 'workitems/')) {
+      const id = Number(address.pathname.slice((wit + 'workitems/').length))
+      const item = created.find((candidate: { id: number }) => candidate.id === id)
+      if (item) {
+        if (init?.method === 'PATCH' && address.searchParams.get('validateOnly') !== 'true') {
+          const [guard, update] = JSON.parse(String(init.body))
+          if (guard?.value !== item.rev || update?.path !== '/fields/System.Description') return new Response(null, { status: 400 })
+          item.rev++
+          item.fields['System.Description'] = update.value
+          writeFileSync(fixture.createdState, JSON.stringify(created))
+        }
+        return Response.json(item)
+      }
     }
     const teamRoute = '/atlas/_apis/projects/Field%20Notes/teams'
     const teamIds = ['12345678-abcd-1111-aaaa-123456789000', '12345678-abcd-2222-bbbb-123456789000']
