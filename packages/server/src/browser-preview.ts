@@ -276,6 +276,60 @@ export function clipPreviewCrop(rect: PreviewCaptureRectangle, width: number, he
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
+export const PREVIEW_INK_COLOR = '#ffca57'
+export const PREVIEW_INK_OUTLINE = '#242028'
+
+export function previewInkPath(points: PreviewPoint[], width: number, height: number): string {
+  if (!points.length || !width || !height) return ''
+  const path = points.map(({ x, y }, i) => `${i ? 'L' : 'M'}${x * 1000 / width},${y * 1000 / height}`).join(' ')
+  return points.length === 1 ? path + ' l0.01,0' : path
+}
+
+export async function annotateBrowserPreview(
+  image: HTMLImageElement,
+  strokes: PreviewPoint[][],
+  region?: PreviewCaptureRectangle,
+): Promise<File> {
+  const { naturalWidth: width, naturalHeight: height } = image
+  const canvas = image.ownerDocument.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Image annotation is unavailable.')
+  context.drawImage(image, 0, 0)
+  context.lineCap = 'round'
+  context.lineJoin = 'round'
+  const lineWidth = Math.max(3, Math.round(Math.max(width, height) / 200))
+  const selection = region && clipPreviewCrop(region, width, height)
+
+  for (const color of [PREVIEW_INK_OUTLINE, PREVIEW_INK_COLOR]) {
+    context.strokeStyle = color
+    context.fillStyle = color
+    context.lineWidth = color === PREVIEW_INK_OUTLINE ? lineWidth + 3 : lineWidth
+    if (selection) context.strokeRect(selection.x, selection.y, selection.width, selection.height)
+    for (const points of strokes) {
+      const first = points[0]
+      if (!first) continue
+      context.beginPath()
+      if (points.length === 1) {
+        context.arc(first.x, first.y, context.lineWidth / 2, 0, 2 * Math.PI)
+        context.fill()
+        continue
+      }
+      context.moveTo(first.x, first.y)
+      for (const point of points.slice(1)) context.lineTo(point.x, point.y)
+      context.stroke()
+    }
+  }
+  return previewPngFile(canvas, 'preview-annotation.png')
+}
+
+async function previewPngFile(canvas: HTMLCanvasElement, name: string): Promise<File> {
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+  if (!blob) throw new Error('The preview image could not be encoded.')
+  return new File([blob], name, { type: 'image/png' })
+}
+
 export async function cropBrowserPreview(image: HTMLImageElement, selection: PreviewCaptureRectangle): Promise<File> {
   const rect = clipPreviewCrop(selection, image.naturalWidth, image.naturalHeight)
   if (!rect) throw new Error('Select an area of the preview first.')
@@ -285,9 +339,7 @@ export async function cropBrowserPreview(image: HTMLImageElement, selection: Pre
   const context = canvas.getContext('2d')
   if (!context) throw new Error('Image cropping is unavailable.')
   context.drawImage(image, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height)
-  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
-  if (!blob) throw new Error('The cropped image could not be encoded.')
-  return new File([blob], 'browser-preview.png', { type: 'image/png' })
+  return previewPngFile(canvas, 'browser-preview.png')
 }
 
 export function reloadPreviewFrame(pane: HTMLElement | null, id: number): void {

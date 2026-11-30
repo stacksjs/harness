@@ -3233,6 +3233,19 @@ defineClientPayload({
   const browserPreviewCropImage = useRef('browserPreviewCropImageBox')
   const browserPreviewCropError = state('')
   const browserPreviewCropBusy = state(false)
+  const previewAnnotationMode = state('')
+  const previewAnnotationNote = state('')
+  const previewAnnotationStrokes = state([])
+  const previewAnnotationRegion = state(false)
+  const previewStrokeDraft = state([])
+  const previewAnnotationReady = derived(() => Boolean(
+    previewAnnotationStrokes().length || previewAnnotationRegion() || previewAnnotationNote().trim(),
+  ))
+  const previewAnnotationSavedPath = derived(() => previewAnnotationStrokes().map(stroke => stroke.path).join(' '))
+  const previewAnnotationDraftPath = derived(() => {
+    const crop = browserPreviewCrop()
+    return crop?.width ? browserPreviewTools().previewInkPath(previewStrokeDraft(), crop.width, crop.height) : ''
+  })
   let browserPreviewCropTrigger = null
   let previewCropDrag = null
   onDestroy(() => {
@@ -4592,10 +4605,10 @@ defineClientPayload({
 
   function capturePreviewAction(event) {
     if (event.shiftKey && previewRecordingAvailable()) void togglePreviewRecording()
-    else void attachBrowserPreview(false, event)
+    else void attachBrowserPreview('capture', event)
   }
 
-  async function attachBrowserPreview(crop = false, event) {
+  async function attachBrowserPreview(mode, event) {
     const platform = desktop()?.screenCapture
     const tab = activePreviewTab()
     const pane = browserPreviewPane.current
@@ -4607,13 +4620,14 @@ defineClientPayload({
     browserPreviewCaptureStatus.set('')
     browserPreviewCapturing.set(true)
     try {
-      const screenshot = await browserPreviewTools().captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect))
+      const screenshot = await browserPreviewTools().captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect), mode === 'annotate')
       if (generation !== browserPreviewCaptureGeneration || !browserPreviewOpen() || activePreviewTab()?.id !== tab.id || activePreviewUrl() !== url) return
-      if (crop === true) {
+      if (mode !== 'capture') {
         const dialog = browserPreviewCropDialog.current
         if (!dialog) throw new Error('The crop editor is unavailable.')
         browserPreviewCropTrigger = trigger
         browserPreviewCropError.set('')
+        previewAnnotationMode.set(mode === 'annotate' ? 'draw' : '')
         browserPreviewCrop.set({ url: URL.createObjectURL(screenshot), width: 0, height: 0, rect: null })
         dialog.showModal()
       }
@@ -4646,6 +4660,11 @@ defineClientPayload({
     browserPreviewCropError.set('')
     browserPreviewCropBusy.set(false)
     previewCropDrag = null
+    previewAnnotationMode.set('')
+    previewAnnotationNote.set('')
+    previewAnnotationStrokes.set([])
+    previewAnnotationRegion.set(false)
+    previewStrokeDraft.set([])
   }
 
   function finishBrowserPreviewCrop() {
@@ -4661,10 +4680,12 @@ defineClientPayload({
       { ...crop.rect, [field]: event.currentTarget.valueAsNumber }, crop.width, crop.height,
     )
     if (!rect) {
+      if (previewAnnotationMode()) event.currentTarget.value = String(crop.rect[field])
       browserPreviewCropError.set('Enter an area within the image.')
       return
     }
     browserPreviewCropError.set('')
+    if (previewAnnotationMode()) previewAnnotationRegion.set(true)
     browserPreviewCrop.set({ ...crop, rect })
   }
 
@@ -4676,10 +4697,13 @@ defineClientPayload({
   }
 
   function startPreviewCropDrag(event) {
-    if (event.button !== 0 || browserPreviewCropBusy()) return
+    if (event.button !== 0 || browserPreviewCropBusy() || previewCropDrag) return
     const point = previewCropPointer(event)
     if (!point) return
-    previewCropDrag = { pointerId: event.pointerId, point }
+    const drawing = previewAnnotationMode() === 'draw'
+    if (drawing && previewAnnotationStrokes().length >= 32) return
+    if (drawing) previewStrokeDraft.set([point])
+    previewCropDrag = { pointerId: event.pointerId, point, drawing }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
@@ -4688,20 +4712,33 @@ defineClientPayload({
     const point = previewCropPointer(event)
     const crop = browserPreviewCrop()
     if (!point || !crop) return
+    if (previewCropDrag.drawing) {
+      const points = previewStrokeDraft()
+      const last = points.at(-1)
+      if (points.length < 2048 && (point.x !== last?.x || point.y !== last?.y)) previewStrokeDraft.set([...points, point])
+      return
+    }
     const rect = browserPreviewTools().previewCropFromPoints(previewCropDrag.point, point)
     if (!rect.width || !rect.height) return
     browserPreviewCropError.set('')
+    if (previewAnnotationMode()) previewAnnotationRegion.set(true)
     browserPreviewCrop.set({ ...crop, rect })
   }
 
   function finishPreviewCropDrag(event) {
     if (previewCropDrag?.pointerId !== event.pointerId) return
     movePreviewCropDrag(event)
+    if (previewCropDrag.drawing && previewStrokeDraft().length) {
+      const stroke = { points: previewStrokeDraft(), path: previewAnnotationDraftPath() }
+      previewAnnotationStrokes.set([...previewAnnotationStrokes(), stroke])
+    }
     cancelPreviewCropDrag(event)
   }
 
   function cancelPreviewCropDrag(event) {
-    if (previewCropDrag?.pointerId === event.pointerId) previewCropDrag = null
+    if (previewCropDrag?.pointerId !== event.pointerId) return
+    previewCropDrag = null
+    previewStrokeDraft.set([])
   }
 
   function previewCropSelectionStyle() {
@@ -4711,17 +4748,42 @@ defineClientPayload({
     return `left:${100 * x / crop.width}%;top:${100 * y / crop.height}%;width:${100 * width / crop.width}%;height:${100 * height / crop.height}%`
   }
 
+  function setPreviewAnnotationMode(mode) {
+    previewAnnotationMode.set(mode)
+    if (browserPreviewCrop()?.rect) browserPreviewCropError.set('')
+  }
+
+  function clearPreviewAnnotationMarks() {
+    const crop = browserPreviewCrop()
+    if (crop?.width) browserPreviewCrop.set({ ...crop, rect: { x: 0, y: 0, width: crop.width, height: crop.height } })
+    previewAnnotationStrokes.set([])
+    previewAnnotationRegion.set(false)
+    browserPreviewCropError.set('')
+  }
+
   async function attachCroppedBrowserPreview() {
     const crop = browserPreviewCrop()
     const image = browserPreviewCropImage.current
     const dialog = browserPreviewCropDialog.current
-    if (!crop?.rect || !image || !dialog?.open || browserPreviewCropBusy() || browserPreviewCropError()) return
+    const annotation = Boolean(previewAnnotationMode())
+    if (!crop?.rect || !image || !dialog?.open || browserPreviewCropBusy() || browserPreviewCropError()
+      || (annotation && !previewAnnotationReady())) return
     browserPreviewCropBusy.set(true)
     browserPreviewCropError.set('')
     try {
-      const result = await browserPreviewTools().cropBrowserPreview(image, crop.rect)
+      const note = annotation ? previewAnnotationNote().trim() : ''
+      const result = annotation
+        ? await browserPreviewTools().annotateBrowserPreview(image, previewAnnotationStrokes().map(stroke => stroke.points), previewAnnotationRegion() ? crop.rect : undefined)
+        : await browserPreviewTools().cropBrowserPreview(image, crop.rect)
       if (!dialog.open || browserPreviewCrop()?.url !== crop.url) return
-      addPreviewAttachment(result)
+      const editor = promptRef.current
+      if (note && !editor) throw new Error('The draft editor is unavailable.')
+      addPreviewAttachment(result, annotation ? 'Annotation added to draft.' : 'Capture added to draft.')
+      if (note) {
+        editor.value += (editor.value ? '\n\n' : '') + 'Preview note: ' + note
+        editor.setSelectionRange(editor.value.length, editor.value.length)
+        promptEdited()
+      }
       dialog.close()
     }
     catch (error) {

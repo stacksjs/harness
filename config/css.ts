@@ -1450,6 +1450,23 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-preview-tab] > button:first-child { padding-block: 7px; text-align: start; font-size: 12px; }
 [data-preview-address] { border-block: 1px solid var(--workspace-line); }
 [data-preview-address] > input { min-height: 32px; appearance: none; background: transparent; color: inherit; border: 1px solid var(--workspace-line); font-size: 13px; }
+[data-preview-annotation-tools]:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px; }
+[data-preview-annotation-tools] button { padding-inline: 8px; min-height: 36px; font-size: 12px; border: 1px solid rgb(128 128 128 / 35%); border-radius: 6px; }
+[data-preview-annotation-tools] button[aria-pressed="true"] { background: rgb(120 120 120 / 22%); }
+[data-preview-annotation-tools] button:disabled { opacity: .45; }
+[data-preview-ink], [data-preview-annotation-region] { position: absolute; pointer-events: none; }
+[data-preview-ink] { inset: 0; width: 100%; height: 100%; }
+[data-preview-annotation-region] { border: 2px solid #ffca57; outline: 1px solid #242028; }
+[data-preview-selection-fields][hidden] { display: none; }
+[data-preview-annotation-note]:not([hidden]) { display: grid; gap: 4px; font-size: 12px; }
+[data-preview-annotation-note] textarea { padding: 8px; min-width: 0; background: transparent; color: inherit; border: 1px solid rgb(128 128 128 / 35%); border-radius: 6px; resize: vertical; }
+@media (max-width: 47.99rem) {
+  [data-preview-annotation-tools]:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 47.99rem), (pointer: coarse) {
+  [data-preview-annotation-tools] button { min-height: 44px; }
+  [data-preview-annotation-note] textarea { font-size: 16px; }
+}
 [data-preview-record-button][data-recording="true"] { color: #b91c1c; }
 .dark [data-preview-record-button][data-recording="true"] { color: #fca5a5; }
 [data-preview-address] .harness-icon-button:disabled, [data-browser-pane] header button:disabled { opacity: .4; }

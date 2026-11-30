@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewInkPath, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -76,6 +76,13 @@ describe('workspace browser addresses', () => {
       covered = true
       return 'data:image/png;base64,'
     }, true)).rejects.toThrow('Recording stopped because the preview was covered.')
+  })
+
+  it('lays out annotation paths relative to the captured pixels', () => {
+    expect(previewInkPath([{ x: 100, y: 60 }, { x: 300, y: 120 }], 600, 240))
+      .toBe('M166.66666666666666,250 L500,500')
+    expect(previewInkPath([{ x: 100, y: 60 }], 400, 240)).toBe('M250,250 l0.01,0')
+    expect(previewInkPath([], 600, 400)).toBe('')
   })
 
   it('maps a reverse drag from the scaled preview to capture pixels', () => {

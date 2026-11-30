@@ -15,7 +15,10 @@
       <span class="size-4 i-hugeicons-add-01" aria-hidden="true"></span>
     </button>
     <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || previewRecordingPhase() !== 'idle' || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="capturePreviewAction($event)" class="px-2 min-h-9 text-xs" aria-label="Attach preview capture" :title="previewRecordingAvailable() ? 'Attach preview capture · Shift-click to record' : 'Attach preview capture'">Capture</button>
-    <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || previewRecordingPhase() !== 'idle' || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview(true, $event)" class="px-2 min-h-9 text-xs" aria-label="Crop preview capture" title="Crop preview capture">Crop</button>
+    <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || previewRecordingPhase() !== 'idle' || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview('crop', $event)" class="px-2 min-h-9 text-xs" aria-label="Crop preview capture" title="Crop preview capture">Crop</button>
+    <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || previewRecordingPhase() !== 'idle' || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview('annotate', $event)" class="harness-icon-button" aria-label="Annotate preview" title="Annotate preview">
+      <span class="size-4 i-hugeicons-pencil-edit-02" aria-hidden="true"></span>
+    </button>
     <button type="button" data-preview-record-button hidden :hidden="!previewRecordingAvailable() || !browserPreviewEmbedded()" :data-recording="previewRecordingPhase() === 'recording'" :disabled="previewRecordingPhase() === 'saving' || (previewRecordingPhase() === 'idle' && (!activePreviewUrl() || browserPreviewCapturing() || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt))" @click="togglePreviewRecording" class="harness-icon-button" :aria-label="previewRecordingPhase() === 'idle' ? 'Record preview' : 'Stop preview recording'" :title="previewRecordingPhase() === 'idle' ? 'Record preview' : 'Stop preview recording'">
       <span class="size-4" :class="previewRecordingPhase() === 'idle' ? 'i-hugeicons-record' : 'i-hugeicons-stop'" aria-hidden="true"></span>
     </button>
@@ -130,23 +133,42 @@
   <dialog ref="browserPreviewCropDialogBox" aria-labelledby="preview-crop-title" @close="finishBrowserPreviewCrop" class="m-auto w-[min(92vw,50rem)] max-h-[90vh] overflow-auto bg-white text-neutral-900 rounded-xl border border-black/15 shadow-xl backdrop:bg-black/40 dark:bg-neutral-900 dark:text-neutral-100 dark:border-white/20">
     <form @submit.prevent="attachCroppedBrowserPreview" class="grid gap-3 p-4">
       <div>
-        <h2 id="preview-crop-title" class="font-semibold text-sm">Crop preview capture</h2>
-        <p class="mt-1 text-xs text-neutral-600 dark:text-neutral-400">Drag over the image or enter the area in pixels.</p>
+        <h2 id="preview-crop-title" class="font-semibold text-sm" :text="previewAnnotationMode() ? 'Annotate preview' : 'Crop preview capture'">Crop preview capture</h2>
+        <p class="mt-1 text-xs text-neutral-600 dark:text-neutral-400" :text="previewAnnotationMode() ? 'Mark the screenshot or add a note for the draft.' : 'Drag over the image or enter the area in pixels.'">Drag over the image or enter the area in pixels.</p>
+      </div>
+      <div data-preview-annotation-tools role="group" aria-label="Annotation tools" hidden :hidden="!previewAnnotationMode()">
+        <button type="button" :aria-pressed="previewAnnotationMode() === 'draw'" :disabled="browserPreviewCropBusy()" @click="setPreviewAnnotationMode('draw')">Draw</button>
+        <button type="button" :aria-pressed="previewAnnotationMode() === 'region'" :disabled="browserPreviewCropBusy()" @click="setPreviewAnnotationMode('region')">Highlight area</button>
+        <button type="button" :disabled="!previewAnnotationStrokes().length || browserPreviewCropBusy()" @click="previewAnnotationStrokes.set(previewAnnotationStrokes().slice(0, -1))">Undo stroke</button>
+        <button type="button" :disabled="(!previewAnnotationStrokes().length && !previewAnnotationRegion()) || browserPreviewCropBusy()" @click="clearPreviewAnnotationMarks">Clear marks</button>
       </div>
       <div data-preview-crop-surface class="relative mx-auto w-fit max-w-full overflow-hidden rounded-md touch-none select-none" @pointerdown="startPreviewCropDrag" @pointermove="movePreviewCropDrag" @pointerup="finishPreviewCropDrag" @pointercancel="cancelPreviewCropDrag" @lostpointercapture="cancelPreviewCropDrag">
-        <img ref="browserPreviewCropImageBox" :src="browserPreviewCrop()?.url || null" @load="initializeBrowserPreviewCrop" @error="browserPreviewCropError.set('Could not load the captured image.')" alt="Preview image to crop" draggable="false" class="block max-w-full max-h-[46vh]">
-        <div hidden :hidden="!browserPreviewCrop()?.rect" :style="previewCropSelectionStyle()" aria-hidden="true" class="absolute border-2 border-white shadow-[0_0_0_100vmax_rgba(0,0,0,.52)] pointer-events-none"></div>
+        <img ref="browserPreviewCropImageBox" :src="browserPreviewCrop()?.url || null" @load="initializeBrowserPreviewCrop" @error="browserPreviewCropError.set('Could not load the captured image.')" alt="Preview image to crop" :alt="previewAnnotationMode() ? 'Preview image to annotate' : 'Preview image to crop'" draggable="false" class="block max-w-full max-h-[46vh]">
+        <div hidden :hidden="!browserPreviewCrop()?.rect || Boolean(previewAnnotationMode())" :style="previewCropSelectionStyle()" aria-hidden="true" class="absolute border-2 border-white shadow-[0_0_0_100vmax_rgba(0,0,0,.52)] pointer-events-none"></div>
+        <template :if="Boolean(previewAnnotationMode())">
+          <div data-preview-annotation-region hidden :hidden="!previewAnnotationRegion()" :style="previewCropSelectionStyle()" aria-hidden="true"></div>
+          <svg data-preview-ink aria-hidden="true" viewBox="0 0 1000 1000" preserveAspectRatio="none" fill="none" stroke-linejoin="round" stroke-linecap="round">
+            <path data-saved-path :d="previewAnnotationSavedPath()" :stroke="browserPreviewTools()?.PREVIEW_INK_OUTLINE" stroke-width="6" vector-effect="non-scaling-stroke"></path>
+            <path data-saved-path :d="previewAnnotationSavedPath()" :stroke="browserPreviewTools()?.PREVIEW_INK_COLOR" stroke-width="3" vector-effect="non-scaling-stroke"></path>
+            <path :d="previewAnnotationDraftPath()" :stroke="browserPreviewTools()?.PREVIEW_INK_OUTLINE" stroke-width="6" vector-effect="non-scaling-stroke"></path>
+            <path :d="previewAnnotationDraftPath()" :stroke="browserPreviewTools()?.PREVIEW_INK_COLOR" stroke-width="3" vector-effect="non-scaling-stroke"></path>
+          </svg>
+        </template>
       </div>
-      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Crop dimensions" role="group">
+      <div data-preview-selection-fields :hidden="previewAnnotationMode() === 'draw'" class="grid grid-cols-2 gap-2 sm:grid-cols-4" :aria-label="previewAnnotationMode() ? 'Highlight dimensions' : 'Crop dimensions'" role="group">
         <label class="grid gap-1 text-xs">Left<input type="number" min="0" step="1" :value="browserPreviewCrop()?.rect?.x || 0" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy()" @change="updatePreviewCropField('x', $event)" class="px-2 w-full min-w-0 min-h-11 border border-black/15 bg-white text-neutral-900 rounded-md sm:min-h-9 dark:bg-neutral-800 dark:text-neutral-100 dark:border-white/20"></label>
         <label class="grid gap-1 text-xs">Top<input type="number" min="0" step="1" :value="browserPreviewCrop()?.rect?.y || 0" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy()" @change="updatePreviewCropField('y', $event)" class="px-2 w-full min-w-0 min-h-11 border border-black/15 bg-white text-neutral-900 rounded-md sm:min-h-9 dark:bg-neutral-800 dark:text-neutral-100 dark:border-white/20"></label>
         <label class="grid gap-1 text-xs">Width<input type="number" min="1" step="1" :value="browserPreviewCrop()?.rect?.width || 1" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy()" @change="updatePreviewCropField('width', $event)" class="px-2 w-full min-w-0 min-h-11 border border-black/15 bg-white text-neutral-900 rounded-md sm:min-h-9 dark:bg-neutral-800 dark:text-neutral-100 dark:border-white/20"></label>
         <label class="grid gap-1 text-xs">Height<input type="number" min="1" step="1" :value="browserPreviewCrop()?.rect?.height || 1" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy()" @change="updatePreviewCropField('height', $event)" class="px-2 w-full min-w-0 min-h-11 border border-black/15 bg-white text-neutral-900 rounded-md sm:min-h-9 dark:bg-neutral-800 dark:text-neutral-100 dark:border-white/20"></label>
       </div>
+      <label data-preview-annotation-note hidden :hidden="!previewAnnotationMode()">
+        <span>Note for the draft <span class="text-neutral-500 dark:text-neutral-400">(optional)</span></span>
+        <textarea rows="2" maxlength="4000" :value="previewAnnotationNote()" :disabled="browserPreviewCropBusy()" @input="previewAnnotationNote.set($event.currentTarget.value)"></textarea>
+      </label>
       <p role="alert" hidden :hidden="!browserPreviewCropError()" :text="browserPreviewCropError()" class="text-xs text-red-700 dark:text-red-300"></p>
       <div class="flex flex-wrap justify-end gap-2">
         <button type="button" @click="browserPreviewCropDialog.current?.close()" class="px-3 min-h-11 text-xs rounded-md sm:min-h-9">Cancel</button>
-        <button type="submit" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy() || Boolean(browserPreviewCropError())" class="px-3 min-h-11 text-xs bg-neutral-900 text-white rounded-md disabled:opacity-50 sm:min-h-9 dark:bg-white dark:text-neutral-900">Attach crop</button>
+        <button type="submit" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy() || Boolean(browserPreviewCropError()) || (Boolean(previewAnnotationMode()) && !previewAnnotationReady())" class="px-3 min-h-11 text-xs bg-neutral-900 text-white rounded-md disabled:opacity-50 sm:min-h-9 dark:bg-white dark:text-neutral-900" :text="previewAnnotationMode() ? 'Attach annotation' : 'Attach crop'">Attach crop</button>
       </div>
     </form>
   </dialog>
