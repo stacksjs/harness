@@ -1,7 +1,7 @@
 import type { Query, SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { DriverKind } from '@harness/contract'
 import { describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ClaudeInstance, claudeAuthStatus, translate } from '../src/claude'
@@ -193,14 +193,14 @@ it('forks and remaps Claude history within the selected account without changing
   }
 })
 
-it('verifies a Claude rewind in the selected account and passes the durable boundary to the SDK', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'harness-claude-rewind-'))
+it('verifies Claude rewind and restart continuation in the selected account', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'harness-claude-rewind-')))
   const providerSessionId = crypto.randomUUID()
   const ids = Array.from({ length: 6 }, () => crypto.randomUUID())
   const differentIds = Array.from({ length: 6 }, () => crypto.randomUUID())
   const point = { providerSessionId, beforeTurnId: ids[3]!, newestTurnId: ids[5]!, retainedTurnId: ids[1]! }
   const transcript = async (home: string, messages: string[]) => {
-    const project = join(root, home, 'projects', 'fixture-project')
+    const project = join(root, home, 'projects', root.replace(/[^a-z0-9-]/giu, '-'))
     await mkdir(project, { recursive: true })
     const content = messages.map((uuid, index) => {
       const type = index % 2 === 0 ? 'user' : 'assistant'
@@ -241,11 +241,27 @@ it('verifies a Claude rewind in the selected account and passes the durable boun
     for await (const event of instance.startTurn({ text: 'Do not launch.', providerSessionId, resumeSessionAt: differentIds[1] })) events.push(event)
     expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('saved rewind point') })
     expect(launches).toBe(1)
+    const resume = { text: 'Continue the same conversation.', providerSessionId, requireResume: true, restartContinuation: true } as const
+    const account = (home: string) => new ClaudeInstance({ workspacePath: root, home }, ({ prompt, options }) => {
+      launches++
+      expect(prompt).toBe(resume.text)
+      expect(options?.resume).toBe(providerSessionId)
+      expect(options?.env?.CLAUDE_CONFIG_DIR).toBe(join(root, 'work'))
+      return {
+        async *[Symbol.asyncIterator]() { yield { ...successResult(0), session_id: providerSessionId } },
+        close() {},
+      } as unknown as Query
+    })
+    for await (const event of account('work').startTurn(resume)) events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'turn-complete' })
+    for await (const event of account('unconfigured').startTurn(resume)) events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'resume-unavailable' })
+    expect(launches).toBe(2)
     expect(await readFile(work.path, 'utf8')).toBe(work.content)
     expect(await readFile(personal.path, 'utf8')).toBe(personal.content)
   }
   finally { await rm(root, { recursive: true, force: true }) }
-})
+}, 60_000)
 
 describe('Claude driver — translating the SDK stream', () => {
   it('turns a text delta into an assistant delta', () => {

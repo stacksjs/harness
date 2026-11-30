@@ -592,16 +592,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     return { workspace: added.workspaceId, profile: added.profileId }
   })
 
-  // Close out turns that were in flight when the process last stopped.
-  //
-  // A turn only runs because a provider instance is running it, and those die
-  // with the process. Replay faithfully restores the running or waiting
-  // session, but nothing is going to finish it. Left alone it will not accept a new
-  // turn ("a turn is already running") and it will not accept a revert, so the
-  // only recovery is for someone to notice and press stop.
-  //
-  // Recorded as an interruption rather than quietly rewritten, so the log says
-  // what happened.
+  // Persist interruption and any native continuation in one command. A
+  // second crash between acceptance and launch leaves a visible interruption.
+  const restartContinuations: HarnessEvent[][] = []
   for (const session of engine.current.sessions.values()) {
     if (session.gitBranchAttempt) await resolveRepositoryBranch(session, session.gitBranchAttempt, false).catch(() => {})
     if (session.worktreeIntent) await runtime.recoverWorktree(session.id)
@@ -624,11 +617,13 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }
     const turn = session.turns.at(-1)
     if (isTurnActive(session.state) && turn?.status === 'running') {
-      await engine.dispatchInternal({
+      const result = await engine.dispatchInternal({
         id: `boot_interrupt_${session.id}_${turn.id}`,
         at: Date.now(),
-        command: { type: 'session.turn.interrupt', sessionId: session.id },
+        command: { type: 'thread.turn.recover', sessionId: session.id, turnId: turn.id },
       })
+      if (!result.replayed && result.events.some(event => event.payload.type === 'turn.started'))
+        restartContinuations.push(result.events)
     }
     else if (session.followUps.entries.length && !session.followUps.held) {
       await engine.dispatchInternal({
@@ -2321,6 +2316,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               throw new Error('Change the sleep preference on the Harness host.')
             if (command.type === 'settings.update' && command.changes?.enableProviderUpdateChecks !== undefined)
               throw new Error('Change provider update checks on the Harness host.')
+            if (command.type === 'settings.update' && (command.changes?.continueThreadsAfterRestart !== undefined
+              || (Array.isArray(command.inherit) && command.inherit.includes('continueThreadsAfterRestart'))))
+              throw new Error('Change restart continuation on the Harness host.')
             if (command.type === 'session.permission.set'
               || ((command.type === 'session.create' || command.type === 'session.scratch.create') && command.permissionMode !== undefined)
               || (command.type === 'settings.update' && (command.changes?.defaultPermissionMode !== undefined
@@ -3491,6 +3489,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   scheduleThreadMaintenance()
   runPendingSettlements()
   projectClones.recover()
+  for (const events of restartContinuations) startAcceptedTurn(events)
   workflows?.wake()
   return {
     server,

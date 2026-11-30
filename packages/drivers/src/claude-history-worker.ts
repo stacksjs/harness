@@ -1,4 +1,4 @@
-import { forkSession, getSessionMessages } from '@anthropic-ai/claude-agent-sdk'
+import { forkSession, getSessionInfo, getSessionMessages } from '@anthropic-ai/claude-agent-sdk'
 import { parentPort } from 'node:worker_threads'
 import type { ConversationRewindInput, ForkInput, ForkResult } from './types'
 
@@ -8,6 +8,7 @@ export type ClaudeHistoryRequest =
   | { type: 'fork', input: ClaudeForkInput }
   | { type: 'rewind', input: ConversationRewindInput }
   | { type: 'resume', providerSessionId: string, resumeSessionAt: string }
+  | { type: 'available', providerSessionId: string, dir: string }
 
 export type ClaudeHistoryResult<T extends ClaudeHistoryRequest> = T['type'] extends 'fork' ? ForkResult | null : boolean
 
@@ -52,6 +53,7 @@ async function forkClaudeHistory(input: ClaudeForkInput): Promise<ForkResult | n
 async function run(request: ClaudeHistoryRequest): Promise<ForkResult | null | boolean> {
   if (request.type === 'fork') return forkClaudeHistory(request.input)
   if (request.type === 'rewind') return verifyClaudeRewind(request.input)
+  if (request.type === 'available') return Boolean(await getSessionInfo(request.providerSessionId, { dir: request.dir }))
   const messages = await getSessionMessages(request.providerSessionId)
   return messages.some(message => message.type === 'assistant' && message.uuid === request.resumeSessionAt)
 }

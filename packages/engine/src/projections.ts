@@ -187,6 +187,11 @@ export interface TurnState {
   steerable?: boolean
   canReplaceWithImage?: true
   replacesTurnId?: number
+  restartedFromTurnId?: number
+  /** The provider confirmed this binding while running this turn. */
+  boundProviderSessionId?: string
+  /** Workflow-backed runs have their own restart and retry policy. */
+  startedByWorkflow?: true
   steered?: Array<{ id: string, text: string, terminalExcerpts?: TerminalExcerpt[] }>
   /**
    * What the agent replied, accumulated from deltas.
@@ -738,6 +743,9 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       if (session) {
         if (session.providerSessionId !== p.providerSessionId) forgetProviderConversation(session)
         session.providerSessionId = p.providerSessionId
+        const turn = session.turns.at(-1)
+        if (turn && turn.id === p.turnId && turn.status === 'running' && p.providerSessionId)
+          turn.boundProviderSessionId = p.providerSessionId
       }
       break
     }
@@ -911,6 +919,8 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.automaticCompaction ? { automaticCompaction: true } : {}),
         ...(p.freshContext ? { freshContext: true } : {}),
         ...(p.replacesTurnId === undefined ? {} : { replacesTurnId: p.replacesTurnId }),
+        ...(p.restartedFromTurnId === undefined ? {} : { restartedFromTurnId: p.restartedFromTurnId }),
+        ...(event.commandId.startsWith('workflow_agent_') ? { startedByWorkflow: true } : {}),
         ...(p.codexSelection ? { codexSelection: p.codexSelection } : {}),
         ...(p.modelSelection ? { modelSelection: p.modelSelection } : {}),
         ...(p.modelChanged ? { modelChanged: true } : {}),

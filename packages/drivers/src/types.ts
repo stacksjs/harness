@@ -133,6 +133,8 @@ export interface StartTurnInput {
   providerSessionId?: string
   /** A failed resume must settle before any prompt is sent to a different conversation. */
   requireResume?: boolean
+  /** A background continuation cannot reopen an archived native conversation. */
+  restartContinuation?: true
   /** Resume Claude Code through this saved assistant message. */
   resumeSessionAt?: string
   /** The native fork transcript can still be stored under the source worktree. */

@@ -345,6 +345,7 @@ export class ClaudeInstance implements ProviderInstance {
   private async run(input: StartTurnInput, queue: EventQueue, compacting: boolean): Promise<void> {
     let run: Query | undefined
     let bound = input.providerSessionId ?? null
+    let announcedBinding = false
     let compacted = false
     let providerTurnId: string | undefined
     let occupancy: { model: string, usedTokens: number, promptCacheExpiresAt?: number } | undefined
@@ -353,6 +354,16 @@ export class ClaudeInstance implements ProviderInstance {
       const sdk = !this.queryFactory || input.readHandoffHistory ? await import('@anthropic-ai/claude-agent-sdk') : undefined
       const query = this.queryFactory ?? sdk!.query
       const options = this.options(queue, input.providerSessionId)
+      if (input.restartContinuation) {
+        const available = input.providerSessionId && (input.forkAcrossWorktrees || await this.history({
+          type: 'available', providerSessionId: input.providerSessionId, dir: this.config.workspacePath,
+        }))
+        if (!available) {
+          queue.finish({ type: 'resume-unavailable' })
+          return
+        }
+      }
+      if (queue.closed) return
       const requested = this.config.permissionMode
       if (requested) {
         const inspectPolicy = requested === 'auto' || requested === 'full-access'
@@ -413,9 +424,10 @@ export class ClaudeInstance implements ProviderInstance {
           queue.finish({ type: 'error', message })
           return
         }
-        if (!bound && 'session_id' in message && message.session_id) {
+        if (!announcedBinding && 'session_id' in message && message.session_id && (!bound || (!compacting && message.session_id === bound))) {
           bound = message.session_id
-          queue.push({ type: 'session-bound', providerSessionId: message.session_id })
+          announcedBinding = true
+          queue.push({ type: 'session-bound', providerSessionId: bound })
         }
 
         if (compacting && message.type === 'system' && message.subtype === 'compact_boundary') compacted = true

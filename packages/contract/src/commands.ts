@@ -199,6 +199,7 @@ export type ClientCommand =
 export type InternalCommand =
   | { type: 'thread.history.import', workspaceId: number, driverKind: 'claude' | 'codex' | 'pi', providerInstanceId?: number, history: ImportedThreadHistory }
   | { type: 'thread.turn.interrupt', sessionId: number, turnId: number }
+  | { type: 'thread.turn.recover', sessionId: number, turnId: number }
   | { type: 'thread.snooze.elapsed', sessionId: number, until: number }
   | { type: 'thread.settle.inactive', sessionId: number }
   | { type: 'thread.steer.ready', sessionId: number, turnId: number, canReplaceWithImage?: true }
@@ -236,7 +237,7 @@ export type InternalCommand =
   | { type: 'thread.checkpoint.restored', sessionId: number, checkpointId: number, restored: number, removed: number, skipped?: string[] }
   | { type: 'thread.checkpoint.restore-failed', sessionId: number, checkpointId: number, message: string }
   | { type: 'thread.checkpoint.capture', sessionId: number, turnId: number, kind: 'turn-start' | 'turn-end' | 'manual', vcsRef: string, tree?: string, repositories?: RepositoryCheckpoint[] }
-  | { type: 'thread.session.set', sessionId: number, providerSessionId: string }
+  | { type: 'thread.session.set', sessionId: number, providerSessionId: string, turnId?: number }
   | { type: 'thread.handoff.claim', sessionId: number, turnId: number, providerSessionId: string }
   | { type: 'thread.error', sessionId: number, message: string, turnId?: number }
   /**

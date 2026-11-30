@@ -103,6 +103,8 @@ export interface HostSettings {
   keepAwakeWhileAgentsWork: boolean
   /** Look for newer provider CLI releases when viewing Providers. */
   enableProviderUpdateChecks: boolean
+  /** Continue eligible native conversations interrupted by a host restart. */
+  continueThreadsAfterRestart: boolean
   /** Ordered menu presets; an empty list leaves only the custom-date action. */
   snoozePresets: readonly SnoozePreset[]
 }
@@ -120,6 +122,7 @@ export const defaultHostSettings: Readonly<HostSettings> = Object.freeze({
   autoSettleAfterDays: 7,
   keepAwakeWhileAgentsWork: true,
   enableProviderUpdateChecks: true,
+  continueThreadsAfterRestart: true,
   snoozePresets: defaultSnoozePresets,
 })
 
@@ -222,6 +225,8 @@ export function acceptedSettings(changes: unknown): Partial<HostSettings> {
     accepted.keepAwakeWhileAgentsWork = source.keepAwakeWhileAgentsWork
   if (typeof source.enableProviderUpdateChecks === 'boolean')
     accepted.enableProviderUpdateChecks = source.enableProviderUpdateChecks
+  if (typeof source.continueThreadsAfterRestart === 'boolean')
+    accepted.continueThreadsAfterRestart = source.continueThreadsAfterRestart
   const presets = acceptedSnoozePresets(source.snoozePresets)
   if (presets) accepted.snoozePresets = presets
   return accepted

@@ -1395,6 +1395,33 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       return [{ sessionId: command.sessionId, commandId, at, payload: { type: 'turn.interrupted', turnId: turn.id } }]
     }
 
+    case 'thread.turn.recover': {
+      const session = state.sessions.get(command.sessionId)
+      const turn = session?.turns.at(-1)
+      if (!session || turn?.id !== command.turnId || turn.status !== 'running') return []
+      const interrupted: AppendableEvent = { sessionId: session.id, commandId, at, payload: { type: 'turn.interrupted', turnId: turn.id } }
+      if (session.state !== 'running' || turn.compaction || turn.startedByWorkflow || turn.restartedFromTurnId !== undefined
+        || !session.providerSessionId || turn.boundProviderSessionId !== session.providerSessionId
+        || (!turn.response.trim() && !turn.toolCalls.length && !turn.steerable)
+        || session.pendingApprovals.length || session.pendingInputs.length
+        || session.handoff?.pending || session.pendingRewind || session.conversationRewind || providerConversation(session)?.resumeSessionAt
+        || session.navigation?.archivedAt || session.navigation?.settledAt || (session.navigation?.snoozedUntil ?? 0) > at
+        || (session.driverKind !== 'claude' && session.driverKind !== 'codex')
+        || !state.workspaces.get(session.workspaceId)?.trusted
+        || !workspaceSettings(state, session.workspaceId).continueThreadsAfterRestart) return [interrupted]
+
+      const prompt = 'The Harness host restarted and interrupted the previous turn. Continue the unfinished work in this conversation. Check the current state and verify which previous actions completed before repeating anything that could change files or external systems. If you cannot determine what is safe to continue, explain what remains uncertain.'
+      const result: AppendableEvent[] = [interrupted, {
+        sessionId: session.id,
+        commandId,
+        at,
+        payload: { ...turnStarted(session, prompt), restartedFromTurnId: turn.id },
+      }]
+      if (session.followUps.entries.length)
+        result.push({ sessionId: session.id, commandId, at, payload: { type: 'queue.held' } })
+      return result
+    }
+
     case 'session.turn.interrupt': {
       const session = state.sessions.get(command.sessionId)
       if (!session)
@@ -1665,13 +1692,16 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       }]
     }
 
-    case 'thread.session.set':
+    case 'thread.session.set': {
+      const turn = state.sessions.get(command.sessionId)?.turns.at(-1)
+      if (command.turnId !== undefined && (turn?.id !== command.turnId || turn.status !== 'running')) return []
       return [{
         sessionId: command.sessionId,
         commandId,
         at,
-        payload: { type: 'session.provider-bound', providerSessionId: command.providerSessionId },
+        payload: { type: 'session.provider-bound', providerSessionId: command.providerSessionId, ...(command.turnId === undefined ? {} : { turnId: command.turnId }) },
       }]
+    }
 
     case 'thread.error': {
       if (command.turnId !== undefined) {

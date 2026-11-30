@@ -304,6 +304,9 @@ describe('thread permission policy', () => {
         'paired-inherit-mode': { type: 'settings.update', workspaceId, changes: {}, inherit: ['defaultPermissionMode'] },
         'paired-sleep-preference': { type: 'settings.update', changes: { keepAwakeWhileAgentsWork: false } },
         'paired-update-preference': { type: 'settings.update', changes: { enableProviderUpdateChecks: false } },
+        'paired-restart-preference': { type: 'settings.update', changes: { continueThreadsAfterRestart: false } },
+        'paired-project-restart-preference': { type: 'settings.update', workspaceId, changes: { continueThreadsAfterRestart: true } },
+        'paired-restart-inherit': { type: 'settings.update', workspaceId, changes: {}, inherit: ['continueThreadsAfterRestart'] },
       }
       for (const [id, command] of Object.entries(blocked)) {
         send(device, id, command)
@@ -4337,6 +4340,8 @@ describe('a restart does not strand a turn', () => {
       async create() {
         return {
           async *startTurn() {
+            yield { type: 'session-bound', providerSessionId: 'awaiting-approval-native-thread' }
+            yield { type: 'assistant-delta', text: 'Waiting for your decision.' }
             yield { type: 'approval-request', requestId: 'apr_1', toolName: 'Write', args: {} }
             await new Promise(() => {})
           },
@@ -4351,7 +4356,7 @@ describe('a restart does not strand a turn', () => {
     const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
     const { sessionId } = await bootstrap(client)
     client.send({ t: 'dispatch', envelope: { id: 'c_turn', at: 5, command: { type: 'session.turn.start', sessionId, text: 'hi' } } })
-    await client.waitFor('approval.requested')
+    expect(await client.waitFor('approval.requested', 10_000)).toBeTruthy()
 
     // Stranded, exactly as it would be after a crash.
     expect(harness.engine.current.sessions.get(sessionId)!.state).toBe('awaiting-approval')
@@ -4364,10 +4369,95 @@ describe('a restart does not strand a turn', () => {
 
     const session = harness.engine.current.sessions.get(sessionId)!
     expect(session.state).toBe('idle')
+    expect(session.turns).toHaveLength(1)
     expect(session.turns.at(-1)!.status).toBe('interrupted')
     // And nothing is still waiting on a decision that can never be answered.
     expect(session.pendingApprovals).toEqual([])
   })
+
+  it.each(['confirmed', 'disabled', 'project override', 'workflow', 'ambiguous', 'resume unavailable', 'interrupted continuation'] as const)(
+    'recovers a stranded turn according to its durable state (%s)',
+    async (scenario) => {
+      const databasePath = join(dir, 'test.sqlite')
+      const { driver } = fakeDriver([])
+      const resumed: StartTurnInput[] = []
+      const workspaceId = derivedId('c_w')
+      harness = await serve({ port, databasePath, resolveDriver: () => driver })
+      const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+      const { sessionId } = await bootstrap(client)
+      const dispatch = (id: string, command: Command) => harness.engine.dispatchInternal({ id, at: Date.now(), command })
+      if (scenario === 'disabled' || scenario === 'project override')
+        await dispatch('recovery-disabled', { type: 'settings.update', changes: { continueThreadsAfterRestart: false } })
+      if (scenario === 'project override')
+        await dispatch('project-recovery-enabled', { type: 'settings.update', workspaceId, changes: { continueThreadsAfterRestart: true } })
+      await dispatch(scenario === 'workflow' ? 'workflow_agent_fixture_turn' : 'original-turn', {
+        type: 'session.turn.start', sessionId, text: 'An original request with a side effect.',
+      })
+      const turnId = harness.engine.current.sessions.get(sessionId)!.turns.at(-1)!.id
+      // An old binding without this turn's acknowledgment can survive a crash
+      // before the provider received the request.
+      await dispatch('native-binding', { type: 'thread.session.set', sessionId, providerSessionId: 'native-thread', ...(scenario === 'ambiguous' ? {} : { turnId }) })
+      await dispatch('partial-reply', { type: 'thread.message.assistant.delta', sessionId, turnId, text: 'Checking the existing state.' })
+      await dispatch('later-message', { type: 'session.queue.add', sessionId, text: 'A later request.' })
+      client.close()
+      harness.stop()
+
+      const recoveryDriver: Driver = {
+        ...driver,
+        async create() {
+          return {
+            ...await driver.create({ workspacePath: dir }),
+            async *startTurn(input) {
+              resumed.push(input)
+              if (scenario === 'resume unavailable') {
+                yield { type: 'resume-unavailable' }
+                return
+              }
+              if (scenario === 'interrupted continuation') {
+                yield { type: 'session-bound', providerSessionId: 'native-thread' }
+                yield { type: 'assistant-delta', text: 'Continuing.' }
+                await new Promise(() => {})
+              }
+              yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+            },
+          }
+        },
+      }
+      port = 0
+      harness = await serve({ port, databasePath, resolveDriver: () => recoveryDriver })
+
+      const session = harness.engine.current.sessions.get(sessionId)!
+      expect(session.turns[0]?.status).toBe('interrupted')
+      expect(session.followUps).toMatchObject({ held: true, entries: [{ id: 'later-message' }] })
+      if (scenario === 'ambiguous' || scenario === 'disabled' || scenario === 'workflow') {
+        expect(session.turns).toHaveLength(1)
+        expect(resumed).toEqual([])
+        return
+      }
+
+      const recovery = session.turns[1]!
+      expect(recovery.restartedFromTurnId).toBe(turnId)
+      expect(recovery.attachments).toBeUndefined()
+      expect(recovery.prompt).not.toContain(session.turns[0]!.prompt)
+      const expected = scenario === 'resume unavailable' ? 'failed' : scenario === 'interrupted continuation' ? 'running' : 'complete'
+      const deadline = Date.now() + 3000
+      while (Date.now() < deadline && (recovery.status !== expected || !resumed.length
+        || (scenario === 'interrupted continuation' && !recovery.response))) await Bun.sleep(10)
+      expect(recovery.status).toBe(expected)
+      expect(resumed).toEqual([expect.objectContaining({
+        providerSessionId: 'native-thread', requireResume: true, restartContinuation: true, text: recovery.prompt,
+      })])
+
+      harness.stop()
+      port = 0
+      harness = await serve({ port, databasePath, resolveDriver: () => recoveryDriver })
+      const restored = harness.engine.current.sessions.get(sessionId)!
+      expect(restored.turns).toHaveLength(2)
+      expect(restored.turns[1]?.status).toBe(scenario === 'interrupted continuation' ? 'interrupted' : expected)
+      expect(restored.followUps.held).toBe(true)
+      expect(resumed).toHaveLength(1)
+    },
+  )
 
   it('leaves a session that was already idle alone', async () => {
     const database = join(dir, 'test.sqlite')

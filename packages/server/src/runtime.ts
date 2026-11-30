@@ -450,6 +450,10 @@ export class ProviderRuntime {
       if (running.abandoned || running.interrupted || running.turnId !== turnId) return
       const nativeHistory = running.instance.acceptsHistoricalContext ? history : undefined
       const providerSessionId = running.providerSessionId ?? (session.providerSessionId || undefined)
+      const restartedTurn = turn.restartedFromTurnId === undefined ? undefined : session.turns.at(-2)
+      if (turn.restartedFromTurnId !== undefined && (!providerSessionId
+        || restartedTurn?.id !== turn.restartedFromTurnId || restartedTurn.boundProviderSessionId !== providerSessionId))
+        throw new Error('The original provider conversation is unavailable for restart continuation.')
       const nativeFork = Boolean(providerSessionId && session.fork?.nativeSessionId === providerSessionId)
       const forkResume = nativeFork && session.driverKind === 'claude' && session.worktreePath ? { forkAcrossWorktrees: true as const } : undefined
       const claudeConversation = session.driverKind === 'claude' ? returning ?? providerConversation(session) : undefined
@@ -501,8 +505,9 @@ export class ProviderRuntime {
         // undefined, so an empty string must not be passed through as a resume
         // target.
         providerSessionId,
-        ...(returning || session.importedNative || nativeFork || resumeSessionAt || turn.replacesTurnId !== undefined
+        ...(returning || session.importedNative || nativeFork || resumeSessionAt || turn.replacesTurnId !== undefined || restartedTurn
           || (running.savedLaunch?.kiroCredentialId && providerSessionId) ? { requireResume: true } : {}),
+        ...(restartedTurn ? { restartContinuation: true } : {}),
         ...claudeResume,
       })
       if (!events) throw new Error('This provider does not support manual compaction in Harness.')
@@ -530,6 +535,8 @@ export class ProviderRuntime {
             return this.runTurn(sessionId, turnId, text)
 
           case 'session-bound':
+            if (restartedTurn && event.providerSessionId !== providerSessionId)
+              throw new Error('The provider returned a different conversation during restart continuation.')
             if (session.importedNative && event.providerSessionId !== session.importedNative.sessionId)
               throw new Error('The provider returned a different conversation. Check the selected account before sending again.')
             running.providerSessionId = event.providerSessionId
@@ -537,10 +544,14 @@ export class ProviderRuntime {
               type: 'thread.session.set',
               sessionId,
               providerSessionId: event.providerSessionId,
+              turnId,
             })
             break
 
           case 'steering-ready':
+            // Codex emits this after accepting the turn in its confirmed thread.
+            if (driverKind === 'codex' && providerSessionId && !turn.boundProviderSessionId && !running.interrupted)
+              await this.emit({ type: 'thread.session.set', sessionId, providerSessionId, turnId })
             if (running.instance.steer && !running.interrupted)
               await this.emit({ type: 'thread.steer.ready', sessionId, turnId, ...(event.canReplaceWithImage ? { canReplaceWithImage: true } : {}) })
             break

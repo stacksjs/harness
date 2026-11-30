@@ -7,7 +7,7 @@ import { approvalLabel, CodexDriver, createLineReader, readableError, threadStar
 import { PREVIEW_THREAD_ENV } from '../src/preview-owner'
 
 describe('codex thread resume', () => {
-  it.each(['ready', 'archived', 'moved-with-error', 'missing', 'different'] as const)('preserves the original conversation when an account reports %s', async (outcome) => {
+  it.each(['ready', 'archived', 'moved-with-error', 'missing', 'different', 'archived during recovery'] as const)('preserves the original conversation when an account reports %s', async (outcome) => {
     const workspacePath = mkdtempSync(join(tmpdir(), 'harness-codex-resume-'))
     const binaryPath = join(workspacePath, 'codex-fixture')
     try {
@@ -15,7 +15,7 @@ describe('codex thread resume', () => {
 import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 const outcome = ${JSON.stringify(outcome)}
-let archived = outcome === 'archived' || outcome === 'moved-with-error'
+let archived = outcome === 'archived' || outcome === 'moved-with-error' || outcome === 'archived during recovery'
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line)
   if (id === undefined) continue
@@ -38,7 +38,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       const previewOwner = 'a'.repeat(64)
       const instance = await CodexDriver.create({ binaryPath, workspacePath, autoApprove: true, previewOwner })
       try {
+        const recovering = outcome === 'archived during recovery'
         const events = instance.startTurn({
+          ...(recovering ? { requireResume: true, restartContinuation: true } : {}),
           text: 'Continue the original conversation', providerSessionId: 'native-thread',
           codexSelection: { model: 'second-model', effort: 'high' },
         })[Symbol.asyncIterator]()
@@ -48,7 +50,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           expect((await events.next()).value).toEqual({ type: 'steering-ready' })
         }
         else {
-          expect((await events.next()).value).toMatchObject({ type: 'error', message: expect.stringContaining('Check the selected account and retry') })
+          const failed = recovering ? { type: 'resume-unavailable' }
+            : { type: 'error', message: expect.stringContaining('Check the selected account and retry') }
+          expect((await events.next()).value).toMatchObject(failed)
           expect((await events.next()).done).toBe(true)
         }
         const requests = readFileSync(join(workspacePath, 'requests.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))

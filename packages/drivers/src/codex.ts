@@ -810,7 +810,7 @@ class CodexInstance implements ProviderInstance {
       }, 15_000)
       let resumed = await resume()
       if (queue.closed || this.queue !== queue) return
-      if (/\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(resumed.error?.message ?? '')) {
+      if (!input.restartContinuation && /\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(resumed.error?.message ?? '')) {
         // Some Codex versions can move the archived thread and still fail to
         // read it for the response. Verify the outcome by resuming the same ID.
         await this.request('thread/unarchive', { threadId }, 15_000)
