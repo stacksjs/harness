@@ -41,6 +41,7 @@ import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { trustedIssueRepositories } from './issue-repositories'
 import { ComposerAttachments } from './composer-attachments'
 import { buildClientCodec, buildNativeProbe } from './client-bundle'
+import { PreviewBrowser, PreviewBrowserError, previewBrowserDestination } from './preview-browser'
 import { readPreviewServers } from './preview-servers'
 import type { PreviewForwardInventory, PreviewTunnelTarget } from './preview-tunnel'
 import { PreviewTunnels, previewTunnelDestination } from './preview-tunnel'
@@ -106,6 +107,8 @@ export interface ServeOptions {
   hostname?: string
   /** Executable explicitly selected by the local Craft desktop launcher. */
   craftExecutable?: string
+  /** Chromium executable selected by the host for isolated browser previews. */
+  previewBrowserExecutable?: string
   switchDesktopEnvironment?: (origin: string) => Promise<void>
   switchDesktopSsh?: (input: unknown, signal: AbortSignal) => Promise<void>
   desktopTailnet?: {
@@ -1496,6 +1499,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const terminals = new WorkspaceTerminals<HarnessSocket>(send, new TerminalHistoryStore(databasePath))
   const previewScans = new Map<string, ReturnType<typeof readPreviewServers>>()
   const previewTunnels = new PreviewTunnels<HarnessSocket>()
+  const previewExecutable = options.previewBrowserExecutable ?? process.env.HARNESS_PREVIEW_CHROMIUM
+  const previewBrowser = previewExecutable && isAbsolute(previewExecutable) ? new PreviewBrowser(previewExecutable) : null
 
   function previewScopeAvailable(workspaceId: number, sessionId: number): boolean {
     const session = engine.current.sessions.get(sessionId)
@@ -1896,6 +1901,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     if (events.length > 0) {
       invalidateRenders()
       previewTunnels.endMatching(target => !previewScopeAvailable(target.workspaceId, target.sessionId), 'Preview scope closed.')
+      previewBrowser?.endMatching(target => !previewScopeAvailable(target.workspaceId, target.sessionId))
     }
     const changedProfiles = new Set<number>()
     let reschedule = false
@@ -3097,6 +3103,54 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         })
       }
 
+      const previewBrowserRoute = /^\/s\/([1-9]\d*)\/preview-browser(?:\/([0-9a-f-]{36}))?$/u.exec(url.pathname)
+      if (previewBrowserRoute) {
+        const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' }
+        const error = (status: number, message: string) => Response.json({ error: message }, { status, headers })
+        if (!canManageDevices(request, url, srv.requestIP(request)?.address ?? ''))
+          return error(403, 'Open this preview on the Harness host.')
+        if (!previewBrowser) return error(503, 'Configure Chromium on the Harness host to use server previews.')
+        const session = engine.current.sessions.get(Number(previewBrowserRoute[1]))
+        if (!session || !previewScopeAvailable(session.workspaceId, session.id))
+          return error(404, 'This thread has no trusted preview scope.')
+        const scope = { sessionId: session.id, workspaceId: session.workspaceId }
+        const id = previewBrowserRoute[2]
+        try {
+          if (!id && request.method === 'GET') return Response.json({ status: 'ready' }, { headers })
+          if (!id && request.method === 'POST') {
+            srv.timeout(request, 45)
+            const raw = await readRepositoryBody(request, 8192)
+            let address: unknown
+            try { address = raw ? JSON.parse(raw)?.url : null }
+            catch { return error(400, 'Enter a preview address.') }
+            const inventory = await threadPreviewServers(scope.workspaceId, scope.sessionId)
+            const destination = previewBrowserDestination(address, inventory.servers)
+            if (!destination || !previewScopeAvailable(scope.workspaceId, scope.sessionId))
+              return error(404, 'Choose a running development server for this thread.')
+            const opened = await previewBrowser.open(scope, destination)
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId) || request.signal.aborted) {
+              await previewBrowser.close(opened, scope)
+              return error(404, 'The preview scope closed.')
+            }
+            return Response.json({ id: opened }, { status: 201, headers })
+          }
+          if (id && request.method === 'GET') {
+            const frame = await previewBrowser.frame(id, scope)
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
+            return new Response(frame, { headers: { ...headers, 'content-type': 'image/jpeg' } })
+          }
+          if (id && request.method === 'DELETE') {
+            await previewBrowser.close(id, scope)
+            return new Response(null, { status: 204, headers })
+          }
+          return new Response(null, { status: 405, headers: { ...headers, allow: id ? 'GET, DELETE' : 'GET, POST' } })
+        }
+        catch (cause) {
+          if (cause instanceof PreviewBrowserError) return error(cause.status, cause.message)
+          throw cause
+        }
+      }
+
       const previewServersRoute = /^\/s\/([1-9]\d*)\/preview-servers$/u.exec(url.pathname)
       if (previewServersRoute) {
         const headers = { 'cache-control': 'private, no-store' }
@@ -4200,6 +4254,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       settlementAbort.abort()
       terminals.shutdown()
       previewTunnels.endMatching(() => true, 'Host is closing.')
+      previewBrowser?.stop()
       server.stop(true)
       savedProviders.close()
       projectScripts.close()

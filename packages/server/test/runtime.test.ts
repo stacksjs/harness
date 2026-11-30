@@ -645,7 +645,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 `, { mode: 0o755 })
       let owner: string | undefined
       harness = await serve({
-        port, databasePath: join(dir, 'test.sqlite'), resolveDriver: () => ({
+        port, databasePath: join(dir, 'test.sqlite'), previewBrowserExecutable: process.env.HARNESS_TEST_PREVIEW_CHROMIUM, resolveDriver: () => ({
           ...CodexDriver,
           async probe() { return { status: 'ready' } },
           create(config) {
@@ -675,6 +675,26 @@ for await (const line of createInterface({ input: process.stdin })) {
         const [sibling, source] = await Promise.all([discover(derivedId('other-thread')), discover(sessionId)])
         expect(sibling).toEqual({ status: 'ready', servers: [] })
         expect(source).toEqual({ status: 'ready', servers: [{ url: sites.owned, label: expect.any(String) }] })
+        if (process.env.HARNESS_TEST_PREVIEW_CHROMIUM) {
+          const base = `http://127.0.0.1:${port}/s/`
+          const endpoint = (id: number) => base + id + '/preview-browser'
+          const open = (id: number, url: string) => fetch(endpoint(id), {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }),
+          })
+          const other = derivedId('other-thread')
+          expect((await open(other, sites.owned!)).status).toBe(404)
+          expect((await open(sessionId, sites.debugger!)).status).toBe(404)
+          const started = await open(sessionId, sites.owned!)
+          expect(started.status).toBe(201)
+          const { id } = await started.json() as { id: string }
+          const frame = await fetch(endpoint(sessionId) + '/' + id)
+          expect(frame.headers.get('content-type')).toBe('image/jpeg')
+          expect(frame.headers.get('cache-control')).toBe('private, no-store')
+          expect([...new Uint8Array(await frame.arrayBuffer()).slice(0, 2)]).toEqual([0xFF, 0xD8])
+          expect((await fetch(endpoint(other) + '/' + id)).status).toBe(404)
+          expect((await fetch(endpoint(sessionId) + '/' + id, { method: 'DELETE' })).status).toBe(204)
+          expect((await fetch(endpoint(sessionId) + '/' + id)).status).toBe(404)
+        }
         process.kill(fixturePids()[0]!)
         const deadline = Date.now() + 2500
         let stopped = await discover(sessionId)
@@ -692,7 +712,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         }
       }
     },
-    12_000,
+    process.env.HARNESS_TEST_PREVIEW_CHROMIUM ? 75_000 : 12_000,
   )
 })
 
