@@ -4738,6 +4738,19 @@ try {
   await activeFrame.getByRole('button', { name: 'Update' }).click()
   await activeFrame.getByRole('button', { name: 'Updated' }).waitFor()
   check('a live local app can run its own frontend modules in the Browser pane', true)
+  const devicePreview = browserPane.getByRole('button', { name: 'Device preview', exact: true })
+  await devicePreview.click()
+  await browserPane.getByRole('combobox', { name: 'Device preset' }).selectOption('iphone-12-pro')
+  await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('[data-preview-frame]:not([hidden])')?.style.width === '390px')
+  check('device presets set the embedded CSS viewport and retain existing page state',
+    await activeFrame.locator('body').evaluate(() => innerWidth === 390 && innerHeight === 844)
+    && await activeFrame.getByRole('button', { name: 'Updated' }).isVisible())
+  await browserPane.getByRole('button', { name: 'Rotate preview' }).click()
+  await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('[data-preview-frame]:not([hidden])')?.style.width === '844px')
+  check('rotating a preview swaps its CSS viewport dimensions',
+    await activeFrame.locator('body').evaluate(() => innerWidth === 844 && innerHeight === 390))
+  await capture('workspace-browser-device')
+  await devicePreview.click()
   await browserPane.getByRole('button', { name: 'New browser tab' }).click()
   const recentAddresses = browserPane.getByRole('list', { name: 'Recent preview addresses' })
   const recentUrl = `http://${loopback}/`

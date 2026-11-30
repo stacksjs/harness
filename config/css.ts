@@ -1451,6 +1451,25 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-preview-address] { border-block: 1px solid var(--workspace-line); }
 [data-preview-address] > input { min-height: 32px; appearance: none; background: transparent; color: inherit; border: 1px solid var(--workspace-line); font-size: 13px; }
 [data-preview-address] .harness-icon-button:disabled, [data-browser-pane] header .harness-icon-button:disabled { opacity: .4; }
+[data-preview-device-controls]:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-block-end: 1px solid var(--workspace-line); }
+[data-preview-device-controls] input, [data-preview-device-controls] select {
+  min-height: 32px; min-width: 0; padding-inline: 6px; color: inherit; background: var(--workspace-surface); font-size: 12px; border: 1px solid var(--workspace-line); border-radius: 6px;
+}
+[data-preview-device-controls] select { flex: 1 1 9rem; max-width: 100%; }
+[data-preview-dimension-fields] { display: flex; align-items: center; gap: 3px; font-size: 12px; }
+[data-preview-dimension-fields] input { width: 3.75rem; appearance: textfield; }
+[data-preview-dimension-fields] input::-webkit-inner-spin-button { appearance: none; }
+[data-preview-device-controls] button[aria-pressed="true"], [data-browser-pane] header button[aria-pressed="true"] { background: var(--workspace-hover); }
+[data-preview-documents][data-device="true"] { overflow: hidden; background: var(--workspace-navigation); }
+[data-preview-documents] iframe[data-device="true"] { position: absolute; left: 50%; top: 50%; transform-origin: center; box-shadow: 0 0 0 1px var(--workspace-line); }
+@media (max-width: 47.99rem) {
+  [data-preview-device-controls]:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+  [data-preview-device-controls] select { grid-column: 1 / -1; }
+}
+@media (pointer: coarse), (max-width: 47.99rem) {
+  [data-preview-device-controls] input, [data-preview-device-controls] select { min-height: 44px; font-size: 16px; }
+  [data-preview-device-controls] .harness-icon-button { min-width: 44px; min-height: 44px; }
+}
 [data-preview-documents] iframe { display: block; width: 100%; height: 100%; border: none; background: white; }
 [data-preview-documents] iframe[hidden], [data-preview-empty][hidden] { display: none; }
 [data-preview-recent], [data-preview-server] { min-height: 44px; border: 1px solid var(--workspace-line); }

@@ -3249,6 +3249,21 @@ defineClientPayload({
   const browserPreviewTabs = derived(() => browserPreview()?.tabs || [])
   const activePreviewTab = derived(() => browserPreviewTabs().find(tab => tab.id === browserPreview()?.active))
   const activePreviewUrl = derived(() => activePreviewTab()?.history[activePreviewTab().index] || '')
+  const previewDevicePresets = derived(() => browserPreviewTools()?.PREVIEW_DEVICE_PRESETS || [])
+  const previewViewport = derived(() => activePreviewTab()?.viewport)
+  const previewViewportPreset = useRef('previewViewportPresetBox')
+  const previewDocuments = useRef('previewDocumentsBox')
+  const previewArea = state({ width: 0, height: 0 })
+  const previewSizeError = state('')
+  let stopPreviewArea = null
+  effect(() => {
+    const tools = browserPreviewTools()
+    stopPreviewArea?.()
+    stopPreviewArea = null
+    const area = previewDocuments.current
+    if (browserPreviewOpen() && tools && area) stopPreviewArea = tools.watchPreviewArea(area, size => previewArea.set(size))
+  })
+  onDestroy(() => stopPreviewArea?.())
   const previewServers = state(null)
   const previewServerRows = derived(() => previewServers()?.servers || [])
   const browserPreviewReload = useRef('browserPreviewReloadBox')
@@ -4298,13 +4313,80 @@ defineClientPayload({
     return url.pathname === '/' ? url.host : url.host + url.pathname
   }
 
-  function setBrowserPreview(tabs, active) {
-    browserPreviewCaptureStatus.set('')
-    const next = { tabs, active }
+  function storeBrowserPreview(next) {
     browserPreview.set(next)
     storedBrowserPreview.set(next)
+  }
+
+  function setBrowserPreview(tabs, active) {
+    browserPreviewCaptureStatus.set('')
+    previewSizeError.set('')
+    storeBrowserPreview({ tabs, active })
     previewAddressDraft.set(activePreviewUrl())
     previewError.set('')
+  }
+
+  function setPreviewViewport(viewport) {
+    const id = activePreviewTab()?.id
+    if (!id) return
+    browserPreviewCaptureGeneration++
+    browserPreviewCapturing.set(false)
+    browserPreviewCaptureStatus.set('')
+    previewSizeError.set('')
+    const tabs = browserPreviewTabs().map(tab => tab.id === id ? { ...tab, viewport } : tab)
+    storeBrowserPreview({ tabs, active: id })
+  }
+
+  function togglePreviewViewport() {
+    if (previewViewport()) {
+      setPreviewViewport(undefined)
+      return
+    }
+    setPreviewViewport({ width: 390, height: 844 })
+    void nextTick(() => previewViewportPreset.current?.focus())
+  }
+
+  function selectPreviewViewport(event) {
+    const id = event.currentTarget.value
+    const current = previewViewport()
+    if (id === 'custom') {
+      setPreviewViewport({ ...current, preset: undefined })
+      return
+    }
+    const preset = previewDevicePresets().find(device => device.id === id)
+    if (preset) setPreviewViewport({
+      width: preset.width, height: preset.height, preset: id,
+      aspectRatio: current?.aspectRatio ? preset.width / preset.height : undefined,
+    })
+  }
+
+  function changePreviewViewportDimension(axis, event) {
+    const current = previewViewport()
+    if (!current) return
+    const field = event.currentTarget
+    const next = browserPreviewTools().resizePreviewViewport(current, axis, field.valueAsNumber)
+    if (next) setPreviewViewport(next)
+    else {
+      field.value = String(current[axis])
+      previewSizeError.set('Use dimensions from 240 to 3840 pixels and a total area up to 8,294,400 pixels.')
+    }
+  }
+
+  function rotatePreviewViewport() {
+    const current = previewViewport()
+    if (current) setPreviewViewport({
+      ...current, width: current.height, height: current.width,
+      aspectRatio: current.aspectRatio ? 1 / current.aspectRatio : undefined,
+    })
+  }
+
+  function togglePreviewViewportRatio() {
+    const current = previewViewport()
+    if (current) setPreviewViewport({ ...current, aspectRatio: current.aspectRatio ? undefined : current.width / current.height })
+  }
+
+  function previewFrameStyle(tab) {
+    return browserPreviewTools()?.previewViewportStyle(tab.viewport, previewArea())
   }
 
   function selectPreviewTab(id) {

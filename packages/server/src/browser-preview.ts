@@ -1,7 +1,75 @@
+export interface PreviewViewport {
+  width: number
+  height: number
+  preset?: string
+  aspectRatio?: number
+}
+
+// CSS viewport dimensions from the pinned T3 Code device catalog.
+export const PREVIEW_DEVICE_PRESETS = [
+  { id: 'iphone-se', name: 'iPhone SE', width: 375, height: 667 },
+  { id: 'iphone-xr', name: 'iPhone XR', width: 414, height: 896 },
+  { id: 'iphone-12-pro', name: 'iPhone 12 Pro', width: 390, height: 844 },
+  { id: 'iphone-14-pro-max', name: 'iPhone 14 Pro Max', width: 430, height: 932 },
+  { id: 'pixel-7', name: 'Pixel 7', width: 412, height: 915 },
+  { id: 'samsung-galaxy-s8-plus', name: 'Samsung Galaxy S8+', width: 360, height: 740 },
+  { id: 'samsung-galaxy-s20-ultra', name: 'Samsung Galaxy S20 Ultra', width: 412, height: 915 },
+  { id: 'ipad-mini', name: 'iPad Mini', width: 768, height: 1024 },
+  { id: 'ipad-air', name: 'iPad Air', width: 820, height: 1180 },
+  { id: 'ipad-pro', name: 'iPad Pro', width: 1024, height: 1366 },
+  { id: 'surface-pro-7', name: 'Surface Pro 7', width: 912, height: 1368 },
+  { id: 'surface-duo', name: 'Surface Duo', width: 540, height: 720 },
+  { id: 'galaxy-z-fold-5', name: 'Galaxy Z Fold 5', width: 344, height: 882 },
+  { id: 'asus-zenbook-fold', name: 'Asus Zenbook Fold', width: 853, height: 1280 },
+  { id: 'samsung-galaxy-a51-71', name: 'Samsung Galaxy A51/71', width: 412, height: 914 },
+  { id: 'nest-hub', name: 'Nest Hub', width: 1024, height: 600 },
+  { id: 'nest-hub-max', name: 'Nest Hub Max', width: 1280, height: 800 },
+]
+
+const MIN_VIEWPORT_DIMENSION = 240
+const MAX_VIEWPORT_DIMENSION = 3840
+const MAX_VIEWPORT_AREA = 3840 * 2160
+
+export function normalizePreviewViewport(value: unknown): PreviewViewport | undefined {
+  if (!value || typeof value !== 'object') return
+  const { width, height, preset, aspectRatio } = value as Partial<PreviewViewport>
+  if (typeof width !== 'number' || typeof height !== 'number' || !Number.isInteger(width) || !Number.isInteger(height)
+    || Math.min(width, height) < MIN_VIEWPORT_DIMENSION || Math.max(width, height) > MAX_VIEWPORT_DIMENSION
+    || width * height > MAX_VIEWPORT_AREA) return
+
+  const device = PREVIEW_DEVICE_PRESETS.find(device => device.id === preset)
+  const matchesDevice = device && ((device.width === width && device.height === height)
+    || (device.height === width && device.width === height))
+  const validAspectRatio = typeof aspectRatio === 'number' && aspectRatio >= 1 / 16 && aspectRatio <= 16
+  return { width, height, ...(matchesDevice && { preset }), ...(validAspectRatio && { aspectRatio }) }
+}
+
+export function resizePreviewViewport(viewport: PreviewViewport, axis: 'width' | 'height', value: number): PreviewViewport | undefined {
+  const ratio = viewport.aspectRatio
+  const width = axis === 'width' ? value : ratio ? Math.round(value * ratio) : viewport.width
+  const height = axis === 'height' ? value : ratio ? Math.round(value / ratio) : viewport.height
+  return normalizePreviewViewport({ width, height, aspectRatio: ratio })
+}
+
+export function previewViewportStyle(viewport: PreviewViewport | undefined, area: Pick<PreviewViewport, 'width' | 'height'>): string | null {
+  if (!viewport || area.width <= 0 || area.height <= 0) return null
+  const scale = Math.min(1, area.width / viewport.width, area.height / viewport.height)
+  return `width:${viewport.width}px;height:${viewport.height}px;transform:translate(-50%,-50%) scale(${scale})`
+}
+
+export function watchPreviewArea(element: HTMLElement, update: (area: Pick<PreviewViewport, 'width' | 'height'>) => void): () => void {
+  const measure = () => update({ width: element.clientWidth, height: element.clientHeight })
+  const observer = new ResizeObserver(measure)
+  observer.observe(element)
+  measure()
+  return () => observer.disconnect()
+}
+
 export interface PreviewTab {
   id: number
   history: string[]
   index: number
+  viewport?: PreviewViewport
 }
 
 export interface BrowserPreview {
@@ -82,7 +150,8 @@ export function restoreBrowserPreview(value: unknown, owner: string): BrowserPre
         return 'url' in result ? [result.url] : []
       })
       const index = Number.isInteger(tab.index) ? Math.max(0, Math.min(tab.index, history.length - 1)) : 0
-      tabs.push({ id: tab.id, history, index })
+      const viewport = normalizePreviewViewport(tab.viewport)
+      tabs.push({ id: tab.id, history, index, ...(viewport && { viewport }) })
     }
     if (tabs.length) return { tabs, active: 'active' in value && tabs.some(tab => tab.id === value.active) ? Number(value.active) : tabs[0]!.id }
   }

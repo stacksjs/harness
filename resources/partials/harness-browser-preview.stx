@@ -16,6 +16,9 @@
     </button>
     <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview(false, $event)" class="px-2 min-h-9 text-xs" aria-label="Attach preview capture" title="Attach preview capture">Capture</button>
     <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview(true, $event)" class="px-2 min-h-9 text-xs" aria-label="Crop preview capture" title="Crop preview capture">Crop</button>
+    <button type="button" hidden :hidden="!browserPreviewEmbedded() || !activePreviewUrl()" :aria-pressed="Boolean(previewViewport())" @click="togglePreviewViewport" class="harness-icon-button" aria-label="Device preview" title="Device preview">
+      <span class="size-4 i-hugeicons-smart-phone-01" aria-hidden="true"></span>
+    </button>
     <button type="button" class="harness-icon-button" aria-label="Close browser pane" title="Close browser" @click="closeBrowserPreview()">
       <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
     </button>
@@ -38,9 +41,29 @@
       <span class="size-4 i-hugeicons-link-square-02" aria-hidden="true"></span>
     </a>
   </form>
+  <div data-preview-device-controls role="group" aria-label="Preview dimensions" hidden :hidden="!activePreviewUrl() || !browserPreviewEmbedded() || !previewViewport()">
+    <select ref="previewViewportPresetBox" aria-label="Device preset" @change="selectPreviewViewport">
+      <option value="custom" :selected="!previewViewport()?.preset">Custom</option>
+      <template :for="device in previewDevicePresets()" :key="device.id">
+        <option :value="device.id" :selected="previewViewport()?.preset === device.id" :text="device.name"></option>
+      </template>
+    </select>
+    <div data-preview-dimension-fields role="group" aria-label="Dimensions in CSS pixels">
+      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview width" :value="previewViewport()?.width || ''" @change="changePreviewViewportDimension('width', $event)">
+      <span aria-hidden="true">×</span>
+      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview height" :value="previewViewport()?.height || ''" @change="changePreviewViewportDimension('height', $event)">
+    </div>
+    <button type="button" @click="rotatePreviewViewport" class="harness-icon-button" aria-label="Rotate preview" title="Rotate preview">
+      <span class="size-4 i-hugeicons-rotate-clockwise" aria-hidden="true"></span>
+    </button>
+    <button type="button" @click="togglePreviewViewportRatio" :aria-pressed="Boolean(previewViewport()?.aspectRatio)" class="harness-icon-button" aria-label="Lock preview aspect ratio" title="Lock preview aspect ratio">
+      <span class="size-4 i-hugeicons-link-02" aria-hidden="true"></span>
+    </button>
+  </div>
+  <p role="alert" hidden :hidden="!previewSizeError()" :text="previewSizeError()" class="px-3 py-2 text-red-700 text-xs dark:text-red-300"></p>
   <p role="alert" data-preview-error class="px-3 py-2 text-red-700 text-xs dark:text-red-300" hidden :hidden="!previewError()" :text="previewError()"></p>
   <p role="status" class="px-3 py-2 text-xs" hidden :hidden="!browserPreviewCaptureStatus()" :text="browserPreviewCaptureStatus()"></p>
-  <div data-preview-documents class="relative flex-1 min-h-0 min-w-0">
+  <div ref="previewDocumentsBox" data-preview-documents :data-device="Boolean(previewViewport())" class="relative flex-1 min-h-0 min-w-0">
     <div data-preview-empty class="grid absolute inset-0 gap-1 place-content-center px-4 text-center" :hidden="Boolean(activePreviewUrl() || previewServerRows().length || previewRecentRows().length)">
       <p class="font-medium text-sm">New tab</p>
       <p class="text-neutral-600 text-xs dark:text-neutral-400">Enter a website or local development server address.</p>
@@ -83,7 +106,7 @@
     <template :if="browserPreviewEmbedded()">
       <template :for="tab in browserPreviewTabs()" :key="tab.id">
         <template :if="tab.history[tab.index]">
-          <iframe :data-preview-frame="tab.id" :title="'Preview of ' + previewTabLabel(tab)" :src="tab.history[tab.index]" :hidden="activePreviewTab()?.id !== tab.id" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer"></iframe>
+          <iframe :data-preview-frame="tab.id" :title="'Preview of ' + previewTabLabel(tab)" :data-device="Boolean(tab.viewport)" :style="previewFrameStyle(tab)" :src="tab.history[tab.index]" :hidden="activePreviewTab()?.id !== tab.id" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer"></iframe>
         </template>
       </template>
     </template>

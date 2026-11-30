@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, clipPreviewCrop, navigatePreviewTab, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, recentPreviewAddresses, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewViewportStyle, recentPreviewAddresses, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -9,6 +9,30 @@ describe('workspace browser addresses', () => {
     expect(canEmbedBrowserPreview({})).toBeTrue()
     expect(canEmbedBrowserPreview({ craft: { platform: 'ios' } })).toBeTrue()
     expect(canEmbedBrowserPreview({ CraftAndroid: {} })).toBeFalse()
+  })
+
+  it('restores a rotated device setting without altering other tabs or the stored URL', () => {
+    const history = ['https://example.com/']
+    const viewport = { width: 844, height: 390, preset: 'iphone-12-pro', aspectRatio: 844 / 390 }
+    const tabs = [
+      { id: 1, history, index: 0, viewport },
+      { id: 2, history, index: 0, viewport: { width: 3840, height: 3840 } },
+      { id: 3, history, index: 0 },
+    ]
+    expect(restoreBrowserPreview({ tabs, active: 2 }, local)).toEqual({
+      tabs: [tabs[0], { id: 2, history, index: 0 }, tabs[2]], active: 2,
+    })
+    expect(normalizePreviewViewport({ width: 400, height: 844, preset: 'iphone-12-pro', aspectRatio: Infinity }))
+      .toEqual({ width: 400, height: 844 })
+  })
+
+  it('keeps device pixels independent of the scaled surface and preserves a locked ratio', () => {
+    const viewport = { width: 800, height: 400, aspectRatio: 2 }
+    expect(previewViewportStyle(viewport, { width: 480, height: 200 }))
+      .toBe('width:800px;height:400px;transform:translate(-50%,-50%) scale(0.5)')
+    expect(previewViewportStyle(undefined, { width: 480, height: 200 })).toBeNull()
+    expect(resizePreviewViewport(viewport, 'height', 600)).toEqual({ width: 1200, height: 600, aspectRatio: 2 })
+    expect(resizePreviewViewport(viewport, 'width', 250)).toBeUndefined()
   })
 
   it('clips a preview capture to the visible webview and normalizes its coordinates', () => {
