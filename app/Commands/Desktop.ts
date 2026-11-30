@@ -1,3 +1,5 @@
+import type { DesktopSshConnection } from '../Support/desktop-ssh'
+import type { DesktopStartup } from '../Support/desktop-startup'
 import type { CLI } from '@stacksjs/types'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -8,8 +10,8 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { directOrigin } from '@harness/server/direct-environment'
 import { ExitCode } from '@stacksjs/types'
-import { openDesktopSsh, sshDestination, sshHarnessPort, sshProjectPath } from '../Support/desktop-ssh'
-import { readDesktopOrigin, saveDesktopOrigin } from '../Support/desktop-startup'
+import { desktopSshConnection, openDesktopSsh, sshDestination, sshHarnessPort, sshProjectPath } from '../Support/desktop-ssh'
+import { readDesktopStartup, saveDesktopStartup } from '../Support/desktop-startup'
 import { lanAddress } from '../Support/network'
 
 /**
@@ -86,6 +88,44 @@ function checkRemoteWindow(craftBin: string): boolean {
   return /^\s*--external-return-label <LABEL>/mu.test(help.stdout)
 }
 
+async function runSshWindow(
+  craftBin: string,
+  connection: DesktopSshConnection,
+  dimensions: string[],
+  canReturn: boolean,
+  prepared?: Awaited<ReturnType<typeof openDesktopSsh>>,
+): Promise<number> {
+  const { host, port, project } = connection
+  const controller = new AbortController()
+  const interrupt = () => controller.abort()
+  process.once('SIGINT', interrupt)
+  process.once('SIGTERM', interrupt)
+  let tunnel = prepared
+  try {
+    tunnel ??= await openDesktopSsh(host, port, controller.signal, project)
+    console.log(`SSH connected to ${host}. Enter a pairing code from that Harness host if prompted.`)
+    const window = openRemoteWindow(craftBin, tunnel.origin, dimensions, canReturn, { key: `ssh:${host}:${port}`, label: host })
+    let tunnelDropped = false
+    void tunnel.exited.then(() => {
+      tunnelDropped = true
+      window.close()
+    })
+    const code = await window.exited
+    if (!tunnelDropped || controller.signal.aborted) return code
+    console.error('The SSH connection closed.')
+    return ExitCode.FatalError
+  }
+  catch (error) {
+    if (!controller.signal.aborted) throw error
+    return 0
+  }
+  finally {
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
+    await tunnel?.close()
+  }
+}
+
 export default function (cli: CLI) {
   cli
     .command('harness:desktop', 'Open the harness desktop window')
@@ -124,9 +164,13 @@ export default function (cli: CLI) {
         process.exit(ExitCode.FatalError)
       }
       if (options.local) await rm(preferencePath, { force: true })
-      let origin = sshHost ? undefined : (address ?? await readDesktopOrigin(preferencePath))
-      let oneShot = Boolean(address)
-      if (origin && (remote || options.tray)) {
+      const explicit: DesktopStartup | undefined = sshHost && sshPort
+        ? { kind: 'ssh', host: sshHost, port: sshPort, project: sshProject }
+        : address ? { kind: 'direct', origin: address } : undefined
+      let startup = explicit ?? await readDesktopStartup(preferencePath)
+      let oneShot = Boolean(explicit)
+      let preparedSsh: { tunnel: Awaited<ReturnType<typeof openDesktopSsh>>, canReturn: boolean } | undefined
+      if (startup && (remote || options.tray)) {
         console.error('Use --local to start a host with --remote or --tray.')
         process.exit(ExitCode.FatalError)
       }
@@ -139,50 +183,14 @@ export default function (cli: CLI) {
       }
 
       const dimensions = ['--width', String(options.width ?? 1280), '--height', String(options.height ?? 820)]
-      if (sshHost && sshPort) {
-        const canReturn = checkRemoteWindow(craftBin)
-        const controller = new AbortController()
-        const interrupt = () => controller.abort()
-        process.once('SIGINT', interrupt)
-        process.once('SIGTERM', interrupt)
-        let tunnel: Awaited<ReturnType<typeof openDesktopSsh>> | undefined
-        let code: number
-        try {
-          tunnel = await openDesktopSsh(sshHost, sshPort, controller.signal, sshProject)
-          console.log(`SSH connected to ${sshHost}. Enter a pairing code from that Harness host if prompted.`)
-          const window = openRemoteWindow(craftBin, tunnel.origin, dimensions, canReturn, { key: `ssh:${sshHost}:${sshPort}`, label: sshHost })
-          let tunnelDropped = false
-          void tunnel.exited.then(() => {
-            tunnelDropped = true
-            window.close()
-          })
-          code = await window.exited
-          if (tunnelDropped && !controller.signal.aborted) {
-            console.error('The SSH connection closed.')
-            code = ExitCode.FatalError
-          }
-        }
-        catch (error) {
-          if (!controller.signal.aborted) throw error
-          code = 0
-        }
-        finally {
-          process.off('SIGINT', interrupt)
-          process.off('SIGTERM', interrupt)
-          await tunnel?.close()
-        }
-        if (!canReturn || code !== returnFromRemote) process.exit(code)
-        // SSH is a one-off route. Returning to the local workspace leaves any
-        // saved direct connection in place.
-      }
-
       for (;;) {
-        if (origin) {
-          const canReturn = checkRemoteWindow(craftBin)
-          const code = await openRemoteWindow(craftBin, origin, dimensions, canReturn).exited
+        if (startup) {
+          const canReturn = preparedSsh?.canReturn ?? checkRemoteWindow(craftBin)
+          const code = startup.kind === 'ssh'
+            ? await runSshWindow(craftBin, startup, dimensions, canReturn, preparedSsh?.tunnel)
+            : await openRemoteWindow(craftBin, startup.origin, dimensions, canReturn).exited
+          preparedSsh = undefined
           if (!canReturn || code !== returnFromRemote) process.exit(code)
-          // An explicit native return starts the local workspace. Opening a
-          // different host once via --connect leaves any saved host unchanged.
           if (!oneShot) await rm(preferencePath, { force: true })
           oneShot = false
         }
@@ -190,7 +198,9 @@ export default function (cli: CLI) {
         const port = Number(options.port ?? 3789)
         const { serve } = await import('@harness/server')
         let window: ReturnType<typeof openWindow> | undefined
-        let destination: string | undefined
+        let destination: DesktopStartup | undefined
+        const localLifetime = new AbortController()
+        let sshSwitch: Promise<void> | undefined
         let restarting = false
         let restartTimer: ReturnType<typeof setTimeout> | undefined
         const { engine, access, markWindowSpawned, stop } = await serve({
@@ -202,14 +212,39 @@ export default function (cli: CLI) {
             restarting = true
             try {
               checkRemoteWindow(craftBin)
-              await saveDesktopOrigin(preferencePath, target)
-              destination = target
+              await saveDesktopStartup(preferencePath, { kind: 'direct', origin: target })
+              destination = { kind: 'direct', origin: target }
               restartTimer = setTimeout(() => window?.close(), 250)
             }
             catch (error) {
               restarting = false
               throw error
             }
+          } : undefined,
+          switchDesktopSsh: process.platform === 'darwin' ? (input, requestSignal) => {
+            const target = desktopSshConnection(input)
+            if (!target) throw new Error('Enter an OpenSSH host or alias, a valid port, and an absolute project path if needed.')
+            if (restarting || !window) throw new Error('The desktop window is restarting.')
+            restarting = true
+            const signal = AbortSignal.any([requestSignal, localLifetime.signal])
+            sshSwitch = (async () => {
+              let tunnel: Awaited<ReturnType<typeof openDesktopSsh>> | undefined
+              try {
+                const canReturn = checkRemoteWindow(craftBin)
+                tunnel = await openDesktopSsh(target.host, target.port, signal, target.project)
+                signal.throwIfAborted()
+                await saveDesktopStartup(preferencePath, target)
+                preparedSsh = { tunnel, canReturn }
+                destination = target
+                restartTimer = setTimeout(() => window?.close(), 250)
+              }
+              catch (error) {
+                await tunnel?.close()
+                restarting = false
+                throw error
+              }
+            })()
+            return sshSwitch
           } : undefined,
           // Bound to every interface only when there is something to let in.
           ...(remote ? { hostname: '0.0.0.0' } : {}),
@@ -258,10 +293,15 @@ export default function (cli: CLI) {
         }
         finally {
           clearTimeout(restartTimer)
+          localLifetime.abort()
           stop()
+          await sshSwitch?.catch(() => {})
         }
-        if (!destination || window.wasInterrupted()) process.exit(code)
-        origin = destination
+        if (!destination || window.wasInterrupted()) {
+          await preparedSsh?.tunnel.close()
+          process.exit(code)
+        }
+        startup = destination
       }
     })
 }

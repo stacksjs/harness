@@ -1,26 +1,35 @@
+import type { DesktopSshConnection } from './desktop-ssh'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { directOrigin } from '@harness/server/direct-environment'
+import { desktopSshConnection } from './desktop-ssh'
 
-export async function readDesktopOrigin(path: string): Promise<string | undefined> {
+export type DesktopStartup = { kind: 'direct', origin: string } | DesktopSshConnection
+
+export async function readDesktopStartup(path: string): Promise<DesktopStartup | undefined> {
   try {
     const raw = (await readFile(path, 'utf8')).trim()
     const origin = directOrigin(raw)
-    if (!origin) throw new Error('The saved desktop address is invalid. Run harness:desktop --local to reset it.')
-    return origin
+    if (origin) return { kind: 'direct', origin }
+    const saved = raw.startsWith('{') ? JSON.parse(raw) : undefined
+    const ssh = saved?.kind === 'ssh' ? desktopSshConnection(saved) : undefined
+    if (ssh) return ssh
   }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    if (!(error instanceof SyntaxError)) throw error
   }
+  throw new Error('The saved desktop environment is invalid. Run harness:desktop --local to reset it.')
 }
 
-export async function saveDesktopOrigin(path: string, address: string): Promise<void> {
-  const origin = directOrigin(address)
-  if (!origin) throw new Error('Enter an HTTP or HTTPS host address.')
+export async function saveDesktopStartup(path: string, startup: DesktopStartup): Promise<void> {
+  const value = startup.kind === 'direct' ? directOrigin(startup.origin) : desktopSshConnection(startup)
+  if (!value) throw new Error('Enter a valid desktop environment.')
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   const temporary = path + '.' + crypto.randomUUID() + '.tmp'
   try {
-    await writeFile(temporary, origin + '\n', { flag: 'wx', mode: 0o600 })
+    const encoded = typeof value === 'string' ? value : JSON.stringify(value)
+    await writeFile(temporary, encoded + '\n', { flag: 'wx', mode: 0o600 })
     await rename(temporary, path)
   }
   finally {

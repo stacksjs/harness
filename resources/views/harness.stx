@@ -1724,9 +1724,25 @@ defineClientPayload({
         </div>
         @if(desktopEnvironmentSwitch)
           <form hidden :hidden="!desktopEnvironmentReady()" @submit="restartWithRemoteEnvironment" class="grid gap-2 mb-6">
-            <label for="desktop-environment-address" class="font-medium text-[13px]">Remote host address</label>
+            <label for="desktop-environment-kind" class="font-medium text-[13px]">Connection method</label>
+            <select id="desktop-environment-kind" :disabled="desktopEnvironmentPending()" @change="desktopEnvironmentKind.set($event.currentTarget.value)" class="justify-self-start px-3 py-2 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+              <option value="direct">Host address</option>
+              <option value="ssh">SSH</option>
+            </select>
             <p id="desktop-environment-help" class="text-neutral-600 text-xs dark:text-neutral-300">Restart with the remote host. This closes the local server and disconnects any devices using it.</p>
-            <input id="desktop-environment-address" name="origin" type="url" inputmode="url" placeholder="https://harness.example.net" aria-describedby="desktop-environment-help" autocomplete="off" autocapitalize="none" spellcheck="false" required :disabled="desktopEnvironmentPending()" class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+            <div :hidden="desktopEnvironmentKind() !== 'direct'" class="grid gap-2">
+              <label for="desktop-environment-address" class="font-medium text-[13px]">Remote host address</label>
+              <input id="desktop-environment-address" name="origin" type="url" inputmode="url" placeholder="https://harness.example.net" aria-describedby="desktop-environment-help" autocomplete="off" autocapitalize="none" spellcheck="false" :required="desktopEnvironmentKind() === 'direct'" :disabled="desktopEnvironmentKind() !== 'direct' || desktopEnvironmentPending()" class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+            </div>
+            <div hidden :hidden="desktopEnvironmentKind() !== 'ssh'" class="grid gap-2">
+              <label for="desktop-ssh-host" class="font-medium text-[13px]">SSH host or alias</label>
+              <input id="desktop-ssh-host" name="host" type="text" placeholder="user@research-box" autocomplete="off" autocapitalize="none" spellcheck="false" :required="desktopEnvironmentKind() === 'ssh'" :disabled="desktopEnvironmentKind() !== 'ssh' || desktopEnvironmentPending()" class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+              <label for="desktop-ssh-project" class="font-medium text-[13px]">Remote Harness project (optional)</label>
+              <input id="desktop-ssh-project" name="project" type="text" placeholder="/srv/harness" aria-describedby="desktop-ssh-project-help" autocomplete="off" autocapitalize="none" spellcheck="false" :disabled="desktopEnvironmentKind() !== 'ssh' || desktopEnvironmentPending()" class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+              <p id="desktop-ssh-project-help" class="text-neutral-600 text-xs dark:text-neutral-300">Provide an initialized project to start Harness if the remote host is stopped. Its pairing code appears in the launcher terminal.</p>
+              <label for="desktop-ssh-port" class="font-medium text-[13px]">Remote Harness port</label>
+              <input id="desktop-ssh-port" name="port" type="number" inputmode="numeric" value="3789" min="1" max="65535" :required="desktopEnvironmentKind() === 'ssh'" :disabled="desktopEnvironmentKind() !== 'ssh' || desktopEnvironmentPending()" class="px-3 py-2 w-28 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+            </div>
             <button type="submit" :disabled="desktopEnvironmentPending()" class="justify-self-start px-3 min-h-11 text-[12px] border border-black/15 rounded-md dark:border-white/20">Restart with remote host</button>
             <p role="status" hidden :hidden="!desktopEnvironmentPending()" class="text-xs">Switching environments…</p>
             <p role="alert" hidden :hidden="!desktopEnvironmentError()" :text="desktopEnvironmentError()" class="text-red-700 text-xs dark:text-red-300"></p>
@@ -4301,6 +4317,7 @@ defineClientPayload({
   const environmentBrowserReady = state(false)
   const desktopEnvironmentReady = state(false)
   const desktopEnvironmentPending = state(false)
+  const desktopEnvironmentKind = state('direct')
   const desktopEnvironmentError = state('')
   const savedEnvironmentRows = state([])
   const environmentDirectoryError = state('')
@@ -4339,10 +4356,18 @@ defineClientPayload({
     const form = event.currentTarget
     const view = form.ownerDocument.defaultView
     if (!view || !composerDraftTools || desktopEnvironmentPending()) return
-    const address = String(new FormData(form).get('origin') ?? '')
+    const fields = new FormData(form)
     desktopEnvironmentError.set('')
     desktopEnvironmentPending.set(true)
-    try { await composerDraftTools.switchDesktopEnvironment(view, address) }
+    try {
+      if (desktopEnvironmentKind() === 'ssh') {
+        const host = String(fields.get('host') ?? '').trim()
+        const port = String(fields.get('port') ?? '')
+        const project = String(fields.get('project') ?? '')
+        await composerDraftTools.switchDesktopSsh(view, { host, port, ...(project && { project }) })
+      }
+      else await composerDraftTools.switchDesktopEnvironment(view, String(fields.get('origin') ?? ''))
+    }
     catch (error) {
       desktopEnvironmentError.set(error.message || 'Could not switch environments.')
       desktopEnvironmentPending.set(false)

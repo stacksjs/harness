@@ -23,7 +23,7 @@ import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindP
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
 import type { EnvironmentRouteFailure } from './direct-environment'
-import { desktopEnvironmentSwitchPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId } from './direct-environment'
+import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId } from './direct-environment'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -105,6 +105,7 @@ export interface ServeOptions {
   /** Executable explicitly selected by the local Craft desktop launcher. */
   craftExecutable?: string
   switchDesktopEnvironment?: (origin: string) => Promise<void>
+  switchDesktopSsh?: (input: unknown, signal: AbortSignal) => Promise<void>
   databasePath?: string
   /** Host-owned storage for projectless sessions. */
   scratchDirectory?: string
@@ -2704,20 +2705,27 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     async fetch(request, srv) {
       const url = new URL(request.url)
 
-      if (url.pathname === desktopEnvironmentSwitchPath) {
+      if (url.pathname === desktopEnvironmentSwitchPath || url.pathname === desktopSshSwitchPath) {
+        const ssh = url.pathname === desktopSshSwitchPath
         const reply = (message: string, status: number) => Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } })
-        if (!options.switchDesktopEnvironment) return reply('The desktop launcher is unavailable.', 404)
+        if (ssh ? !options.switchDesktopSsh : !options.switchDesktopEnvironment) return reply('The desktop launcher is unavailable.', 404)
         if (request.method !== 'POST') return reply('Use POST.', 405)
         if (request.headers.get('origin') !== url.origin || !canManageDevices(request, url, srv.requestIP(request)?.address ?? ''))
           return reply('Switch the environment on the local desktop.', 403)
         const body: unknown = await request.json().catch(() => null)
-        const origin = typeof body === 'object' && body !== null && 'origin' in body ? directOrigin(body.origin) : undefined
-        if (!origin) return reply('Enter an HTTP or HTTPS host address.', 400)
-        const target = new URL(origin)
-        if (isLoopbackHost(target.hostname) && target.port === url.port)
-          return reply('Enter the address of another Harness host.', 400)
         try {
-          await options.switchDesktopEnvironment(origin)
+          if (ssh) {
+            srv.timeout(request, 95)
+            await options.switchDesktopSsh!(body, request.signal)
+          }
+          else {
+            const origin = typeof body === 'object' && body !== null && 'origin' in body ? directOrigin(body.origin) : undefined
+            if (!origin) return reply('Enter an HTTP or HTTPS host address.', 400)
+            const target = new URL(origin)
+            if (isLoopbackHost(target.hostname) && target.port === url.port)
+              return reply('Enter the address of another Harness host.', 400)
+            await options.switchDesktopEnvironment!(origin)
+          }
           return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
         }
         catch (error) {
@@ -3799,6 +3807,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         return new Response(null, { status: 307, headers: { location: '/settings/general' + url.search } })
       const sharedDraft = url.pathname === '/new' || url.pathname === '/new/'
       if (url.pathname === '/' || url.pathname.startsWith('/s/') || sharedDraft || settings) {
+        // A cold workspace may build browser assets before it renders HTML.
+        srv.timeout(request, 30)
         const workspaceUrl = settings ? new URL(workspaceReturn(url.searchParams.get('from')), url.origin) : url
         const pageHeaders: Record<string, string> = { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' }
         const sessionId = /^\/s\/([1-9]\d*)\/?$/u.exec(workspaceUrl.pathname)
@@ -3852,8 +3862,6 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const cached = shared ? undefined : renderCache.get(cacheKey)
         if (cached !== undefined) return respond(cached, 'hit')
 
-        // A cold render can compile STX and CSS before writing response headers.
-        srv?.timeout(request, 30)
         const pending = shared ? undefined : pendingRenders.get(cacheKey)
         let render = pending
         if (!render) {

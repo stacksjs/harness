@@ -22,6 +22,23 @@ export function sshProjectPath(value: unknown): string | undefined {
   if (typeof value === 'string' && value.startsWith('/') && !/[\0\r\n]/u.test(value)) return value
 }
 
+export interface DesktopSshConnection {
+  kind: 'ssh'
+  host: string
+  port: number
+  project?: string
+}
+
+export function desktopSshConnection(value: unknown): DesktopSshConnection | undefined {
+  if (!value || typeof value !== 'object' || !('host' in value)) return
+  const host = sshDestination(value.host)
+  const port = sshHarnessPort('port' in value ? value.port : 3789)
+  const rawProject = 'project' in value ? value.project : undefined
+  const project = sshProjectPath(rawProject)
+  if (!host || !port || (rawProject !== undefined && !project)) return
+  return { kind: 'ssh', host, port, ...(project && { project }) }
+}
+
 function remoteHarnessCommand(path: string, port: number): string {
   const directory = Buffer.from(path).toString('base64')
   // The login shell only parses a fixed POSIX script and plain arguments.

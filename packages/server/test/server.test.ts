@@ -3115,12 +3115,17 @@ describe('environment identity and device administration', () => {
     const databasePath = join(dir, 'desktop-switch.sqlite')
     prepareDatabase(databasePath)
     const destinations: string[] = []
+    const sshConnections: unknown[] = []
     const remote = await serve({
       port: 0,
       remote: true,
       databasePath,
       localTokenPath: join(dir, 'desktop-switch-token'),
       switchDesktopEnvironment: async (target) => { destinations.push(target) },
+      switchDesktopSsh: async (input, signal) => {
+        expect(signal.aborted).toBe(false)
+        sshConnections.push(input)
+      },
     })
     try {
       const base = `http://127.0.0.1:${remote.server.port}`
@@ -3144,6 +3149,17 @@ describe('environment identity and device administration', () => {
       expect(destinations).toEqual([])
       expect((await send('https://other.example/', owner)).status).toBe(204)
       expect(destinations).toEqual(['https://other.example'])
+      const ssh = { host: 'fixture', port: '3789' }
+      const requestSsh = (credentials: Record<string, string>, from = base) => fetch(base + '/desktop/environment/ssh', {
+        method: 'POST',
+        headers: { ...credentials, origin: from, 'content-type': 'application/json' },
+        body: JSON.stringify(ssh),
+      })
+      expect((await requestSsh({ cookie: pairedCookie })).status).toBe(403)
+      expect((await requestSsh(owner, 'https://foreign.example')).status).toBe(403)
+      expect(sshConnections).toEqual([])
+      expect((await requestSsh(owner)).status).toBe(204)
+      expect(sshConnections).toEqual([ssh])
     }
     finally { remote.stop() }
   })

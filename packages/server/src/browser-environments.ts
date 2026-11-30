@@ -1,5 +1,5 @@
 import type { EnvironmentRouteFailure } from './direct-environment'
-import { desktopEnvironmentSwitchPath, directOrigin, environmentOpenPath, environmentProbePath, environmentsPath, isEnvironmentId } from './direct-environment'
+import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, directOrigin, environmentOpenPath, environmentProbePath, environmentsPath, isEnvironmentId } from './direct-environment'
 
 const directoryKey = 'harness.direct-environments.v1'
 const pendingKey = 'harness.environment-pairing.v1'
@@ -210,10 +210,18 @@ export async function switchDesktopEnvironment(view: Window, value: string): Pro
   if (origin === view.location.origin) throw new Error('Enter the address of another Harness host.')
   const available = await firstAvailableEnvironmentRoute(view, [origin], new AbortController().signal, () => {})
   if (!available) throw new Error('Could not reach a Harness host accepting paired devices at this address.')
-  const reply = await view.fetch(desktopEnvironmentSwitchPath, {
+  await requestDesktopSwitch(view, desktopEnvironmentSwitchPath, { origin })
+}
+
+export async function switchDesktopSsh(view: Window, address: { host: string, port: string, project?: string }): Promise<void> {
+  await requestDesktopSwitch(view, desktopSshSwitchPath, address)
+}
+
+async function requestDesktopSwitch(view: Window, path: string, input: object): Promise<void> {
+  const reply = await view.fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ origin }),
+    body: JSON.stringify(input),
   })
   if (!reply.ok) {
     const body = await reply.json().catch(() => null)
