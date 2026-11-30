@@ -8,55 +8,113 @@ export interface PreviewBrowserElement extends PreviewCaptureRectangle {
 // This function runs in the rendered page. Only a selector and clipped bounds
 // cross back to the host, without dispatching a click on the element.
 export function previewElementAt({ x, y }: { x: number, y: number }): PreviewBrowserElement | null {
+  function corners(left: number, top: number, right: number, bottom: number): DOMPoint[] {
+    return [new DOMPoint(left, top), new DOMPoint(right, top), new DOMPoint(right, bottom), new DOMPoint(left, bottom)]
+  }
+
+  function contentTransform(frame: HTMLIFrameElement): DOMMatrix | null {
+    if (!frame.offsetWidth || !frame.offsetHeight) return null
+    let matrix = new DOMMatrix()
+    for (let element: Element | null = frame; element;) {
+      const style = getComputedStyle(element)
+      // The border box's bounding rectangle determines translation, including
+      // transform origins, positions, and scroll offsets. Compose linear parts only.
+      if (style.perspective !== 'none') return null
+      const transform = new DOMMatrix()
+      if (style.rotate !== 'none') {
+        const angle = style.rotate.replace(/^z /, '')
+        if (!/^-?[\d.]+deg$/u.test(angle)) return null
+        transform.rotateSelf(Number.parseFloat(angle))
+      }
+      if (style.scale !== 'none') {
+        const [scaleX, scaleY = scaleX, scaleZ = 1] = style.scale.split(' ').map(Number)
+        if (scaleZ !== 1 || scaleX === undefined) return null
+        transform.scaleSelf(scaleX, scaleY)
+      }
+      if (style.transform !== 'none') {
+        const value = new DOMMatrix(style.transform)
+        if (!value.is2D) return null
+        transform.multiplySelf(new DOMMatrix([value.a, value.b, value.c, value.d, 0, 0]))
+      }
+      matrix = transform.multiply(matrix)
+      const root = element.getRootNode()
+      element = element.parentElement ?? ('host' in root ? (root as ShadowRoot).host : null)
+    }
+    const box = frame.getBoundingClientRect()
+    const border = corners(0, 0, frame.offsetWidth, frame.offsetHeight).map(point => matrix.transformPoint(point))
+    const left = Math.min(...border.map(point => point.x))
+    const top = Math.min(...border.map(point => point.y))
+    const extentX = Math.max(...border.map(point => point.x)) - left
+    const extentY = Math.max(...border.map(point => point.y)) - top
+    if (!extentX || !extentY || !box.width || !box.height) return null
+    return new DOMMatrix().translate(box.left, box.top)
+      .scale(box.width / extentX, box.height / extentY)
+      .translate(-left, -top)
+      .multiply(matrix)
+      .translate(frame.clientLeft, frame.clientTop)
+  }
+
+  function clipEdge(points: DOMPoint[], axis: 'x' | 'y', edge: number, direction: number): DOMPoint[] {
+    const clipped: DOMPoint[] = []
+    for (let index = 0; index < points.length; index++) {
+      const from = points[(index + points.length - 1) % points.length]!
+      const to = points[index]!
+      const fromInside = (from[axis] - edge) * direction >= 0
+      const toInside = (to[axis] - edge) * direction >= 0
+      if (fromInside !== toInside) {
+        const progress = (edge - from[axis]) / (to[axis] - from[axis])
+        clipped.push(new DOMPoint(from.x + progress * (to.x - from.x), from.y + progress * (to.y - from.y)))
+      }
+      if (toInside) clipped.push(to)
+    }
+    return clipped
+  }
+
+  function clipViewport(points: DOMPoint[], width: number, height: number): DOMPoint[] {
+    points = clipEdge(points, 'x', 0, 1)
+    points = clipEdge(points, 'x', width, -1)
+    points = clipEdge(points, 'y', 0, 1)
+    return clipEdge(points, 'y', height, -1)
+  }
+
   const width = innerWidth
   const height = innerHeight
-  let hit = document.elementFromPoint(x * width, y * height)
-  let offsetX = 0
-  let offsetY = 0
-  let scaleX = 1
-  let scaleY = 1
-  let left = 0
-  let top = 0
-  let right = width
-  let bottom = height
+  let point = new DOMPoint(x * width, y * height)
+  let hit = document.elementFromPoint(point.x, point.y)
+  const frames: { transform: DOMMatrix, width: number, height: number }[] = []
 
   for (let depth = 0; hit && depth < 8; depth++) {
-    const hitX = (x * width - offsetX) / scaleX
-    const hitY = (y * height - offsetY) / scaleY
     if (hit.shadowRoot) {
-      const child = hit.shadowRoot.elementFromPoint(hitX, hitY)
+      const child = hit.shadowRoot.elementFromPoint(point.x, point.y)
       if (child && child !== hit) { hit = child; continue }
     }
     if (hit.localName !== 'iframe') break
     const frame = hit as HTMLIFrameElement
     const nested = frame.contentDocument
-    if (!nested || !frame.offsetWidth || !frame.offsetHeight) break
-    const box = frame.getBoundingClientRect()
-    const ratioX = box.width / frame.offsetWidth
-    const ratioY = box.height / frame.offsetHeight
-    if (ratioX <= 0 || ratioY <= 0) break
-    const insetX = box.left + frame.clientLeft * ratioX
-    const insetY = box.top + frame.clientTop * ratioY
-    const child = nested.elementFromPoint((hitX - insetX) / ratioX, (hitY - insetY) / ratioY)
+    if (!nested) break
+    const transform = contentTransform(frame)
+    if (!transform) break
+    const local = transform.inverse().transformPoint(point)
+    if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) break
+    const child = nested.elementFromPoint(local.x, local.y)
     if (!child) break
-    offsetX += scaleX * insetX
-    offsetY += scaleY * insetY
-    scaleX *= ratioX
-    scaleY *= ratioY
-    left = Math.max(left, offsetX)
-    top = Math.max(top, offsetY)
-    right = Math.min(right, offsetX + scaleX * frame.clientWidth)
-    bottom = Math.min(bottom, offsetY + scaleY * frame.clientHeight)
+    frames.push({ transform, width: frame.clientWidth, height: frame.clientHeight })
+    point = local
     hit = child
   }
 
-  if (!hit) return null
+  if (!hit || !width || !height) return null
   const rect = hit.getBoundingClientRect()
-  left = Math.max(left, offsetX + scaleX * rect.left)
-  top = Math.max(top, offsetY + scaleY * rect.top)
-  right = Math.min(right, offsetX + scaleX * rect.right)
-  bottom = Math.min(bottom, offsetY + scaleY * rect.bottom)
-  if (right <= left || bottom <= top || !width || !height) return null
+  let visible = corners(rect.left, rect.top, rect.right, rect.bottom)
+  for (const frame of frames.reverse())
+    visible = clipViewport(visible, frame.width, frame.height).map(point => frame.transform.transformPoint(point))
+  visible = clipViewport(visible, width, height)
+  if (!visible.length) return null
+  const left = Math.min(...visible.map(point => point.x))
+  const top = Math.min(...visible.map(point => point.y))
+  const right = Math.max(...visible.map(point => point.x))
+  const bottom = Math.max(...visible.map(point => point.y))
+  if (right <= left || bottom <= top) return null
   const tag = hit.localName
   if (!/^[a-z][a-z0-9-]{0,39}$/u.test(tag)) return null
   const id = /^[a-z_][a-z0-9_-]{0,79}$/iu.test(hit.id) ? hit.id : undefined
