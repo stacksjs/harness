@@ -188,7 +188,10 @@ try {
     await page.getByRole('button', { name: /close changes/i }).click()
     const search = page.getByRole('dialog', { name: 'Search threads' })
     const findByPullRequestTitle = async (query: string, expected: string) => {
-      await page.keyboard.press('Control+k')
+      await page.waitForFunction(() => document.documentElement.dataset.harnessKeyboard === 'ready')
+      const sidebarSearch = page.locator('[data-nav-search]')
+      if (!await sidebarSearch.isVisible()) await page.locator('[data-sidebar-toggle]').click()
+      await sidebarSearch.click()
       const input = search.getByRole('combobox')
       await input.fill(query)
       const match = search.locator('#thread-search-result-' + thread.id)
@@ -203,6 +206,8 @@ try {
     await capture('pr-title-search-360x800')
     await search.getByRole('combobox').press('Escape')
     await search.waitFor({ state: 'hidden' })
+    if (await page.locator('[data-sidebar-toggle]').getAttribute('aria-expanded') === 'true')
+      await page.keyboard.press('Escape')
 
     await page.getByRole('navigation', { name: 'Linked issues' }).getByRole('link', { name: 'fixture/notebook#24' }).click()
     await page.getByRole('heading', { name: 'Review the report from a project issue' }).waitFor()
