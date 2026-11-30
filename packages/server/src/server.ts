@@ -179,7 +179,7 @@ type ClientFrame =
   | { t: 'watch-pins', profileId: number }
   | { t: 'watch-sidebar', profileId: number }
   | { t: 'watch-thread-attention', enabled: boolean, resume?: EventLogCursor | null, knownSessions?: number[] }
-  | { t: 'read-settings', workspaceId?: number }
+  | { t: 'read-settings', workspaceId?: number, profileId?: number }
   | { t: 'ping' }
   | { t: 'term-open', workspaceId: number, sessionId?: number, resumeKey?: string, resumeOnly?: true, cols?: number, rows?: number, projectScriptId?: string }
   | { t: 'term-input', termId: number, data: string }
@@ -2154,6 +2154,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           ...(frame.workspaceId === undefined ? {} : {
             workspaceId: frame.workspaceId,
             projectSettings: { ...engine.current.workspaces.get(frame.workspaceId)?.settings },
+          }),
+          ...(frame.profileId === undefined ? {} : {
+            profileId: frame.profileId,
+            profileSettings: { ...engine.current.profiles.get(frame.profileId)?.settings },
           }),
         })
         return
