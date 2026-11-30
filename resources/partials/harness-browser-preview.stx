@@ -1,6 +1,16 @@
-<section data-workspace-focus tabindex="-1" id="harness-browser-preview" data-browser-pane ref="browserPreviewPaneBox" aria-labelledby="browser-preview-title" hidden :hidden="!browserPreviewOpen()">
-  <header :data-element-picker="previewElementPickerAvailable() ? 'true' : 'false'" class="flex gap-1 items-center px-2 py-1">
-    <h2 id="browser-preview-title" class="sr-only">Browser</h2>
+<section data-workspace-focus tabindex="-1" id="harness-browser-preview" data-browser-pane :data-floating="browserPreviewFloating() ? 'true' : 'false'" :style="browserPreviewFloatStyle()" ref="browserPreviewPaneBox" aria-labelledby="browser-preview-title" hidden :hidden="!browserPreviewOpen()">
+  <h2 id="browser-preview-title" class="sr-only" :text="browserPreviewFloating() ? 'Floating browser preview' : 'Browser'">Browser</h2>
+  <header hidden :hidden="!browserPreviewFloating()" data-preview-floating-controls class="flex gap-1 items-center px-2 py-1">
+    <button type="button" ref="previewFloatHandleBox" data-preview-float-handle class="harness-icon-button" aria-label="Move floating preview. Use arrow keys to move." title="Move preview" @pointerdown="beginPreviewFloatDrag" @pointermove="movePreviewFloatDrag" @pointerup="endPreviewFloatDrag" @pointercancel="cancelPreviewFloatDrag" @lostpointercapture="cancelPreviewFloatDrag" @keydown="movePreviewFloatByKey">
+      <span class="size-4 i-hugeicons-move-01" aria-hidden="true"></span>
+    </button>
+    <span class="flex-1 min-w-0 truncate text-xs" :text="activePreviewTab() ? previewTabLabel(activePreviewTab()) : 'Browser'"></span>
+    <button type="button" class="px-2 min-h-9 text-xs" @click="dockBrowserPreview()">Open in panel</button>
+    <button type="button" class="harness-icon-button" aria-label="Close floating preview" title="Close preview" @click="closeBrowserPreview()">
+      <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
+    </button>
+  </header>
+  <header hidden :hidden="browserPreviewFloating()" :data-element-picker="previewElementPickerAvailable() ? 'true' : 'false'" class="flex gap-1 items-center px-2 py-1">
     <div data-preview-tabs role="group" aria-label="Browser tabs">
       <template :for="tab in browserPreviewTabs()" :key="tab.id">
         <div data-preview-tab :data-active="activePreviewTab()?.id === tab.id">
@@ -31,11 +41,14 @@
     <button type="button" hidden :hidden="!desktopPreviewPorts()" :aria-expanded="desktopForwardPanel()" aria-controls="desktop-preview-forwards" aria-label="Forwarded ports" title="Forwarded ports" class="harness-icon-button" @click="desktopForwardPreference.set(!desktopForwardPanel())">
       <span class="size-4 i-hugeicons-link-02" aria-hidden="true"></span>
     </button>
+    <button type="button" ref="previewFloatToggleBox" class="harness-icon-button" hidden :hidden="!wideWorkspace() || !browserPreviewEmbedded() || !activePreviewUrl()" aria-label="Float browser preview" title="Float browser preview" @click="floatBrowserPreview">
+      <span class="size-4 i-hugeicons-panel-top" aria-hidden="true"></span>
+    </button>
     <button type="button" class="harness-icon-button" aria-label="Close browser pane" title="Close browser" @click="closeBrowserPreview()">
       <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
     </button>
   </header>
-  <form data-preview-address class="flex gap-1 items-center px-2 py-1" @submit.prevent="openPreviewAddress">
+  <form data-preview-address class="flex gap-1 items-center px-2 py-1" hidden :hidden="browserPreviewFloating()" @submit.prevent="openPreviewAddress">
     <button type="button" class="harness-icon-button" aria-label="Browser back" title="Back" :disabled="!activePreviewTab()?.index" @click="stepPreviewHistory(-1)">
       <span class="size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>
     </button>
@@ -53,7 +66,7 @@
       <span class="size-4 i-hugeicons-link-square-02" aria-hidden="true"></span>
     </a>
   </form>
-  <section id="desktop-preview-forwards" aria-labelledby="desktop-preview-forward-title" hidden :hidden="!desktopForwardPanel()" class="overflow-auto px-3 py-2 max-h-56">
+  <section id="desktop-preview-forwards" aria-labelledby="desktop-preview-forward-title" hidden :hidden="browserPreviewFloating() || !desktopForwardPanel()" class="overflow-auto px-3 py-2 max-h-56">
     <h3 id="desktop-preview-forward-title" class="mb-2 font-medium text-xs">Forwarded ports</h3>
     <p class="text-xs" hidden :hidden="desktopPreviewPorts()?.ports.length" :text="desktopPreviewPorts()?.status === 'unavailable' ? 'Preview discovery is unavailable.' : 'No running dev server in this thread.'"></p>
     <ul class="grid gap-1">
@@ -70,7 +83,7 @@
     </ul>
     <p role="status" class="text-xs" hidden :hidden="!desktopForwardMessage()" :text="desktopForwardMessage()"></p>
   </section>
-  <div data-preview-device-controls role="group" aria-label="Preview dimensions" hidden :hidden="!activePreviewUrl() || !browserPreviewEmbedded() || !previewViewport()">
+  <div data-preview-device-controls role="group" aria-label="Preview dimensions" hidden :hidden="browserPreviewFloating() || !activePreviewUrl() || !browserPreviewEmbedded() || !previewViewport()">
     <select ref="previewViewportPresetBox" aria-label="Device preset" @change="selectPreviewViewport">
       <option value="custom" :selected="!previewViewport()?.preset">Custom</option>
       <template :for="device in previewDevicePresets()" :key="device.id">
@@ -141,7 +154,7 @@
         </template>
       </template>
     </template>
-    <template :if="activePreviewUrl() && browserPreviewEmbedded() && previewViewport() && Boolean(previewHandleStyle())">
+    <template :if="!browserPreviewFloating() && activePreviewUrl() && browserPreviewEmbedded() && previewViewport() && Boolean(previewHandleStyle())">
       <div data-preview-resize-handles :style="previewHandleStyle()" role="group" aria-label="Preview resize handles">
         <template :for="handle in previewResizeHandles" :key="handle.direction">
           <button type="button" :data-preview-resize="handle.direction" :aria-label="handle.label + '. Use arrow keys to resize.'" @pointerdown="startPreviewResize(handle.direction, $event)" @pointermove="movePreviewResize" @pointerup="finishPreviewResize" @pointercancel="cancelPreviewResize" @lostpointercapture="cancelPreviewResize" @keydown="resizePreviewWithKeys(handle.direction, $event)"></button>

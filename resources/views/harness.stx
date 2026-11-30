@@ -419,7 +419,7 @@ defineClientPayload({
 
   @endif
 
-  <main data-workspace-layout data-details-open="true" :data-details-open="workspaceDetailsOpen()" :data-diff-open="diffOpen()" :data-files-open="workspaceFilesOpen()" :data-preview-open="browserPreviewOpen()" @if(!workflowThreadPane) :inert="!desktopSidebar() && sidebarOpen()" @endif class="flex-1 min-w-0">
+  <main data-workspace-layout data-details-open="true" :data-details-open="workspaceDetailsOpen()" :data-diff-open="diffOpen()" :data-files-open="workspaceFilesOpen()" :data-preview-open="browserPreviewOpen() && !browserPreviewFloating()" @if(!workflowThreadPane) :inert="!desktopSidebar() && sidebarOpen()" @endif class="flex-1 min-w-0">
     @if(!workflowThreadPane)
     <header data-workspace-header class="flex relative items-center shrink-0">
       <button type="button" data-sidebar-toggle class="harness-icon-button" ref="sidebarToggleBox" @click="toggleSidebar" aria-label="Open navigation" aria-controls="harness-sidebar" aria-expanded="false" :aria-expanded="sidebarOpen() ? 'true' : 'false'" :aria-keyshortcuts="shortcutKeys('sidebar.toggle') || null">
@@ -511,7 +511,7 @@ defineClientPayload({
           <button type="button" data-header-preview ref="browserPreviewToggleBox" @click="toggleBrowserPreview" aria-label="Open workspace browser" title="Browser" aria-controls="harness-browser-preview" :aria-expanded="browserPreviewOpen() ? 'true' : 'false'" class="harness-icon-button">
             <span class="size-4 i-hugeicons-globe-02" aria-hidden="true"></span>
           </button>
-          <button type="button" data-workspace-actions-toggle ref="workspaceActionsToggleBox" @click="toggleWorkspaceActions" aria-label="Workspace actions" title="Workspace tools" aria-controls="harness-workspace-actions" aria-expanded="false" :aria-expanded="(wideWorkspace() ? workspaceDetailsOpen() && !workspaceFilesOpen() && !diffOpen() && !browserPreviewOpen() : workspaceActionsOpen()) ? 'true' : 'false'" class="harness-icon-button">
+          <button type="button" data-workspace-actions-toggle ref="workspaceActionsToggleBox" @click="toggleWorkspaceActions" aria-label="Workspace actions" title="Workspace tools" aria-controls="harness-workspace-actions" aria-expanded="false" :aria-expanded="(wideWorkspace() ? workspaceDetailsOpen() && !workspaceFilesOpen() && !diffOpen() && (!browserPreviewOpen() || browserPreviewFloating()) : workspaceActionsOpen()) ? 'true' : 'false'" class="harness-icon-button">
             <span data-workspace-tools-icon hidden :hidden="!wideWorkspace()" class="size-4 i-hugeicons-sidebar-right" aria-hidden="true"></span>
             <span data-workspace-menu-icon :hidden="wideWorkspace()" class="size-4 i-hugeicons-more-horizontal" aria-hidden="true"></span>
           </button>
@@ -3233,6 +3233,21 @@ defineClientPayload({
   const wideWorkspace = useMediaQuery('(min-width: 75rem)')
   const primaryPointerIsFine = useMediaQuery('(pointer: fine)')
   const browserPreviewOpen = state(false)
+  const browserPreviewFloating = state(false)
+  const browserPreviewFloatPosition = state(null)
+  const browserPreviewFloatStyle = derived(() => {
+    const position = browserPreviewFloatPosition()
+    return position ? `--preview-float-left:${position.x}px;--preview-float-top:${position.y}px` : null
+  })
+  const previewFloatHandle = useRef('previewFloatHandleBox')
+  const previewFloatToggle = useRef('previewFloatToggleBox')
+  let previewFloatDrag = null
+  effect(() => {
+    if (!wideWorkspace() && browserPreviewFloating()) {
+      const pane = browserPreviewPane.current
+      dockBrowserPreview(Boolean(pane?.contains(pane.ownerDocument.activeElement)))
+    }
+  })
   const browserPreviewTools = state(null)
   const browserPreviewEmbedded = state(false)
   const browserPreviewCaptureAvailable = state(false)
@@ -4111,7 +4126,7 @@ defineClientPayload({
     sidebarDrag = null
   }
   function toggleWorkspaceActions() {
-    if (browserPreviewOpen()) closeBrowserPreview(false)
+    if (browserPreviewOpen() && !browserPreviewFloating()) closeBrowserPreview(false)
     if (!wideWorkspace()) {
       if (workspaceFilesOpen()) closeWorkspaceFiles(false)
       workspaceActionsOpen.update(open => !open)
@@ -4138,11 +4153,13 @@ defineClientPayload({
   }
 
   async function toggleBrowserPreview(event) {
+    if (browserPreviewFloating()) { dockBrowserPreview(); return }
     if (browserPreviewOpen()) { closeBrowserPreview(); return }
     await showBrowserPreview(event)
   }
 
   async function showBrowserPreview(event, focusAddress = true) {
+    if (browserPreviewFloating()) { dockBrowserPreview(focusAddress); return }
     if (browserPreviewOpen()) return
     browserPreviewTrigger = workspaceActionsOpen() ? workspaceActionsToggle.current : event?.currentTarget
     workspaceActionsOpen.set(false)
@@ -4169,10 +4186,74 @@ defineClientPayload({
     cancelPreviewElementPick()
     cancelPreviewRecording()
     cancelPreviewResize()
+    browserPreviewFloating.set(false)
+    previewFloatDrag = null
     browserPreviewOpen.set(false)
     const trigger = browserPreviewTrigger
     browserPreviewTrigger = null
     if (restoreFocus) void nextTick(() => [trigger, browserPreviewToggle.current, workspaceActionsToggle.current].find(element => element?.getClientRects().length)?.focus())
+  }
+
+  function floatBrowserPreview() {
+    if (!wideWorkspace() || !browserPreviewEmbedded() || !activePreviewUrl()) return
+    cancelPreviewElementPick()
+    cancelPreviewResize()
+    workspaceDetailsOpen.set(false)
+    browserPreviewFloating.set(true)
+    void nextTick(() => previewFloatHandle.current?.focus())
+  }
+
+  function dockBrowserPreview(restoreFocus = true) {
+    previewFloatDrag = null
+    browserPreviewFloating.set(false)
+    if (workspaceFilesOpen()) closeWorkspaceFiles(false)
+    diffOpen.set(false)
+    diffTrigger = null
+    if (restoreFocus) void nextTick(() => [previewFloatToggle.current, browserPreviewAddress.current]
+      .find(element => element?.getClientRects().length)?.focus())
+  }
+
+  function beginPreviewFloatDrag(event) {
+    const pane = browserPreviewPane.current
+    if (!pane || event.button !== 0) return
+    const bounds = pane.getBoundingClientRect()
+    previewFloatDrag = {
+      pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      left: bounds.left, top: bounds.top, position: browserPreviewFloatPosition(),
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function movePreviewFloatDrag(event) {
+    const drag = previewFloatDrag
+    if (drag?.pointerId !== event.pointerId) return
+    browserPreviewFloatPosition.set({ x: drag.left + event.clientX - drag.startX, y: drag.top + event.clientY - drag.startY })
+  }
+
+  function endPreviewFloatDrag(event) {
+    if (previewFloatDrag?.pointerId === event.pointerId) previewFloatDrag = null
+  }
+
+  function cancelPreviewFloatDrag(event) {
+    if (previewFloatDrag?.pointerId !== event.pointerId) return
+    browserPreviewFloatPosition.set(previewFloatDrag.position)
+    previewFloatDrag = null
+  }
+
+  function movePreviewFloatByKey(event) {
+    if (event.key === 'Escape' && previewFloatDrag) {
+      browserPreviewFloatPosition.set(previewFloatDrag.position)
+      previewFloatDrag = null
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
+    const bounds = browserPreviewPane.current?.getBoundingClientRect()
+    if (!direction || !bounds) return
+    event.preventDefault()
+    const step = event.shiftKey ? 48 : 12
+    browserPreviewFloatPosition.set({ x: bounds.left + direction[0] * step, y: bounds.top + direction[1] * step })
   }
 
   async function previewProjectScript(url, starting = false) {
@@ -8166,7 +8247,7 @@ defineClientPayload({
   }
 
   function showWorkspaceFiles(trigger, terminalHost = null) {
-    if (browserPreviewOpen()) closeBrowserPreview(false)
+    if (browserPreviewOpen() && !browserPreviewFloating()) closeBrowserPreview(false)
     workspaceFilesTrigger = trigger
     workspaceFilesTerminalHost = terminalHost
     workspaceActionsOpen.set(false)
@@ -8322,7 +8403,7 @@ defineClientPayload({
     diffTrigger = trigger
     closeWorkspaceActions()
     if (workspaceFilesOpen()) closeWorkspaceFiles(false)
-    if (browserPreviewOpen()) closeBrowserPreview(false)
+    if (browserPreviewOpen() && !browserPreviewFloating()) closeBrowserPreview(false)
     diffOpen.set(true)
     void nextTick(() => diffClose.current?.focus())
   }
@@ -10651,9 +10732,10 @@ defineClientPayload({
         event.preventDefault()
         closeWorkspaceFiles()
       }
-      else if (browserPreviewOpen()) {
+      else if (browserPreviewOpen() && (!browserPreviewFloating() || browserPreviewPane.current?.contains(event.target))) {
         event.preventDefault()
-        closeBrowserPreview()
+        if (browserPreviewFloating()) dockBrowserPreview()
+        else closeBrowserPreview()
       }
       else if (diffOpen()) {
         event.preventDefault()
