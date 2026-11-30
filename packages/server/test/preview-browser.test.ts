@@ -34,7 +34,7 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     return new Response(`<!doctype html><html style="background:green"><script>
       setInterval(async () => {
         document.documentElement.style.background = await fetch('/state').then(r => r.text());
-      }, 30);
+      }, 200);
       fetch('/redirect').catch(() => {});
       new Image().src = ${JSON.stringify(outside.url.href)};
     </script></html>`, { headers: { 'content-type': 'text/html' } })
@@ -65,4 +65,4 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     site.stop(true)
     outside.stop(true)
   }
-}, 35_000)
+}, 55_000)

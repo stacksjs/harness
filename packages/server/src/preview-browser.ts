@@ -157,7 +157,7 @@ export class PreviewBrowser {
     entry.expiresAt = Date.now() + idleTimeout
     if (entry.lastFrame && Date.now() - (entry.lastFrameAt ?? 0) < minimumFrameInterval) return entry.lastFrame
     const page = entry.page
-    entry.pendingFrame ??= page.screenshot({ type: 'jpeg', quality: 72, timeout: 4000 })
+    entry.pendingFrame ??= page.screenshot({ type: 'jpeg', quality: 72, timeout: 8000 })
       .then((frame) => {
         if (this.scoped(id, scope) !== entry) throw new PreviewBrowserError(404, 'The preview session closed.')
         entry.lastFrame = new Uint8Array(frame)
@@ -166,7 +166,7 @@ export class PreviewBrowser {
       })
       .catch((error) => {
         if (error instanceof PreviewBrowserError) throw error
-        throw new PreviewBrowserError(502, 'Could not read a preview frame.')
+        throw new PreviewBrowserError(502, 'Could not read a preview frame.', error)
       })
       .finally(() => { entry.pendingFrame = undefined })
     return entry.pendingFrame
