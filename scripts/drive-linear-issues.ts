@@ -41,13 +41,28 @@ const source = 'linear:linear.app/atlas/eng'
 const viewerId = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd94'
 const alternateViewerId = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd95'
 let viewer = { id: viewerId, displayName: 'Riley' }
+const states = [
+  { id: '29f26ce1-0b18-4d25-9f4e-588179c7d000', name: 'Shipped', type: 'completed', position: 0 },
+  { id: '29f26ce1-0b18-4d25-9f4e-588179c7d001', name: 'In progress', type: 'started', position: 0 },
+  { id: '29f26ce1-0b18-4d25-9f4e-588179c7d002', name: 'Ready', type: 'unstarted', position: 10 },
+  { id: '29f26ce1-0b18-4d25-9f4e-588179c7d003', name: 'Backlog', type: 'backlog', position: 0 },
+  { id: '29f26ce1-0b18-4d25-9f4e-588179c7d004', name: 'Triage', type: 'triage', position: 30 },
+  { id: '29f26ce1-0b18-4d25-9f4e-588179c7d005', name: 'Canceled', type: 'canceled', position: 0 },
+].map(state => ({ ...state, team: { key: 'ENG' } }))
 const issue = { id: 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd96', identifier: 'ENG-42', number: 42, title: 'Restore the Linear marker', url: address,
-  createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z', state: { name: 'In progress', type: 'started' },
-  team: { key: 'ENG' }, creator: { displayName: 'Kara' }, assignee: { email: 'riley@example.test' },
+  createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z', state: states[1]!,
+  team: { key: 'ENG', states: { nodes: states, pageInfo: { hasNextPage: false } } }, creator: { displayName: 'Kara' }, assignee: { email: 'riley@example.test' },
   labels: { nodes: [{ name: 'Trace', color: '#123456' }] }, description: 'Mirror the **field marker** before publishing.' as string | null }
 const queries: Record<string, unknown>[] = []
 let rejected = false
 let wrongOrganization = false
+let denyStatus = false
+let loseStatusResponse = false
+let statusBeforeLostResponse: typeof issue.state | undefined
+let statusChangeOnPreflight: typeof issue.state | undefined
+let statusAuthorityReads = 0
+let statusAttempts = 0
+const statusWrites: string[] = []
 let denyText = false
 let loseTextResponse = false
 let hideSavedDescription = false
@@ -72,6 +87,27 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   if (rejected) return Response.json({ errors: [{ message: secret }] }, { status: 403 })
   const organization = { urlKey: wrongOrganization ? 'another-workspace' : 'atlas' }
   if (query.includes('HarnessLinearViewer')) return Response.json({ data: { organization, viewer } })
+  if (query.includes('query HarnessLinearStatusAuthority(')) {
+    assert.equal(variables.id, 'ENG-42')
+    if (++statusAuthorityReads === 2 && statusChangeOnPreflight) {
+      issue.state = statusChangeOnPreflight
+      statusChangeOnPreflight = undefined
+    }
+    return Response.json({ data: { organization, viewer, issue: { ...issue, state: statusBeforeLostResponse ?? issue.state } } })
+  }
+  if (query.includes('mutation HarnessLinearStatusUpdate')) {
+    statusAttempts++
+    assert.equal(variables.id, issue.id)
+    assert.deepEqual(Object.keys(variables.input), ['stateId'])
+    if (denyStatus) return Response.json({ errors: [{ path: ['issueUpdate'], extensions: { code: 'FORBIDDEN' } }] })
+    const target = states.find(state => state.id === variables.input.stateId)
+    assert.ok(target)
+    if (loseStatusResponse) statusBeforeLostResponse = issue.state
+    issue.state = target
+    statusWrites.push(target.name)
+    if (loseStatusResponse) throw new Error('fixture lost the Linear status response')
+    return Response.json({ data: { issueUpdate: { success: true } } })
+  }
   if (query.includes('mutation HarnessLinearIssueUpdate')) {
     textAttempts++
     assert.equal(variables.id, issue.id)
@@ -344,6 +380,79 @@ try {
   assert.equal(textWrites.at(-1)?.description, '')
   await textEditor.getByRole('link', { name: 'Cancel' }).click()
 
+  const statusMenu = page.locator('[data-issue-status-menu]')
+  const showStates = () => statusMenu.locator('summary').press('Enter')
+  const chooseState = (name: string) => statusMenu.getByRole('button', { name, exact: true }).click()
+  await showStates()
+  assert.deepEqual(await statusMenu.getByRole('button').allTextContents().then(labels => labels.map(label => label.trim())),
+    ['Triage', 'Backlog', 'Ready', 'Shipped', 'Canceled'])
+  if (destination) await page.screenshot({ path: join(destination, 'linear-status-menu-1280x800.png') })
+  await statusMenu.getByRole('button', { name: 'Ready', exact: true }).press('Escape')
+  assert.equal(await statusMenu.evaluate(element => (element as HTMLDetailsElement).open), false)
+  assert.ok(await statusMenu.locator('summary').evaluate(element => document.activeElement === element))
+
+  await showStates()
+  statusChangeOnPreflight = states[3]
+  statusAuthorityReads = 0
+  await chooseState('Ready')
+  await page.getByText('The issue, project, account, or selection changed.', { exact: false }).waitFor()
+  assert.equal(issue.state.name, 'Backlog')
+  assert.equal(statusAttempts, 0)
+
+  await showStates()
+  denyStatus = true
+  await chooseState('Ready')
+  await page.getByText('Linear does not allow this issue status change.', { exact: true }).waitFor()
+  assert.equal(statusWrites.length, 0)
+  denyStatus = false
+  await showStates()
+  await chooseState('Ready')
+  await statusMenu.locator('summary[aria-label="Change issue status, Ready"]').waitFor()
+  assert.deepEqual(statusWrites, ['Ready'])
+
+  await page.setViewportSize({ width: 360, height: 800 })
+  await showStates()
+  const statusForm = statusMenu.getByRole('form', { name: 'New issue status' })
+  const statusAction = new URL((await statusForm.getAttribute('action'))!, url).href
+  const target = statusForm.getByRole('button', { name: 'Shipped', exact: true })
+  const reviewStatus = {
+    kind: 'state', choice: (await target.getAttribute('value'))!,
+    scope: await statusForm.locator('[name="scope"]').inputValue(),
+    revision: await statusForm.locator('[name="revision"]').inputValue(),
+    intent: await statusForm.locator('[name="intent"]').inputValue(),
+  }
+  loseStatusResponse = true
+  await target.click()
+  const checkStatus = page.getByRole('form', { name: 'Check issue status' }).getByRole('button', { name: 'Check Linear' })
+  await checkStatus.waitFor()
+  assert.equal(issue.state.name, 'Shipped')
+  assert.deepEqual(statusWrites, ['Ready', 'Shipped'])
+  if (destination) await page.screenshot({ path: join(destination, 'linear-status-pending-360x800.png') })
+  host.stop()
+  host = await startHost(port)
+  loseStatusResponse = false
+  statusBeforeLostResponse = undefined
+
+  viewer = { id: alternateViewerId, displayName: 'Another account' }
+  const switchedStatus = await page.request.post(statusAction, { form: reviewStatus, headers: { Origin: url } })
+  assert.equal(switchedStatus.status(), 409)
+  viewer = { id: viewerId, displayName: 'Riley' }
+  const tamperedStatus = await page.request.post(statusAction, {
+    form: { ...reviewStatus, choice: states[5]!.id }, headers: { Origin: url },
+  })
+  assert.equal(tamperedStatus.status(), 409)
+  await checkStatus.click()
+  await statusMenu.locator('summary[aria-label="Change issue status, Shipped"]').waitFor()
+  const statusReplay = await page.request.post(statusAction, { form: reviewStatus, headers: { Origin: url }, maxRedirects: 0 })
+  assert.equal(statusReplay.status(), 303)
+  assert.deepEqual(statusWrites, ['Ready', 'Shipped'])
+  assert.equal(statusAttempts, 3)
+  if (destination) await page.screenshot({ path: join(destination, 'linear-status-saved-360x800.png') })
+  await showStates()
+  await chooseState('In progress')
+  await statusMenu.locator('summary[aria-label="Change issue status, In progress"]').waitFor()
+  assert.deepEqual(statusWrites, ['Ready', 'Shipped', 'In progress'])
+
   assert.ok(!(await page.content()).includes(secret))
   assert.ok(!(await page.content()).includes(credentialFile))
   await draft.click()
@@ -368,7 +477,7 @@ try {
   await page.locator('[data-issue-detail]').getByText('The Linear account belongs to a different workspace.', { exact: true }).waitFor()
   assert.ok(!(await page.content()).includes('Mirror the'))
   assert.deepEqual(errors, [])
-  console.log(`Linear Issues, durable comments, and text edits passed in ${engine.name()} ${colorScheme}`)
+  console.log(`Linear Issues, durable comments, text edits, and status changes passed in ${engine.name()} ${colorScheme}`)
 }
 finally {
   globalThis.fetch = previousFetch

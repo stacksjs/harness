@@ -356,9 +356,9 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   const [choices, metadata, gitLabText, hostedTriage] = await Promise.all([lookup, metadataRead, gitLabTextRead, triageRead])
   const forgejoAuthority = selected?.tracker === 'forgejo' ? selected.authority : null
   const hostedAuthority = gitLabText ?? forgejoAuthority
-  const azureStatus = selected?.tracker === 'azure-devops' ? selected.statusAuthority : null
-  const editStatusAuthority = azureStatus ?? gitLabText
-  const editStatusMenu = azureStatus ?? forgejoAuthority
+  const workflowStatus = selected?.tracker === 'azure-devops' || selected?.tracker === 'linear' ? selected.statusAuthority : null
+  const editStatusAuthority = workflowStatus ?? gitLabText
+  const editStatusMenu = workflowStatus ?? forgejoAuthority
   const hostedCommentScope = selected?.tracker === 'azure-devops' || selected?.tracker === 'linear' ? selected.commentScope : null
   const labelChoices = choices?.kind === 'labels' ? choices : null
   const people = choices?.kind === 'assignees' ? choices : null
@@ -486,7 +486,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     metadataMessage: statusEdit ? '' : metadataMessage,
     metadataUnavailable: Boolean(selected && editMetadata && !statusEdit && !metadataSubmission && !metadataEditor),
     issueStatus: hostedAuthority?.status?.current ?? metadata?.status ?? (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear' ? selected.status : null) ?? (selected?.state === 'closed' ? 'Closed' : 'Open'),
-    canChangeIssueStatus: Boolean(selected && (hostedAuthority?.status?.choices.length || azureStatus?.status.choices.length || metadata?.canChangeStatus)),
+    canChangeIssueStatus: Boolean(selected && (hostedAuthority?.status?.choices.length || workflowStatus?.status.choices.length || metadata?.canChangeStatus)),
     issueStatusMenu: editMetadata !== 'state' && !metadataSubmission?.draft && editStatusMenu
       ? hostedStatusEditor(editStatusMenu.status, editStatusMenu.statusScope) : null,
     statusEditor: selected && statusEdit ? metadataEditor : null,
@@ -549,7 +549,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
       return {
         ...row, href: href({ selected: row.sourceKey, issue: row.number }),
         // A Boards list can trail the revision returned in the selected work item.
-        state: current && selected?.tracker === 'azure-devops' ? selected.state : row.state,
+        state: current && (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear') ? selected.state : row.state,
         title: current && (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear') ? selected.title : row.title,
         dateLabel: row[scope.sort] ? dates.format(row[scope.sort]) : '',
         current,

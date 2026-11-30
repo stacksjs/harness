@@ -12,6 +12,7 @@ import { gitLabIssueCredential, gitLabTriageKey, readGitLabIssueText, searchGitL
 import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { issueCreationMarker } from './issue-creation-marker'
 import { issueReferenceForSelection, trustedIssueRepositories } from './issue-repositories'
+import { linearIssueStatusWriter } from './linear-issues'
 import { issueStatusPlan, saveIssueStatus, writeGitHubIssueStatus } from './issue-status'
 import { applyPullRequestLabelChanges, parseLabelSelection, readPullRequestLabelEditor } from './pull-request-labels'
 import { repositoryGitHubCredential, repositoryGitHubRequest, RepositoryPullRequestError } from './repository-pull-request'
@@ -453,15 +454,15 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
   const selected = reference?.tracker === 'azure-devops' && kind === 'assignees' && submittedChoices.length === 1 && submittedChoices[0] === ''
     ? [] : submittedChoices.sort()
   const operation = values.get('operation') ?? 'save'
-  if (!reference || reference.tracker === 'linear' || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
+  if (!reference || (reference.tracker === 'linear' && kind !== 'state') || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
     || !scope.startsWith('[') || scope.length > 950_000 || !['save', 'search'].includes(operation)) return null
-  const hostedOptions = reference.tracker !== 'github' && kind !== 'state' ? parseHostedTriage(scope, selected, kind, reference.tracker) : null
+  const hostedOptions = reference.tracker !== 'github' && reference.tracker !== 'linear' && kind !== 'state' ? parseHostedTriage(scope, selected, kind, reference.tracker) : null
   const labels = reference.tracker === 'github' && kind === 'labels' ? parseLabelSelection(scope, selected) : null
   const assignees = reference.tracker === 'github' && kind === 'assignees' ? parseAssignees(scope, selected) : null
   if (kind === 'state' ? operation !== 'save' || selected.length !== 1 || !id(selected[0]) || scope.length > 40_000
     : !labels && !assignees && !hostedOptions) return null
   const form: IssueMetadataForm = { kind, scope, intent, revision: reviewed, checked: selected }
-  const forge = { 'azure-devops': 'Azure DevOps', github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' }[reference.tracker]
+  const forge = { 'azure-devops': 'Azure DevOps', github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo', linear: 'Linear' }[reference.tracker]
   const finish = (result: Result, editor?: IssueMetadataEditor | null) => {
     const denied = kind === 'state' ? forge + ' does not allow this issue status change.'
       : forge === 'GitHub' ? messages.denied : 'This ' + forge + ' account cannot edit labels or assignees.'
@@ -479,7 +480,7 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
       ? (await trustedGitHubRepositories(state.workspaces.values(), profile, signal)).get(repositoryKey) : null
     const repository = reference.tracker === 'github' ? (github ? { ...github, tracker: 'github' as const } : null)
       : (await trustedIssueRepositories(state.workspaces.values(), profile, signal)).get(repositoryKey)
-    if (!repository || repository.tracker === 'linear' || repository.tracker !== reference.tracker) return finish('changed')
+    if (!repository || repository.tracker !== reference.tracker) return finish('changed')
     const trusted = () => {
       const current = state.workspaces.get(repository.workspace.id)
       return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === repository.workspace.path)
@@ -502,6 +503,13 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
         }
         const result = await saveHostedTriage(adapter, triageKind, authority, options, form, fingerprint, receipts, trusted)
         return finish(result, result === 'limit' ? { ...form, options, search: '', more: false, matches: options.length } : null)
+      }
+      if (repository.tracker === 'linear') {
+        const authority = await linearIssueStatusWriter(repository, reference.number, signal)
+        if (!authority) return finish('unavailable')
+        if (!trusted() || hostedMetadataRevision(authority.statusScope, form) !== reviewed) return finish('changed')
+        return finish(await saveIssueStatus(authority.status, selected[0]!, scope, intent, fingerprint, receipts,
+          trusted, authority.readStatus, choice => authority.write(choice, trusted)))
       }
       if (repository.tracker === 'azure-devops') {
         if (kind !== 'state' && hostedOptions) {

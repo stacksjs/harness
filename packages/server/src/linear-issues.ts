@@ -1,6 +1,7 @@
 import type { WorkspaceState } from '@harness/engine'
 import type { IssueActivityItem } from './issue-activity'
 import type { LinearIssueRepository } from './issue-repositories'
+import type { IssueStatusPlan } from './issue-status'
 import type { IssueRelatedRequest, IssueScope } from './issue-workspace'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -14,6 +15,18 @@ const endpoint = 'https://api.linear.app/graphql'
 const dateLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/iu
 const closedStates = ['completed', 'canceled', 'duplicate']
+const workflowOrder = ['triage', 'backlog', 'unstarted', 'started', ...closedStates]
+const workflowFields = 'id name type position team { key }'
+const workflowSelection = `
+  state { ${workflowFields} }
+  team {
+    key
+    states(first: 100) {
+      nodes { ${workflowFields} }
+      pageInfo { hasNextPage }
+    }
+  }
+`
 const issueFields = `
   id identifier number title url createdAt updatedAt
   state { name type } team { key }
@@ -50,6 +63,7 @@ const issueQuery = `
     ${viewerIdentity}
     issue(id: $id) {
       ${issueFields}
+      ${workflowSelection}
       description
       comments(last: 20, before: $before, orderBy: createdAt) {
         nodes { id body createdAt url user { displayName } botActor { name } }
@@ -61,9 +75,10 @@ const issueQuery = `
 type Connection<T> = { nodes?: T[], pageInfo?: { hasNextPage?: boolean, endCursor?: string, hasPreviousPage?: boolean, startCursor?: string } }
 type LinearUser = { displayName?: string, email?: string }
 type LinearComment = { id?: string, body?: string, createdAt?: string, url?: string, user?: LinearUser, botActor?: { name?: string } }
+type WorkflowState = { id?: string, name?: string, type?: string, position?: number, team?: { key?: string } }
 type LinearIssue = {
   id?: string, identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
-  state?: { type?: string, name?: string }, team?: { key?: string }, creator?: LinearUser, botActor?: { name?: string },
+  state?: WorkflowState, team?: { key?: string, states?: Connection<WorkflowState> }, creator?: LinearUser, botActor?: { name?: string },
   assignee?: LinearUser, labels?: Connection<{ name?: string, color?: string }>, description?: string | null, comments?: Connection<LinearComment>,
 }
 
@@ -205,7 +220,7 @@ type LinearCommentIdentity = { id?: string, body?: string, user?: { id?: string 
 type LinearViewer = { viewer?: { id?: string } }
 
 function issueAuthority(repository: LinearIssueRepository, number: number, data: LinearViewer & { issue?: LinearIssueIdentity },
-  operation: 'comment' | 'text') {
+  operation: 'comment' | 'text' | 'state') {
   const { issue, viewer } = data
   if (!issue?.id || !uuid.test(issue.id) || !viewer?.id || !uuid.test(viewer.id)
     || issue.team?.key !== repository.team || issue.identifier !== repository.team + '-' + number) return null
@@ -319,6 +334,71 @@ export async function linearIssueTextWriter(repository: LinearIssueRepository, n
   }
 }
 
+type LinearIssueStatus = LinearIssueIdentity & Pick<LinearIssue, 'state' | 'team'>
+
+function linearStatusAuthority(repository: LinearIssueRepository, number: number, data: LinearViewer & { issue?: LinearIssueStatus }) {
+  const authority = issueAuthority(repository, number, data, 'state')
+  const current = data.issue?.state
+  const catalog = data.issue?.team?.states
+  if (!authority || !current?.id || !uuid.test(current.id) || current.team?.key !== repository.team
+    || !Array.isArray(catalog?.nodes) || catalog.pageInfo?.hasNextPage !== false || catalog.nodes.length > 100) return null
+  const seen = new Set<string>()
+  const ordered = []
+  for (const item of catalog.nodes) {
+    if (!item?.id || !uuid.test(item.id) || seen.has(item.id) || item.team?.key !== repository.team
+      || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 160
+      || typeof item.type !== 'string' || !workflowOrder.includes(item.type)
+      || typeof item.position !== 'number' || !Number.isFinite(item.position)) return null
+    seen.add(item.id)
+    ordered.push({ id: item.id, name: item.name, type: item.type, position: item.position })
+  }
+  const all: IssueStatusPlan['all'] = ordered.sort((a, b) =>
+    workflowOrder.indexOf(a.type) - workflowOrder.indexOf(b.type) || a.position - b.position || a.id.localeCompare(b.id),
+  ).map(item => ({ key: item.id, name: item.name, state: closedStates.includes(item.type) ? 'closed' : 'open', reason: null }))
+  const currentChoice = all.find(choice => choice.key === current.id)
+  if (!currentChoice) return null
+  const choices = all.filter(choice => choice.key !== current.id)
+  const status: IssueStatusPlan = {
+    current: currentChoice.name, all, choices, allowed: choices.length > 0,
+    scope: JSON.stringify([current.id, all]), matches: choice => current.id === choice.key,
+  }
+  return { status, statusScope: authority.scope, issueId: authority.issueId }
+}
+
+export async function linearIssueStatusWriter(repository: LinearIssueRepository, number: number, signal: AbortSignal) {
+  const key = await linearCredential(repository)
+  const read = async () => {
+    const data = await linearQuery<LinearViewer & { issue?: LinearIssueStatus }>(repository, `
+      query HarnessLinearStatusAuthority($id: String!) {
+        ${identity}
+        ${viewerIdentity}
+        issue(id: $id) { id identifier ${workflowSelection} }
+      }`, { id: repository.team + '-' + number }, signal, key)
+    return linearStatusAuthority(repository, number, data)
+  }
+  const authority = await read()
+  if (!authority) return null
+  return {
+    ...authority,
+    async readStatus() {
+      const after = await read()
+      return after?.statusScope === authority.statusScope ? after.status : null
+    },
+    async write(target: IssueStatusPlan['choices'][number], trusted: () => boolean) {
+      const latest = await read().catch(() => null)
+      if (!trusted() || latest?.statusScope !== authority.statusScope || latest.status.scope !== authority.status.scope
+        || !latest.status.choices.some(choice => choice.key === target.key)) return 'changed' as const
+      const { denied } = await linearMutation<'issueUpdate', { success?: boolean }>(
+        key, 'issueUpdate', `
+          mutation HarnessLinearStatusUpdate($id: String!, $input: IssueUpdateInput!) {
+            issueUpdate(id: $id, input: $input) { success }
+          }`, { id: authority.issueId, input: { stateId: target.key } }, signal,
+      )
+      return denied ? 'denied' as const : null
+    },
+  }
+}
+
 export async function readLinearIssue(repository: LinearIssueRepository, number: number, before: string, signal: AbortSignal) {
   const data = await linearQuery<LinearViewer & { issue?: LinearIssue }>(repository, issueQuery, { id: repository.team + '-' + number, before: before || null }, signal)
   const issue = data.issue
@@ -338,6 +418,7 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
   return {
     ...row, dateLabel: row.created ? dateLabel.format(row.created) : '', description: issue.description?.slice(0, 65_536) ?? '',
     commentScope: issueAuthority(repository, number, data, 'comment')?.scope ?? '',
+    statusAuthority: linearStatusAuthority(repository, number, data),
     editableText: text && textAuthority ? { ...text, scope: textAuthority.scope } : null,
     activity, reactions: null, activityAvailable: Array.isArray(issue.comments?.nodes), activityDegraded: false,
     commentTotal: activity.length, olderActivity: issue.comments?.pageInfo?.hasPreviousPage ? issueActivityCursor(issue.comments.pageInfo.startCursor) : '',
