@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { Browser, BrowserContext, Page, Route } from 'playwright-core'
 import { isLoopbackHost } from './access'
-import type { PreviewBrowserInput } from './preview-browser-input'
+import type { PreviewBrowserInput, PreviewBrowserSize } from './preview-browser-input'
 import { previewTunnelDestination } from './preview-tunnel'
 
+const defaultViewport = { width: 1024, height: 720 }
 const maxSessions = 4
 const idleTimeout = 45_000
 const minimumFrameInterval = 200
@@ -25,6 +26,7 @@ interface Preview extends PreviewScope {
   lastFrame?: Uint8Array<ArrayBuffer>
   pendingFrame?: Promise<Uint8Array<ArrayBuffer>>
   inputPending?: boolean
+  viewportPending?: Promise<void>
 }
 
 export class PreviewBrowserError extends Error {
@@ -123,7 +125,7 @@ export class PreviewBrowser {
     })
   }
 
-  async open(scope: PreviewScope, destination: URL): Promise<string> {
+  async open(scope: PreviewScope, destination: URL, viewport: PreviewBrowserSize = defaultViewport): Promise<string> {
     if (this.stopped || this.previews.size >= maxSessions) throw new PreviewBrowserError(409, 'The host preview browser is busy.')
     const id = randomUUID()
     const preview: Preview = { ...scope, abort: new AbortController(), expiresAt: Date.now() + idleTimeout }
@@ -134,7 +136,7 @@ export class PreviewBrowser {
       const browser = await this.browserInstance()
       if (this.previews.get(id) !== preview) throw new PreviewBrowserError(404, 'The preview session closed.')
       const context = await browser.newContext({
-        acceptDownloads: false, serviceWorkers: 'block', viewport: { width: 1024, height: 720 },
+        acceptDownloads: false, serviceWorkers: 'block', viewport,
       })
       preview.context = context
       if (this.previews.get(id) !== preview) throw new PreviewBrowserError(404, 'The preview session closed.')
@@ -159,6 +161,12 @@ export class PreviewBrowser {
     const entry = this.scoped(id, scope)
     if (!entry?.page) throw new PreviewBrowserError(404, 'The preview session closed.')
     entry.expiresAt = Date.now() + idleTimeout
+    // A frame being captured before a resize may finish at the old size.
+    // Wait for the resize before reusing or starting a capture.
+    if (entry.viewportPending) {
+      await entry.viewportPending.catch(() => {})
+      if (this.scoped(id, scope) !== entry) throw new PreviewBrowserError(404, 'The preview session closed.')
+    }
     if (entry.lastFrame && Date.now() - (entry.lastFrameAt ?? 0) < minimumFrameInterval) return entry.lastFrame
     const page = entry.page
     entry.pendingFrame ??= page.screenshot({ type: 'jpeg', quality: 72, timeout: 8000 })
@@ -179,7 +187,7 @@ export class PreviewBrowser {
   async interact(id: string, scope: PreviewScope, input: PreviewBrowserInput): Promise<void> {
     const entry = this.scoped(id, scope)
     if (!entry?.page) throw new PreviewBrowserError(404, 'The preview session closed.')
-    if (!entry.lastFrame) throw new PreviewBrowserError(409, 'Wait for the first preview frame before sending input.')
+    if (input.type !== 'viewport' && !entry.lastFrame) throw new PreviewBrowserError(409, 'Wait for the first preview frame before sending input.')
     if (entry.inputPending) throw new PreviewBrowserError(409, 'The preview is still handling input.')
     entry.expiresAt = Date.now() + idleTimeout
     entry.inputPending = true
@@ -188,11 +196,19 @@ export class PreviewBrowser {
       if (this.scoped(id, scope) !== entry) throw new PreviewBrowserError(404, 'The preview session closed.')
     }
     const deliver = async () => {
-      if (input.type === 'key') await page.keyboard.press(input.key)
+      if (input.type === 'viewport') {
+        await entry.pendingFrame?.catch(() => {})
+        assertActive()
+        await page.setViewportSize(input.size ?? defaultViewport)
+        entry.lastFrame = undefined
+      }
+      else if (input.type === 'key') await page.keyboard.press(input.key)
       else if (input.type === 'text') await page.keyboard.insertText(input.text)
       else {
         const viewport = page.viewportSize()
         if (!viewport) throw new PreviewBrowserError(409, 'The host preview has no viewport.')
+        if (input.frame && (input.frame.width !== viewport.width || input.frame.height !== viewport.height))
+          throw new PreviewBrowserError(409, 'The preview changed size. Wait for the updated frame.')
         const x = viewport.width * input.x
         const y = viewport.height * input.y
         if (input.type === 'click') await page.mouse.click(x, y)
@@ -212,7 +228,9 @@ export class PreviewBrowser {
       }, 7000)
     })
     try {
-      await Promise.race([deliver(), timeout])
+      const pending = Promise.race([deliver(), timeout])
+      if (input.type === 'viewport') entry.viewportPending = pending
+      await pending
       entry.lastFrameAt = undefined
     }
     catch (error) {
@@ -222,6 +240,7 @@ export class PreviewBrowser {
     }
     finally {
       clearTimeout(timer)
+      entry.viewportPending = undefined
       entry.inputPending = false
     }
   }

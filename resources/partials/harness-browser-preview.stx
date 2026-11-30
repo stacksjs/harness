@@ -38,7 +38,7 @@
     <button type="button" data-preview-record-button hidden :hidden="hostPreviewSelected() || !previewRecordingAvailable() || !browserPreviewEmbedded()" :data-recording="previewRecordingPhase() === 'recording'" :disabled="previewRecordingPhase() === 'saving' || (previewRecordingPhase() === 'idle' && (!activePreviewUrl() || previewElementPicking() || browserPreviewCapturing() || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt))" @click="togglePreviewRecording" class="harness-icon-button" :aria-label="previewRecordingPhase() === 'idle' ? 'Record preview' : 'Stop preview recording'" :title="previewRecordingPhase() === 'idle' ? 'Record preview' : 'Stop preview recording'">
       <span class="size-4" :class="previewRecordingPhase() === 'idle' ? 'i-hugeicons-record' : 'i-hugeicons-stop'" aria-hidden="true"></span>
     </button>
-    <button type="button" hidden :hidden="hostPreviewSelected() || !browserPreviewEmbedded() || !activePreviewUrl()" :aria-pressed="Boolean(previewViewport())" @click="togglePreviewViewport" class="harness-icon-button" aria-label="Device preview" title="Device preview">
+    <button type="button" hidden :hidden="!hostPreviewSelected() && (!browserPreviewEmbedded() || !activePreviewUrl())" :disabled="hostPreviewSelected() && (hostPreviewPhase() !== 'live' || hostPreviewResizing())" :aria-pressed="Boolean(previewViewport())" @click="togglePreviewViewport" class="harness-icon-button" aria-label="Device preview" title="Device preview">
       <span class="size-4 i-hugeicons-smart-phone-01" aria-hidden="true"></span>
     </button>
     <button type="button" hidden :hidden="!desktopPreviewPorts()" :aria-expanded="desktopForwardPanel()" aria-controls="desktop-preview-forwards" aria-label="Forwarded ports" title="Forwarded ports" class="harness-icon-button" @click="desktopForwardPreference.set(!desktopForwardPanel())">
@@ -89,22 +89,22 @@
     </ul>
     <p role="status" class="text-xs" hidden :hidden="!desktopForwardMessage()" :text="desktopForwardMessage()"></p>
   </section>
-  <div data-preview-device-controls role="group" aria-label="Preview dimensions" hidden :hidden="hostPreviewSelected() || browserPreviewFloating() || !activePreviewUrl() || !browserPreviewEmbedded() || !previewViewport()">
-    <select ref="previewViewportPresetBox" aria-label="Device preset" @change="selectPreviewViewport">
+  <div data-preview-device-controls role="group" aria-label="Preview dimensions" hidden :hidden="browserPreviewFloating() || !previewViewport() || (!hostPreviewSelected() && (!activePreviewUrl() || !browserPreviewEmbedded()))">
+    <select ref="previewViewportPresetBox" aria-label="Device preset" :disabled="hostPreviewResizing()" @change="selectPreviewViewport">
       <option value="custom" :selected="!previewViewport()?.preset">Custom</option>
       <template :for="device in previewDevicePresets()" :key="device.id">
         <option :value="device.id" :selected="previewViewport()?.preset === device.id" :text="device.name"></option>
       </template>
     </select>
     <div data-preview-dimension-fields role="group" aria-label="Dimensions in CSS pixels">
-      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview width" :value="effectivePreviewViewport()?.width || ''" @change="changePreviewViewportDimension('width', $event)">
+      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview width" :disabled="hostPreviewResizing()" :value="effectivePreviewViewport()?.width || ''" @change="changePreviewViewportDimension('width', $event)">
       <span aria-hidden="true">×</span>
-      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview height" :value="effectivePreviewViewport()?.height || ''" @change="changePreviewViewportDimension('height', $event)">
+      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview height" :disabled="hostPreviewResizing()" :value="effectivePreviewViewport()?.height || ''" @change="changePreviewViewportDimension('height', $event)">
     </div>
-    <button type="button" @click="rotatePreviewViewport" class="harness-icon-button" aria-label="Rotate preview" title="Rotate preview">
+    <button type="button" :disabled="hostPreviewResizing()" @click="rotatePreviewViewport" class="harness-icon-button" aria-label="Rotate preview" title="Rotate preview">
       <span class="size-4 i-hugeicons-rotate-clockwise" aria-hidden="true"></span>
     </button>
-    <button type="button" @click="togglePreviewViewportRatio" :aria-pressed="Boolean(previewViewport()?.aspectRatio)" class="harness-icon-button" aria-label="Lock preview aspect ratio" title="Lock preview aspect ratio">
+    <button type="button" :disabled="hostPreviewResizing()" @click="togglePreviewViewportRatio" :aria-pressed="Boolean(previewViewport()?.aspectRatio)" class="harness-icon-button" aria-label="Lock preview aspect ratio" title="Lock preview aspect ratio">
       <span class="size-4 i-hugeicons-link-02" aria-hidden="true"></span>
     </button>
   </div>
@@ -117,8 +117,8 @@
   </div>
   <div data-host-preview-controls class="gap-2 items-center px-3 py-1 text-xs" hidden :hidden="!hostPreviewSelected() && (!hostPreviewOffered() || browserPreviewFloating())">
     <button type="button" ref="hostPreviewStartBox" class="px-2 min-h-9 rounded-md border border-current" hidden :hidden="hostPreviewSelected()" @click="startHostPreview()">Render on host</button>
-    <span role="status" class="flex-1 leading-tight" hidden :hidden="!hostPreviewSelected() || hostPreviewPhase() === 'failed'" :text="hostPreviewPhase() === 'starting' ? 'Starting host preview…' : hostPreviewPhase() === 'reconnecting' ? 'Reconnecting to host preview…' : hostPreviewInteractive() ? 'Host preview · interactive' : 'Host preview · read-only'"></span>
-    <button type="button" ref="hostPreviewInteractBox" class="shrink-0 px-2 min-h-9 border border-current rounded-md" hidden :hidden="hostPreviewPhase() !== 'live'" :aria-pressed="hostPreviewInteractive()" @click="toggleHostPreviewControl" :text="hostPreviewInteractive() ? 'Stop input' : 'Interact'">Interact</button>
+    <span role="status" class="flex-1 leading-tight" hidden :hidden="!hostPreviewSelected() || hostPreviewPhase() === 'failed'" :text="hostPreviewPhase() === 'starting' ? 'Starting host preview…' : hostPreviewPhase() === 'reconnecting' ? 'Reconnecting to host preview…' : hostPreviewResizing() ? 'Resizing host preview…' : hostPreviewInteractive() ? 'Host preview · interactive' : 'Host preview · read-only'"></span>
+    <button type="button" ref="hostPreviewInteractBox" class="shrink-0 px-2 min-h-9 border border-current rounded-md" hidden :hidden="hostPreviewPhase() !== 'live'" :disabled="hostPreviewResizing()" :aria-pressed="hostPreviewInteractive()" @click="toggleHostPreviewControl" :text="hostPreviewInteractive() ? 'Stop input' : 'Interact'">Interact</button>
     <button type="button" ref="hostPreviewDirectBox" class="px-2 min-h-9 shrink-0" hidden :hidden="!hostPreviewSelected()" @click="stopHostPreview(true)" :text="hostPreviewReturnLabel()">Direct preview</button>
   </div>
   <form data-host-preview-input class="gap-2 items-center px-3 py-1 text-xs" hidden :hidden="!hostPreviewInteractive()" @submit.prevent="submitHostPreviewText">

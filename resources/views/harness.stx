@@ -3260,12 +3260,14 @@ defineClientPayload({
   const hostPreviewDirect = useRef('hostPreviewDirectBox')
   const hostPreviewInteract = useRef('hostPreviewInteractBox')
   const hostPreviewInteractive = state(false)
+  const hostPreviewResizing = state(false)
   const hostPreviewInputError = state('')
   const hostPreviewText = state('')
   const hostPreviewSelected = derived(() => hostPreviewPhase() !== 'idle')
   const hostPreviewOffered = derived(() => previewDiscoveryAllowed && hostPreviewEnabled() && Boolean(browserPreviewTools()
     ?.terminalPreviewAddress(activePreviewUrl(), previewOwnerOrigin())))
   let hostPreviewRequest = null
+  let hostPreviewFill = undefined
   let sendHostPreviewInput = null
   let hostPreviewControl = null
   let hostPreviewTouchStart = null
@@ -4265,6 +4267,7 @@ defineClientPayload({
     hostPreviewRequest?.abort()
     hostPreviewRequest = null
     sendHostPreviewInput = null
+    hostPreviewResizing.set(false)
     hostPreviewPhase.set('idle')
     hostPreviewAddress.set('')
     hostPreviewError.set('')
@@ -4285,7 +4288,7 @@ defineClientPayload({
 
   function toggleHostPreviewControl() {
     if (hostPreviewInteractive()) { stopHostPreviewControl(true); return }
-    if (hostPreviewPhase() !== 'live' || !sendHostPreviewInput) return
+    if (hostPreviewPhase() !== 'live' || hostPreviewResizing() || !sendHostPreviewInput) return
     hostPreviewControl = new AbortController()
     hostPreviewInteractive.set(true)
     void nextTick(() => hostPreviewCanvas.current?.focus({ preventScroll: true }))
@@ -4374,6 +4377,7 @@ defineClientPayload({
     cancelPreviewResize()
     const request = new AbortController()
     hostPreviewRequest = request
+    hostPreviewFill = wideWorkspace() ? undefined : { width: 390, height: 844 }
     hostPreviewError.set('')
     previewError.set('')
     hostPreviewAddress.set(url)
@@ -4387,12 +4391,13 @@ defineClientPayload({
         }
       }, send => {
         if (hostPreviewRequest === request) sendHostPreviewInput = send
-      })
+      }, previewViewport() || hostPreviewFill)
     }
     catch (error) {
       if (hostPreviewRequest === request) {
         previewWindow?.abort()
         stopHostPreviewControl()
+        hostPreviewResizing.set(false)
         sendHostPreviewInput = null
         hostPreviewError.set(error?.message || 'Could not render this preview on the host.')
         hostPreviewPhase.set('failed')
@@ -4804,18 +4809,41 @@ defineClientPayload({
     previewError.set('')
   }
 
-  function setPreviewViewport(viewport) {
+  function savePreviewViewport(id, viewport) {
+    const tabs = browserPreviewTabs().map(tab => tab.id === id ? { ...tab, viewport } : tab)
+    storeBrowserPreview({ tabs, active: id })
+  }
+
+  async function setPreviewViewport(viewport) {
+    const tab = activePreviewTab()
+    if (!tab || hostPreviewResizing()) return
+    const request = hostPreviewRequest
+    const send = sendHostPreviewInput
+    const host = hostPreviewSelected()
+    if (host && (hostPreviewPhase() !== 'live' || !request || !send)) return
     cancelPreviewElementPick()
     cancelPreviewRecording()
-    const id = activePreviewTab()?.id
-    if (!id) return
     cancelPreviewResize()
     browserPreviewCaptureGeneration++
     browserPreviewCapturing.set(false)
     browserPreviewCaptureStatus.set('')
     previewSizeError.set('')
-    const tabs = browserPreviewTabs().map(tab => tab.id === id ? { ...tab, viewport } : tab)
-    storeBrowserPreview({ tabs, active: id })
+    savePreviewViewport(tab.id, viewport)
+    if (!host || (tab.viewport?.width === viewport?.width && tab.viewport?.height === viewport?.height)) return
+    stopHostPreviewControl()
+    hostPreviewResizing.set(true)
+    try {
+      await send({ type: 'viewport', size: viewport || hostPreviewFill }, request.signal)
+    }
+    catch (error) {
+      if (hostPreviewRequest === request) {
+        savePreviewViewport(tab.id, tab.viewport)
+        previewSizeError.set(error?.message || 'Could not resize the host preview.')
+      }
+    }
+    finally {
+      if (hostPreviewRequest === request) hostPreviewResizing.set(false)
+    }
   }
 
   function togglePreviewViewport() {
@@ -4823,8 +4851,7 @@ defineClientPayload({
       setPreviewViewport(undefined)
       return
     }
-    setPreviewViewport({ width: 390, height: 844 })
-    void nextTick(() => previewViewportPreset.current?.focus())
+    void setPreviewViewport({ width: 390, height: 844 }).then(() => nextTick(() => previewViewportPreset.current?.focus()))
   }
 
   function selectPreviewViewport(event) {

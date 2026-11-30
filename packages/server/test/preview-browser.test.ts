@@ -24,6 +24,7 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
   let changed = false
   let typed = ''
   let scrollTop = 0
+  let renderedLayout = ''
   const site = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
     const { pathname: path, searchParams } = new URL(request.url)
     if (path === '/typed') {
@@ -36,6 +37,7 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     }
     if (path === '/state') {
       stateRequests++
+      renderedLayout = searchParams.get('layout') ?? ''
       return new Response(changed ? 'red' : 'green')
     }
     if (path === '/redirect') return Response.redirect(outside.url.href)
@@ -48,7 +50,8 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
       entry.addEventListener('input', () => fetch('/typed?value=' + encodeURIComponent(entry.value)));
       addEventListener('scroll', () => fetch('/scrolled?top=' + scrollY));
       setInterval(async () => {
-        document.documentElement.style.background = await fetch('/state').then(r => r.text());
+        const layout = [innerWidth, innerHeight, matchMedia('(max-width: 600px)').matches, entry.value].join(':');
+        document.documentElement.style.background = await fetch('/state?layout=' + encodeURIComponent(layout)).then(r => r.text());
       }, 200);
       fetch('/redirect').catch(() => {});
       new Image().src = ${JSON.stringify(outside.url.href)};
@@ -83,6 +86,15 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
       updated = await browser.frame(id, scope)
     }
     expect(Buffer.from(initial).equals(updated)).toBe(false)
+    const size = { width: 390, height: 844 }
+    const oldSize = { width: 1024, height: 720 }
+    const resize = browser.interact(id, scope, { type: 'viewport', size })
+    await Promise.all([resize, browser.frame(id, scope)])
+    await expect(browser.interact(id, scope, { type: 'click', x: 0.5, y: 0.5, frame: oldSize }))
+      .rejects.toMatchObject({ status: 409 })
+    const resized = Date.now() + 5000
+    while (renderedLayout !== '390:844:true:hello π!' && Date.now() < resized) await Bun.sleep(50)
+    expect(renderedLayout).toBe('390:844:true:hello π!')
     expect(documents).toBe(1)
     expect(stateRequests).toBeGreaterThan(0)
     expect(outsideRequests).toBe(0)

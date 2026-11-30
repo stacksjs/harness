@@ -1,6 +1,17 @@
+import { normalizePreviewViewport } from './browser-preview'
+import type { PreviewViewport } from './browser-preview'
+
+export type PreviewBrowserSize = Pick<PreviewViewport, 'width' | 'height'>
+
+export function parsePreviewBrowserSize(value: unknown): PreviewBrowserSize | undefined {
+  const size = normalizePreviewViewport(value)
+  if (size) return { width: size.width, height: size.height }
+}
+
 export type PreviewBrowserInput =
-  | { type: 'click', x: number, y: number }
-  | { type: 'scroll', x: number, y: number, dx: number, dy: number }
+  | { type: 'click', x: number, y: number, frame?: PreviewBrowserSize }
+  | { type: 'scroll', x: number, y: number, dx: number, dy: number, frame?: PreviewBrowserSize }
+  | { type: 'viewport', size?: PreviewBrowserSize }
   | { type: 'key', key: string }
   | { type: 'text', text: string }
 
@@ -27,9 +38,19 @@ function scrollDistance(value: unknown): value is number {
 
 export function parsePreviewBrowserInput(value: unknown): PreviewBrowserInput | undefined {
   if (!value || typeof value !== 'object') return
-  const { type, x, y, dx, dy, key, text } = value as Record<string, unknown>
-  if (type === 'click' && proportion(x) && proportion(y)) return { type, x, y }
-  if (type === 'scroll' && proportion(x) && proportion(y) && scrollDistance(dx) && scrollDistance(dy)) return { type, x, y, dx, dy }
+  const { type, x, y, dx, dy, key, text, frame, size } = value as Record<string, unknown>
+  if (type === 'viewport') {
+    if (size == null) return { type }
+    const dimensions = parsePreviewBrowserSize(size)
+    if (dimensions) return { type, size: dimensions }
+  }
+  if ((type === 'click' || type === 'scroll') && proportion(x) && proportion(y)) {
+    const dimensions = parsePreviewBrowserSize(frame)
+    if (frame !== undefined && !dimensions) return
+    const point = { x, y, ...(dimensions && { frame: dimensions }) }
+    if (type === 'click') return { type, ...point }
+    if (scrollDistance(dx) && scrollDistance(dy)) return { type, ...point, dx, dy }
+  }
   if (type === 'key' && typeof key === 'string' && isPreviewBrowserKey(key)) return { type, key }
   if (type === 'text' && typeof text === 'string' && text.length > 0 && text.length <= maxPreviewInputText && !text.includes('\0'))
     return { type, text }

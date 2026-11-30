@@ -42,7 +42,7 @@ import { trustedIssueRepositories } from './issue-repositories'
 import { ComposerAttachments } from './composer-attachments'
 import { buildClientCodec, buildNativeProbe } from './client-bundle'
 import { PreviewBrowser, PreviewBrowserError, previewBrowserDestination } from './preview-browser'
-import { parsePreviewBrowserInput } from './preview-browser-input'
+import { parsePreviewBrowserInput, parsePreviewBrowserSize } from './preview-browser-input'
 import { readPreviewServers } from './preview-servers'
 import type { PreviewForwardInventory, PreviewTunnelTarget } from './preview-tunnel'
 import { PreviewTunnels, previewTunnelDestination } from './preview-tunnel'
@@ -3145,16 +3145,18 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           if (!id && request.method === 'POST') {
             srv.timeout(request, 45)
             const raw = await readRepositoryBody(request, 8192)
-            let address: unknown
-            try { address = raw ? JSON.parse(raw)?.url : null }
+            let form
+            try { form = raw ? JSON.parse(raw) : null }
             catch { return error(400, 'Enter a preview address.') }
+            const viewport = parsePreviewBrowserSize(form?.viewport)
+            if (form?.viewport !== undefined && !viewport) return error(400, 'Invalid preview dimensions.')
             const inventory = await threadPreviewServers(scope.workspaceId, scope.sessionId)
             if (!authorised()) return error(401, 'This device has lost access to the preview.')
             if (inventory.status === 'unavailable') return error(503, 'The host could not verify its development servers. Try again.')
-            const destination = previewBrowserDestination(address, inventory.servers)
+            const destination = previewBrowserDestination(form?.url, inventory.servers)
             if (!destination || !previewScopeAvailable(scope.workspaceId, scope.sessionId))
               return error(404, 'Choose a running development server for this thread.')
-            const opened = await previewBrowser.open(scope, destination)
+            const opened = await previewBrowser.open(scope, destination, viewport)
             if (!authorised() || !previewScopeAvailable(scope.workspaceId, scope.sessionId) || request.signal.aborted) {
               await previewBrowser.close(opened, scope)
               if (!authorised()) return error(401, 'This device has lost access to the preview.')

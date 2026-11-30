@@ -9,7 +9,7 @@ test('maps contained preview coordinates and ignores the letterbox', () => {
     height: 720,
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 512, height: 400 }),
   } as HTMLCanvasElement
-  expect(hostPreviewPoint(canvas, 266, 220)).toEqual({ x: 0.5, y: 0.5 })
+  expect(hostPreviewPoint(canvas, 266, 220)).toEqual({ x: 0.5, y: 0.5, frame: { width: 1024, height: 720 } })
   expect(hostPreviewPoint(canvas, 266, 39)).toBeUndefined()
   expect(hostPreviewPoint(canvas, 522, 220)).toBeUndefined()
 })

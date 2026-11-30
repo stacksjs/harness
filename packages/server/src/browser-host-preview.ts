@@ -1,5 +1,5 @@
 import { isPreviewBrowserKey } from './preview-browser-input'
-import type { PreviewBrowserInput } from './preview-browser-input'
+import type { PreviewBrowserInput, PreviewBrowserSize } from './preview-browser-input'
 
 export type HostPreviewStatus = 'live' | 'reconnecting'
 export type SendPreviewInput = (input: PreviewBrowserInput, signal: AbortSignal) => Promise<void>
@@ -10,7 +10,7 @@ class HostPreviewRequestError extends Error {
 
 const hostPreviewPath = (thread: number) => `/s/${thread}/preview-browser`
 
-export function hostPreviewPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number): { x: number, y: number } | undefined {
+export function hostPreviewPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number): { x: number, y: number, frame: PreviewBrowserSize } | undefined {
   const box = canvas.getBoundingClientRect()
   const scale = Math.min(box.width / canvas.width, box.height / canvas.height)
   if (!Number.isFinite(scale) || scale <= 0) return
@@ -18,7 +18,7 @@ export function hostPreviewPoint(canvas: HTMLCanvasElement, clientX: number, cli
   const height = canvas.height * scale
   const x = (clientX - box.left - (box.width - width) / 2) / width
   const y = (clientY - box.top - (box.height - height) / 2) / height
-  if (x >= 0 && x < 1 && y >= 0 && y < 1) return { x, y }
+  if (x >= 0 && x < 1 && y >= 0 && y < 1) return { x, y, frame: { width: canvas.width, height: canvas.height } }
 }
 
 export function hostPreviewKeyInput(event: KeyboardEvent): PreviewBrowserInput | undefined {
@@ -50,6 +50,7 @@ export async function followHostPreview(
   signal: AbortSignal,
   onStatus: (status: HostPreviewStatus) => void,
   onInput?: (send: SendPreviewInput) => void,
+  viewport?: PreviewBrowserSize,
 ): Promise<void> {
   signal.throwIfAborted()
   const context = canvas.getContext('2d')
@@ -74,7 +75,7 @@ export async function followHostPreview(
     // was dismissed while the host was launching the browser.
     const response = await requireResponse(await fetch(base, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url }), signal: AbortSignal.timeout(50_000),
+      body: JSON.stringify({ url, viewport }), signal: AbortSignal.timeout(50_000),
     }), 'Could not create a host preview.')
     const receipt: unknown = await response.json()
     const id = receipt && typeof receipt === 'object' && 'id' in receipt ? receipt.id : null

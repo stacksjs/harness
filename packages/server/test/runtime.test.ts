@@ -730,6 +730,10 @@ for await (const line of createInterface({ input: process.stdin })) {
           expect((await input(url, secondViewer, { type: 'key', key: 'Enter' })).status).toBe(404)
           expect((await input(url, viewer, { type: 'click', x: 2, y: 0 })).status).toBe(400)
           expect((await input(url, viewer, { type: 'key', key: 'Enter' })).status).toBe(204)
+          const viewport = { type: 'viewport', size: { width: 390, height: 844 } }
+          expect((await input(url, secondViewer, viewport)).status).toBe(404)
+          expect((await input(url, viewer, { type: 'viewport', size: { width: 3840, height: 3840 } })).status).toBe(400)
+          expect((await input(url, viewer, viewport)).status).toBe(204)
           expect((await fetch(url, { headers: cookies(secondViewer), method: 'DELETE' })).status).toBe(204)
           expect((await fetch(url, { headers: cookies(viewer) })).status).toBe(200)
           const renewed = await pair('Preview viewer', new Request(url, { headers: cookies(viewer) }))
