@@ -155,12 +155,14 @@ describe('thread search', () => {
     state.sessions.set(200, session({ id: 200, workspaceId: 20, turns: [turn({ response: 'also a parser issue' })] }))
 
     expect(searchThreads(state, 1, 'PARSER')).toEqual([
-      { id: 100, project: 'alpha', title: 'Release notes' },
-      { id: 101, project: 'beta', title: 'Investigation notes', turnId: 1, excerpt: 'parser issue is reproduced' },
+      { id: 100, project: 'alpha', title: 'Release notes', detail: {
+        label: 'Branch', parts: [{ text: 'fix/' }, { text: 'parser', matched: true }],
+      } },
+      { id: 101, project: 'beta', title: 'Investigation notes', turnId: 1, excerpt: 'parser issue is reproduced', detail: {
+        label: 'Agent', parts: [{ text: 'parser', matched: true }, { text: ' issue is reproduced' }],
+      } },
     ])
-    expect(searchThreads(state, 1, 'issue parser')).toEqual([
-      { id: 101, project: 'beta', title: 'Investigation notes', turnId: 1, excerpt: 'parser issue is reproduced' },
-    ])
+    expect(searchThreads(state, 1, 'issue parser').map(({ id, turnId }) => ({ id, turnId }))).toEqual([{ id: 101, turnId: 1 }])
     expect(searchThreads(state, 2, 'alpha')).toEqual([])
     expect(searchThreads(state, 99, 'parser')).toEqual([])
   })
@@ -185,8 +187,19 @@ describe('thread search', () => {
     ] }))
 
     expect(searchThreads(state, 1, 'fermée ec')).toMatchObject([{ id: 100, turnId: 2, excerpt: first }])
+    expect(searchThreads(state, 1, 'fermée e')[0]?.detail).toEqual({
+      label: 'You',
+      parts: [
+        { text: 'E\u0301', matched: true }, { text: 'col' }, { text: 'e', matched: true }, { text: ' ' },
+        { text: 'fermée', matched: true }, { text: ' à Lyon' },
+      ],
+    })
     expect(searchThreads(state, 1, 'ECOLE fermee')).toMatchObject([{ id: 100, turnId: 2, excerpt: first }])
     expect(searchThreads(state, 1, "部署 John's")).toMatchObject([{ id: 100, turnId: 3, excerpt: second }])
+    expect(searchThreads(state, 1, "部署 John's John")[0]?.detail).toEqual({
+      label: 'Agent',
+      parts: [{ text: '部署', matched: true }, { text: ' ' }, { text: 'John’s', matched: true }, { text: ' service after migration' }],
+    })
     expect(searchThreads(state, 1, '部署 John’s')).toMatchObject([{ id: 100, turnId: 3, excerpt: second }])
     expect(searchThreads(state, 1, '部署 service Lyon')).toEqual([])
 
@@ -202,6 +215,17 @@ describe('thread search', () => {
 
     expect(searchThreads(state, 1, 'ecole की')[0]?.excerpt).toEndWith('École की schedule')
     expect(searchThreads(state, 1, 'ecole कि')).toEqual([])
+  })
+
+  it('includes a long query match in full before clipping the excerpt', () => {
+    const state = stateWith()
+    const identifier = 'identifier_'.repeat(10)
+    state.sessions.set(100, session({ turns: [turn({ response: 'Match ' + identifier + ' and more.' })] }))
+
+    expect(searchThreads(state, 1, identifier)[0]?.detail).toEqual({
+      label: 'Agent',
+      parts: [{ text: 'Match ' }, { text: identifier, matched: true }, { text: '…' }],
+    })
   })
 
   it('finds saved pull request checkouts and links by exact repository and number', () => {

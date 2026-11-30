@@ -149,8 +149,8 @@ try {
   assert.equal(await phoneEditor.inputValue(), linked + ' ')
 
   const searchExamples = [
-    { key: 'accent', text: 'École fermée à Lyon', query: 'fermée ec' },
-    { key: 'apostrophe', text: '部署 John’s service after migration', query: "部署 John's" },
+    { key: 'accent', text: 'École fermée à Lyon', query: 'fermée ec', highlights: ['Éc', 'fermée'] },
+    { key: 'apostrophe', text: '部署 John’s service after migration', query: "部署 John's", highlights: ['部署', 'John’s'] },
   ]
   for (const example of searchExamples) {
     await seed(example.key, { type: 'session.turn.start', sessionId: source, text: example.text })
@@ -170,12 +170,25 @@ try {
       const hit = search.getByRole('option').filter({ hasText: example.text })
       await hit.waitFor()
       assert.equal(await hit.count(), 1)
+      assert.equal(await hit.getByText('You:', { exact: true }).isVisible(), true)
+      assert.deepEqual(await hit.locator('mark').allTextContents(), example.highlights)
       assert.equal((await query.boundingBox())?.y, position.y)
       if (output) await page.screenshot({ path: join(output, `thread-search-${example.key}-${width}x${height}.png`), animations: 'disabled' })
     }
     await query.press('Escape')
     await search.waitFor({ state: 'hidden' })
   }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.keyboard.press('Control+k')
+  await query.fill('signed manifest')
+  const agentHit = search.getByRole('option').filter({ hasText: sourceReply })
+  await agentHit.waitFor()
+  assert.equal(await agentHit.getByText('Agent:', { exact: true }).isVisible(), true)
+  assert.deepEqual(await agentHit.locator('mark').allTextContents(), ['signed', 'manifest'])
+  if (output) await page.screenshot({ path: join(output, 'thread-search-agent-match.png'), animations: 'disabled' })
+  await query.press('Escape')
+  await search.waitFor({ state: 'hidden' })
+
   await page.keyboard.press('Control+k')
   await query.fill(searchExamples[1]!.query)
   await search.getByRole('option').filter({ hasText: searchExamples[1]!.text }).waitFor()

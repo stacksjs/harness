@@ -1040,7 +1040,10 @@ defineClientPayload({
             <span class="min-w-0 font-medium text-[13px] truncate" :text="result.title"></span>
             <span class="max-w-[40%] text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="result.project"></span>
           </div>
-          <p :if="result.pullRequest || result.excerpt" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300" :text="result.pullRequest || result.excerpt"></p>
+          <p :if="result.detail" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300">
+            <span class="font-medium" :text="result.detail?.label + ':'"></span><span> </span><template :for="(part, partIndex) in result.detail?.parts || []" :key="partIndex"><mark :if="part.matched" class="font-semibold text-neutral-950 dark:text-neutral-50 bg-transparent" :text="part.text"></mark><span :if="!part.matched" :text="part.text"></span></template>
+          </p>
+          <p :if="!result.detail && (result.pullRequest || result.excerpt)" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300" :text="result.pullRequest || result.excerpt"></p>
         </li>
       </ul>
     </div>

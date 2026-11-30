@@ -4,12 +4,18 @@ import { assistantPromptText, threadDisplayTitle } from '@harness/contract'
 import { basename } from 'node:path'
 import { parsePullRequest } from './prompt-links'
 
+interface ThreadSearchDetail {
+  label: 'You' | 'Agent' | 'Branch'
+  parts: Array<{ text: string, matched?: true }>
+}
+
 interface ThreadSearchMatch {
   id: number
   title: string
   project: string
   pullRequest?: string
   excerpt?: string
+  detail?: ThreadSearchDetail
   turnId?: number
 }
 
@@ -27,23 +33,66 @@ function foldSearchText(text: string, removed?: Array<[offset: number, length: n
   })
 }
 
+function originalSearchOffset(offset: number, removed: ReadonlyArray<[number, number]>): number {
+  // A decomposed accent occupies space in the original text but may be
+  // absent from searchable text. Include it in the original character's range.
+  for (const [at, length] of removed) {
+    if (at > offset) break
+    offset += length
+  }
+  return offset
+}
+
+function searchDetail(
+  text: string,
+  patterns: RegExp[],
+  label: ThreadSearchDetail['label'],
+): ThreadSearchDetail {
+  const removed: Array<[number, number]> = []
+  const folded = foldSearchText(text, removed)
+  const ranges: Array<[number, number]> = []
+  for (const pattern of patterns) {
+    for (const hit of folded.matchAll(new RegExp(pattern.source, 'giu'))) {
+      ranges.push([
+        originalSearchOffset(hit.index, removed),
+        originalSearchOffset(hit.index + hit[0].length, removed),
+      ])
+    }
+  }
+
+  const parts: ThreadSearchDetail['parts'] = []
+  let cursor = 0
+  for (const [start, end] of ranges.sort(([left], [right]) => left - right)) {
+    if (end <= cursor) continue
+    const last = parts.at(-1)
+    if (start <= cursor && last?.matched) {
+      last.text += text.slice(cursor, end)
+    }
+    else {
+      if (start > cursor) parts.push({ text: text.slice(cursor, start) })
+      parts.push({ text: text.slice(start, end), matched: true })
+    }
+    cursor = end
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor) })
+  return { label, parts }
+}
+
 function messageExcerpt(text: string, patterns: RegExp[]): string | undefined {
   const folded = foldSearchText(text)
   if (!patterns.every(pattern => pattern.test(folded))) return undefined
 
-  let offset = folded.search(patterns[0]!)
-  // A decomposed accent occupies space in the original excerpt but may be
-  // absent from its searchable text. Account for removals before the hit.
+  const first = patterns[0]!.exec(folded)!
+  let offset = first.index
+  let matchEnd = offset + first[0].length
   if (folded.length !== text.length) {
     const removed: Array<[number, number]> = []
     foldSearchText(text, removed)
-    for (const [at, length] of removed) {
-      if (at > offset) break
-      offset += length
-    }
+    offset = originalSearchOffset(offset, removed)
+    matchEnd = originalSearchOffset(matchEnd, removed)
   }
   const start = Math.max(0, offset - 36)
-  const end = Math.min(text.length, offset + 100)
+  const end = Math.min(text.length, Math.max(offset + 100, matchEnd))
   return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ')}${end < text.length ? '…' : ''}`
 }
 
@@ -109,16 +158,21 @@ export function searchThreads(state: HarnessState, profileId: number, query: str
       }
     }
     if (threads.length < RESULT_LIMIT && matchesMetadata([title, project, session.branch].join(' '))) {
-      threads.push(thread)
+      const detail = session.branch && !matchesMetadata([title, project].join(' '))
+        ? searchDetail(session.branch, patterns, 'Branch')
+        : undefined
+      threads.push(detail ? { ...thread, detail } : thread)
       if (!searchPullRequests && threads.length >= RESULT_LIMIT) break
       continue
     }
     if (!matchMessages || messages.length >= RESULT_LIMIT) continue
     for (let index = session.turns.length - 1; index >= 0; index--) {
       const turn = session.turns[index]!
-      const excerpt = messageExcerpt(assistantPromptText(turn.prompt), patterns) ?? messageExcerpt(turn.response, patterns)
+      const prompt = messageExcerpt(assistantPromptText(turn.prompt), patterns)
+      const excerpt = prompt ?? messageExcerpt(turn.response, patterns)
       if (excerpt === undefined) continue
-      messages.push({ ...thread, excerpt, turnId: turn.id })
+      const detail = searchDetail(excerpt, patterns, prompt !== undefined && turn.role === 'user' ? 'You' : 'Agent')
+      messages.push({ ...thread, excerpt, detail, turnId: turn.id })
       break
     }
   }
