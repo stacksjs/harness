@@ -141,11 +141,25 @@ export function hostSettings(): HostSettings {
  */
 export type ProjectSettings = Partial<Omit<HostSettings, 'keepAwakeWhileAgentsWork' | 'enableProviderUpdateChecks'>>
 
+/**
+ * A profile answers in the same shape, and sits between the host and the
+ * project: a space for client work can start its threads in one agent without
+ * the host default moving for everything else, and a project inside it can
+ * still answer for itself.
+ */
+export type ProfileSettings = ProjectSettings
+
 const SETTING_KEYS = Object.keys(defaultHostSettings) as Array<keyof HostSettings>
 
-/** The settings in force for a project: its own answers over the host's. */
-export function effectiveSettings(host: HostSettings, project?: ProjectSettings): HostSettings {
-  return { ...host, ...project }
+/**
+ * The settings in force at one point in the tree: each scope's own answers
+ * over the ones before it, the host first and the narrowest last.
+ *
+ * Variadic rather than one argument per scope, so a caller that knows only
+ * about a project reads the same as one that layers a profile under it.
+ */
+export function effectiveSettings(host: HostSettings, ...scopes: Array<ProjectSettings | undefined>): HostSettings {
+  return Object.assign({ ...host }, ...scopes)
 }
 
 /**
