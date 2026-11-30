@@ -16,10 +16,14 @@
  *                                      (drivers are lazy, they spawn on the
  *                                      first turn, so this is the bookkeeping
  *                                      a regression would grow). Reads 0.9MB
- *   retained heap growth     < 120MB   what the server still holds over idle
+ *   retained heap growth     < 160MB   what the server still holds over idle
  *                                      once a full collection has run: the
  *                                      projection, the event pile and whatever
  *                                      the SSR path keeps. Reads ~84MB
+ *                                      locally and 105MB on CI, which is a
+ *                                      runtime baseline difference rather than
+ *                                      noise, so the headroom is sized for the
+ *                                      higher of the two
  *   SSR render of /          < 150ms   median of 9, 3 profiles seeded — the
  *                                      harness-controlled slice of the desktop
  *                                      cold-start budget (see §11 re-baseline)
@@ -224,9 +228,12 @@ async function orchestrate(): Promise<void> {
     // three CI runs minutes apart and failed a budget that nothing in the tree
     // could move. Measured as collected heap, four runs of this tree read
     // 83.8MB, 84.1MB, 82.9MB and 83.7MB while RSS over the same four runs read
-    // 372.6MB, 408.4MB, 485.3MB and 570.5MB.
+    // 372.6MB, 408.4MB, 485.3MB and 570.5MB. CI reads 105.2MB for the same
+    // tree on a pinned Bun, so the budget leaves room for the higher baseline
+    // and for main's own growth, while still being an order of magnitude below
+    // what an actual leak would show.
     console.log(`  rss after event pile + replay: ${rssOf().toFixed(1)}MB`)
-    report('retained heap growth', await retainedHeap() - idleHeap, 120, 'MB', 120)
+    report('retained heap growth', await retainedHeap() - idleHeap, 160, 'MB', 160)
 
     socket.close()
   }
