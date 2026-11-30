@@ -297,7 +297,7 @@ describe('dashboard button contract', () => {
       'Library/SourceScaffoldDialog.stx',
       'Library/PackagesDashboard.stx',
       'Analytics/AnalyticsPageHeader.stx',
-      'Analytics/AnalyticsHub.stx',
+      'Analytics/AnalyticsPageHeader.stx',
       'Analytics/EventAnalytics.stx',
       'Buddy/BuddyAssistant.stx',
       'Models/ModelsOverview.stx',
@@ -319,6 +319,15 @@ describe('dashboard button contract', () => {
       expect(source).toMatch(/<(?:Button|Modal|Drawer|Table)\b/)
       expect(nativeButtons.every(button => button.includes('inset-0'))).toBe(true)
     }
+  })
+
+  test('routes Analytics Hub actions through the shared analytics header', () => {
+    const hub = readFileSync(
+      resolve('storage/framework/defaults/resources/components/Dashboard/Analytics/AnalyticsHub.stx'),
+      'utf8',
+    )
+    expect(hub).toContain('<AnalyticsPageHeader')
+    expect(hub).not.toMatch(/<button\b/)
   })
 
   test('routes content view actions through the canonical component', () => {

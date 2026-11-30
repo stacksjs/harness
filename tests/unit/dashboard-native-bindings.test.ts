@@ -232,7 +232,9 @@ describe('dashboard native STX bindings', () => {
     expect(webView).toContain('<WebAnalyticsDashboard />')
     expect(webView).not.toContain('<script')
     expect(web).toContain('fetchWebAnalytics(analyticsRange())')
-    expect(web).toContain('useChart(')
+    expect(web).toContain('<AnalyticsMetricCharts :analytics="analytics()" :loading="isLoading()"')
+    const charts = componentSource('Analytics/AnalyticsMetricCharts.stx')
+    expect(charts).toContain('useChart(')
   })
 
   test('stats cards react to every dynamic presentation prop', () => {

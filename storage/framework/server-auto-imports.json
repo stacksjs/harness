@@ -110,6 +110,8 @@
     "ReferralCode": true,
     "Release": true,
     "Review": true,
+    "ScanStagedUploadJob": true,
+    "ScanStorageFileJob": true,
     "SendCampaignJob": true,
     "SendEmailJob": true,
     "SendPasswordResetEmailJob": true,
