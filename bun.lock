@@ -10,6 +10,7 @@
         "@stacksjs/stx": "^0.2.974",
         "bun-plugin-stx": "^0.2.974",
         "stacks": "^0.75.735",
+        "ts-qr-codes": "0.1.9",
       },
       "devDependencies": {
         "better-dx": "^0.2.17",

@@ -1,6 +1,7 @@
 import type { CLI } from '@stacksjs/types'
 import process from 'node:process'
 import { readLocalToken } from '@harness/server'
+import { toTerminal } from 'ts-qr-codes'
 import { dispatch } from '../Support/dispatch'
 import { boot, commandId } from '../Support/engine'
 
@@ -15,7 +16,7 @@ import { boot, commandId } from '../Support/engine'
  * — which is exactly the situation a lost phone creates.
  */
 
-async function mintCode(url: string): Promise<void> {
+async function mintCode(url: string, address?: string): Promise<void> {
   const token = await readLocalToken()
   if (!token) {
     console.error('No local token found. Is the server running with `--remote`?')
@@ -24,29 +25,44 @@ async function mintCode(url: string): Promise<void> {
 
   const response = await fetch(`${url}/pair/new`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${token}`, ...(address && { 'content-type': 'application/json' }) },
+    body: address ? JSON.stringify({ address }) : undefined,
   }).catch(() => null)
 
-  if (!response?.ok) {
+  if (!response) {
     console.error(`Could not reach the harness server at ${url}.`)
     console.error('Start it with `./buddy harness:serve --remote`.')
     process.exit(1)
   }
 
-  const { code, expiresAt } = await response.json() as { code: string, expiresAt: number }
+  const result = await response.json().catch(() => null)
+  if (!response.ok || !result) {
+    console.error(result?.error || 'The Harness host could not create a pairing invitation.')
+    process.exit(1)
+  }
+
+  const { code, expiresAt, link } = result as { code: string, expiresAt: number, link?: string }
   const minutes = Math.max(1, Math.round((expiresAt - Date.now()) / 60_000))
   console.log('')
   console.log(`    ${code}`)
   console.log('')
-  console.log(`  Open ${url}/ on the device and enter it. Valid for ${minutes} minutes, once.`)
+  if (link) {
+    console.log(`  Open this link on the other device. Valid for ${minutes} minutes, once.`)
+    console.log(`  ${link}`)
+    if (process.stdout.isTTY) console.log(toTerminal(link))
+  }
+  else {
+    console.log(`  Open the host’s network address on the other device and enter the code. Valid for ${minutes} minutes, once.`)
+  }
 }
 
 export default function (cli: CLI) {
   cli
-    .command('harness:pair', 'Show a pairing code for a phone or another machine')
-    .option('--url [url]', 'Server URL', { default: 'http://127.0.0.1:3789' })
-    .action(async (options: { url: string }) => {
-      await mintCode(options.url.replace(/\/$/, ''))
+    .command('harness:pair', 'Create a one-time pairing invitation for another device')
+    .option('--url <url>', 'Local Harness server URL', { default: 'http://127.0.0.1:3789' })
+    .option('--address <address>', 'Reachable address to include in the link and QR code')
+    .action(async (options: { url: string, address?: string }) => {
+      await mintCode(options.url.replace(/\/$/, ''), options.address)
     })
 
   cli
