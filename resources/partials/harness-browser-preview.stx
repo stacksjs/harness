@@ -113,7 +113,7 @@
   <p role="alert" data-preview-error class="px-3 py-2 text-red-700 text-xs dark:text-red-300" hidden :hidden="!previewError()" :text="previewError()"></p>
   <div data-preview-pip-actions class="flex flex-wrap gap-2 items-center px-3 py-2 text-xs" hidden :hidden="!previewPictureInPicture() || previewWindowOpen()">
     <button type="button" ref="previewPictureInPictureButtonBox" class="px-2 min-h-8 rounded-md border border-current" :disabled="previewWindowPending()" @click="togglePreviewWindow">Open picture-in-picture</button>
-    <button type="button" class="px-2 min-h-8" @click="previewWindow?.abort()">Stop sharing</button>
+    <button type="button" class="px-2 min-h-8" @click="previewWindow?.abort()" :text="hostPreviewSelected() ? 'Cancel' : 'Stop sharing'">Stop sharing</button>
   </div>
   <div data-host-preview-controls class="gap-2 items-center px-3 py-1 text-xs" hidden :hidden="!hostPreviewSelected() && (!hostPreviewOffered() || browserPreviewFloating())">
     <button type="button" ref="hostPreviewStartBox" class="px-2 min-h-9 rounded-md border border-current" hidden :hidden="hostPreviewSelected()" @click="startHostPreview">Render on host</button>

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { preparePreviewPictureInPicture } from '../src/browser-preview-picture-in-picture'
+import { prepareHostPreviewPictureInPicture, preparePreviewPictureInPicture } from '../src/browser-preview-picture-in-picture'
 
 function fixture() {
   const calls: string[] = []
@@ -41,8 +41,14 @@ function fixture() {
       navigator: { mediaDevices },
     }),
   }
+  Object.assign(video, { ownerDocument: document })
   return {
     frame: { ownerDocument: document } as unknown as HTMLIFrameElement,
+    canvas: {
+      ownerDocument: document,
+      captureStream() { calls.push('canvas'); return stream },
+      getContext: () => ({ drawImage() { calls.push('seed') } }),
+    } as unknown as HTMLCanvasElement,
     video, calls, track,
     select(ownTab = true) {
       expectedSource = ownTab
@@ -82,4 +88,34 @@ test('releases a late capture after the pane is closed while the chooser is open
   select()
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(calls).toEqual(['choose', 'remove', 'closed', 'stop'])
+})
+
+test('uses the existing host canvas and stops only its presentation track on close', async () => {
+  const { canvas, video, calls } = fixture()
+  const controller = new AbortController()
+  const ready = await prepareHostPreviewPictureInPicture(canvas, controller.signal, () => calls.push('closed'))
+  expect(calls).toEqual(['canvas', 'seed', 'append', 'play'])
+  await ready.open()
+  video.dispatchEvent(new Event('leavepictureinpicture'))
+  controller.abort()
+  expect(calls).toEqual(['canvas', 'seed', 'append', 'play', 'open', 'stop', 'remove', 'closed'])
+  expect(video.srcObject).toBeNull()
+})
+
+test('uses the WebKit presenter when the standard API declines a supported stream', async () => {
+  const { canvas, video, calls } = fixture()
+  const webkitVideo = Object.assign(video, {
+    async requestPictureInPicture() { throw new DOMException('Unavailable', 'NotSupportedError') },
+    webkitSupportsPresentationMode: () => true,
+    webkitPresentationMode: 'inline',
+    webkitSetPresentationMode(mode: string) {
+      Object.assign(video, { webkitPresentationMode: mode })
+      video.dispatchEvent(new Event('webkitpresentationmodechanged'))
+    },
+  })
+  const ready = await prepareHostPreviewPictureInPicture(canvas, new AbortController().signal, () => calls.push('closed'))
+  await ready.open()
+  expect(webkitVideo.webkitPresentationMode).toBe('picture-in-picture')
+  webkitVideo.webkitSetPresentationMode('inline')
+  expect(calls).toEqual(['canvas', 'seed', 'append', 'play', 'stop', 'remove', 'closed'])
 })

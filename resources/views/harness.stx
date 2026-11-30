@@ -3266,13 +3266,22 @@ defineClientPayload({
   const previewWindowMode = derived(() => {
     const pane = browserPreviewPane.current
     const tools = browserPreviewTools()
-    if (!browserPreviewOpen() || !browserPreviewEmbedded() || !pane || !tools || hostPreviewSelected()) return null
+    if (!browserPreviewOpen() || !pane || !tools) return null
+    if (hostPreviewSelected()) {
+      const canvas = hostPreviewCanvas.current
+      if (!canvas || !['live', 'reconnecting'].includes(hostPreviewPhase())) return null
+      if (tools.canOpenPreviewWindow(desktop()?.window)) return 'host-native'
+      return tools.canPrepareHostPreviewPictureInPicture(canvas) ? 'host-browser' : null
+    }
+    if (!browserPreviewEmbedded()) return null
     if (browserPreviewCaptureAvailable() && tools.canOpenPreviewWindow(desktop()?.window)) return 'native'
     return tools.canPreparePreviewPictureInPicture(pane.ownerDocument) ? 'browser' : null
   })
   const previewWindowLabel = derived(() => {
-    if (previewWindowMode() === 'native')
+    if (previewWindowMode() === 'native' || previewWindowMode() === 'host-native')
       return previewWindowOpen() ? 'Close separate preview window' : 'Open separate preview window'
+    if (previewWindowMode() === 'host-browser')
+      return previewWindowOpen() ? 'Close picture-in-picture' : 'Open host picture-in-picture'
     return previewWindowOpen() ? 'Close picture-in-picture' : 'Share preview for picture-in-picture'
   })
   let previewWindow = null
@@ -4235,6 +4244,7 @@ defineClientPayload({
   }
 
   function stopHostPreview(restoreFocus = false) {
+    if (hostPreviewSelected()) previewWindow?.abort()
     hostPreviewRequest?.abort()
     hostPreviewRequest = null
     hostPreviewPhase.set('idle')
@@ -4264,6 +4274,7 @@ defineClientPayload({
     }
     catch (error) {
       if (hostPreviewRequest === request) {
+        previewWindow?.abort()
         hostPreviewError.set(error?.message || 'Could not render this preview on the host.')
         hostPreviewPhase.set('failed')
       }
@@ -4286,7 +4297,7 @@ defineClientPayload({
         catch {
           if (previewWindow === request) {
             request.abort()
-            previewError.set('Could not open picture-in-picture. Share the preview and try again.')
+            previewError.set('Could not open picture-in-picture. Try again from the Browser pane.')
           }
         }
         finally {
@@ -4321,27 +4332,41 @@ defineClientPayload({
         .find(button => button.getClientRects().length)?.focus())
     }
     try {
-      if (mode === 'native') {
+      const canvas = hostPreviewCanvas.current
+      if (mode.startsWith('host-') && !canvas) throw new Error('Open a visible host preview first.')
+      if (mode === 'native' || mode === 'host-native') {
         await tools.openPreviewWindow(bridge, url, previewOwnerOrigin(),
-          () => tools.captureBrowserPreviewImage(pane, tab.id, rect => platform.screenCapture.captureWebView(rect), true),
+          () => mode === 'host-native'
+            ? Promise.resolve(canvas.toDataURL('image/png'))
+            : tools.captureBrowserPreviewImage(pane, tab.id, rect => platform.screenCapture.captureWebView(rect), true),
           request.signal, clear)
         if (previewWindow === request) previewWindowOpen.set(true)
       }
       else {
         const frame = pane.querySelector('iframe[data-preview-frame="' + tab.id + '"]')
-        if (!frame || frame.hidden) throw new Error('Open a visible preview first.')
-        const ready = await tools.preparePreviewPictureInPicture(frame, request.signal, clear)
+        if (mode === 'browser' && (!frame || frame.hidden)) throw new Error('Open a visible preview first.')
+        const ready = mode === 'host-browser'
+          ? await tools.prepareHostPreviewPictureInPicture(canvas, request.signal, clear)
+          : await tools.preparePreviewPictureInPicture(frame, request.signal, clear)
         if (previewWindow === request) {
-          previewPictureInPicture.set(ready)
-          void nextTick(() => previewPictureInPictureButton.current?.focus())
+          if (mode === 'host-browser' && pane.ownerDocument.defaultView?.navigator.userActivation?.isActive) {
+            await ready.open()
+            if (previewWindow === request) previewWindowOpen.set(true)
+          }
+          else {
+            previewPictureInPicture.set(ready)
+            void nextTick(() => previewPictureInPictureButton.current?.focus())
+          }
         }
       }
     }
     catch (error) {
+      const cancelled = request.signal.aborted
+      request.abort()
       clear()
-      if (!request.signal.aborted)
-        previewError.set(mode === 'native' ? 'Could not open a separate preview window. Try Open in browser from the Browser pane.'
-          : error?.name === 'NotAllowedError' ? 'Preview sharing was cancelled.' : error?.message || 'Could not share the preview.')
+      if (!cancelled && error?.name !== 'AbortError')
+        previewError.set(mode.endsWith('native') ? 'Could not open a separate preview window.'
+          : error?.name === 'NotAllowedError' && mode === 'browser' ? 'Preview sharing was cancelled.' : error?.message || 'Could not open picture-in-picture.')
     }
     finally {
       if (previewWindow === request) previewWindowPending.set(false)
