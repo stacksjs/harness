@@ -36,7 +36,7 @@
     @endif
     @if(metadataEditor.options.length || (textForge === 'Azure DevOps' && metadataEditor.kind === 'assignees'))
       <fieldset data-issue-filter-choices>
-        <legend class="sr-only">@if(metadataEditor.kind === 'labels')Repository labels@else Assignable people@endif</legend>
+        <legend class="sr-only">@if(metadataEditor.kind !== 'labels')Assignable people@elseif(textForge === 'Linear')Team and workspace labels@else Repository labels@endif</legend>
         @if(textForge === 'Azure DevOps' && metadataEditor.kind === 'assignees')
           <label>
             <input type="radio" name="choice" value="" @if(!metadataEditor.checked.length)checked@endif>

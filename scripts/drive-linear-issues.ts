@@ -49,10 +49,18 @@ const states = [
   { id: '29f26ce1-0b18-4d25-9f4e-588179c7d004', name: 'Triage', type: 'triage', position: 30 },
   { id: '29f26ce1-0b18-4d25-9f4e-588179c7d005', name: 'Canceled', type: 'canceled', position: 0 },
 ].map(state => ({ ...state, team: { key: 'ENG' } }))
+const labels = [
+  { name: 'Trace', team: { key: 'ENG' } },
+  { name: 'Field Review', team: { key: 'ENG' } },
+  { name: 'Field Review', team: null },
+  { name: 'Outside change', team: null },
+  { name: 'Race label', team: null },
+].map((label, index) => ({ ...label, id: 'c7f26ce1-0b18-4d25-9f4e-588179c7d00' + index, color: '#123456' }))
+const [trace, teamReview, workspaceReview, outside, race] = labels as [typeof labels[number], typeof labels[number], typeof labels[number], typeof labels[number], typeof labels[number]]
 const issue = { id: 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd96', identifier: 'ENG-42', number: 42, title: 'Restore the Linear marker', url: address,
   createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z', state: states[1]!,
   team: { key: 'ENG', states: { nodes: states, pageInfo: { hasNextPage: false } } }, creator: { displayName: 'Kara' }, assignee: { email: 'riley@example.test' },
-  labels: { nodes: [{ name: 'Trace', color: '#123456' }] }, description: 'Mirror the **field marker** before publishing.' as string | null }
+  labels: { nodes: [trace], pageInfo: { hasNextPage: false } }, description: 'Mirror the **field marker** before publishing.' as string | null }
 const queries: Record<string, unknown>[] = []
 let rejected = false
 let wrongOrganization = false
@@ -63,6 +71,12 @@ let statusChangeOnPreflight: typeof issue.state | undefined
 let statusAuthorityReads = 0
 let statusAttempts = 0
 const statusWrites: string[] = []
+let denyLabels = false
+let loseLabelResponse = false
+let labelSnapshot: typeof labels | null = null
+let labelRace: typeof labels[number] | null = null
+let labelAttempts = 0
+const labelWrites: { addedLabelIds: string[], removedLabelIds: string[] }[] = []
 let denyText = false
 let loseTextResponse = false
 let hideSavedDescription = false
@@ -106,6 +120,38 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     issue.state = target
     statusWrites.push(target.name)
     if (loseStatusResponse) throw new Error('fixture lost the Linear status response')
+    return Response.json({ data: { issueUpdate: { success: true } } })
+  }
+  if (query.includes('query HarnessLinearLabelAuthority(')) {
+    assert.equal(variables.id, 'ENG-42')
+    assert.match(query, /includeArchived: true/u)
+    return Response.json({ data: { organization, viewer, issue: { ...issue,
+      labels: { ...issue.labels, nodes: labelSnapshot ?? issue.labels.nodes },
+    } } })
+  }
+  if (query.includes('query HarnessLinearLabelCatalog(')) {
+    assert.deepEqual(variables.filter.or, [{ team: { key: { eq: 'ENG' } } }, { team: { null: true } }])
+    assert.deepEqual(variables.filter.isGroup, { eq: false })
+    const search = variables.filter.name?.containsIgnoreCase?.toLowerCase() ?? ''
+    return Response.json({ data: { organization, viewer, issueLabels: {
+      nodes: labels.filter(label => label.name.toLowerCase().includes(search)),
+      pageInfo: { hasNextPage: false },
+    } } })
+  }
+  if (query.includes('mutation HarnessLinearLabelUpdate')) {
+    labelAttempts++
+    assert.equal(variables.id, issue.id)
+    assert.deepEqual(Object.keys(variables.input).sort(), ['addedLabelIds', 'removedLabelIds'])
+    if (denyLabels) return Response.json({ errors: [{ path: ['issueUpdate'], extensions: { code: 'FORBIDDEN' } }] })
+    const input = variables.input as typeof labelWrites[number]
+    if (labelRace) issue.labels.nodes.push(labelRace)
+    if (loseLabelResponse) labelSnapshot = issue.labels.nodes.slice()
+    const current = new Set(issue.labels.nodes.map(label => label.id))
+    for (const id of input.removedLabelIds) current.delete(id)
+    for (const id of input.addedLabelIds) current.add(id)
+    issue.labels.nodes = labels.filter(label => current.has(label.id))
+    labelWrites.push(input)
+    if (loseLabelResponse) throw new Error('fixture lost the Linear label response')
     return Response.json({ data: { issueUpdate: { success: true } } })
   }
   if (query.includes('mutation HarnessLinearIssueUpdate')) {
@@ -453,6 +499,90 @@ try {
   await statusMenu.locator('summary[aria-label="Change issue status, In progress"]').waitFor()
   assert.deepEqual(statusWrites, ['Ready', 'Shipped', 'In progress'])
 
+  await page.setViewportSize({ width: 390, height: 844 })
+  const changeLabels = page.getByRole('link', { name: 'Change labels', exact: true })
+  const labelForm = page.getByRole('form', { name: 'Change labels', exact: true })
+  const saveLabels = labelForm.getByRole('button', { name: 'Save labels' })
+  const searchLabel = labelForm.getByRole('searchbox', { name: 'Search labels' })
+  const searchLabels = labelForm.getByRole('button', { name: 'Search Linear' })
+  const choice = (label: typeof trace) => labelForm.locator('input[name="choice"][value="' + label.id + '"]')
+  await changeLabels.click()
+  await choice(trace).uncheck()
+  await choice(teamReview).check()
+  await searchLabel.fill('Outside change')
+  await searchLabels.click()
+  assert.equal(await choice(teamReview).isChecked(), true)
+  assert.equal(await choice(trace).isChecked(), false)
+  assert.equal(await choice(workspaceReview).count(), 0)
+  if (destination) await page.screenshot({ path: join(destination, 'linear-labels-search-390x844.png') })
+  issue.labels.nodes.push(outside)
+  await saveLabels.click()
+  await page.getByText(/changed.*reopen|changed.*review/iu).first().waitFor()
+  assert.equal(labelAttempts, 0)
+  assert.deepEqual(issue.labels.nodes, [trace, outside])
+
+  await page.goto(selectedUrl)
+  await changeLabels.click()
+  assert.match(await choice(teamReview).locator('..').innerText(), /Field Review\s+ENG team label/u)
+  assert.match(await choice(workspaceReview).locator('..').innerText(), /Field Review\s+Workspace label/u)
+  await choice(workspaceReview).check()
+  denyLabels = true
+  await saveLabels.click()
+  await page.getByText('This Linear account cannot edit labels.', { exact: true }).waitFor()
+  assert.equal(labelAttempts, 1)
+  assert.equal(labelWrites.length, 0)
+  denyLabels = false
+
+  await page.goto(selectedUrl)
+  await changeLabels.click()
+  await choice(trace).uncheck()
+  await choice(teamReview).check()
+  await choice(workspaceReview).check()
+  const labelAction = new URL((await labelForm.getAttribute('action'))!, url).href
+  const labelFields = new URLSearchParams({
+    kind: 'labels',
+    scope: await labelForm.locator('[name="scope"]').inputValue(),
+    revision: await labelForm.locator('[name="revision"]').inputValue(),
+    intent: await labelForm.locator('[name="intent"]').inputValue(),
+  })
+  for (const label of [teamReview, workspaceReview, outside]) labelFields.append('choice', label.id)
+  if (destination) {
+    await page.screenshot({ path: join(destination, 'linear-labels-editor-390x844.png') })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.screenshot({ path: join(destination, 'linear-labels-editor-1440x900.png') })
+    await page.setViewportSize({ width: 390, height: 844 })
+  }
+  loseLabelResponse = true
+  labelRace = race
+  await saveLabels.click()
+  const checkLabels = page.getByRole('form', { name: 'Recover issue changes' }).getByRole('button', { name: 'Check Linear' })
+  await checkLabels.waitFor()
+  assert.deepEqual(labelWrites, [{ addedLabelIds: [teamReview.id, workspaceReview.id], removedLabelIds: [trace.id] }])
+  assert.deepEqual(issue.labels.nodes, [teamReview, workspaceReview, outside, race])
+  host.stop()
+  host = await startHost(port)
+  labelSnapshot = null
+  loseLabelResponse = false
+  labelRace = null
+  viewer = { ...viewer, id: alternateViewerId }
+  const wrongLabelAccount = await page.request.post(labelAction, {
+    data: labelFields.toString(), headers: { Origin: url, 'Content-Type': 'application/x-www-form-urlencoded' }, maxRedirects: 0,
+  })
+  assert.equal(wrongLabelAccount.status(), 409)
+  viewer = { ...viewer, id: viewerId }
+  await checkLabels.click()
+  const visibleLabels = page.locator('[data-issue-label]')
+  await visibleLabels.filter({ hasText: /^Race label$/u }).waitFor()
+  await visibleLabels.filter({ hasText: /^Field Review · ENG$/u }).waitFor()
+  await visibleLabels.filter({ hasText: /^Field Review · Workspace$/u }).waitFor()
+  assert.equal(await visibleLabels.filter({ hasText: /^Trace$/u }).count(), 0)
+  const replayLabels = await page.request.post(labelAction, {
+    data: labelFields.toString(), headers: { Origin: url, 'Content-Type': 'application/x-www-form-urlencoded' }, maxRedirects: 0,
+  })
+  assert.equal(replayLabels.status(), 303)
+  assert.equal(labelAttempts, 2)
+  if (destination) await page.screenshot({ path: join(destination, 'linear-labels-saved-390x844.png') })
+
   assert.ok(!(await page.content()).includes(secret))
   assert.ok(!(await page.content()).includes(credentialFile))
   await draft.click()
@@ -477,7 +607,7 @@ try {
   await page.locator('[data-issue-detail]').getByText('The Linear account belongs to a different workspace.', { exact: true }).waitFor()
   assert.ok(!(await page.content()).includes('Mirror the'))
   assert.deepEqual(errors, [])
-  console.log(`Linear Issues, durable comments, text edits, and status changes passed in ${engine.name()} ${colorScheme}`)
+  console.log(`Linear Issues, durable comments, text edits, status changes, and label changes passed in ${engine.name()} ${colorScheme}`)
 }
 finally {
   globalThis.fetch = previousFetch

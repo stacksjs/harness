@@ -31,7 +31,7 @@ const issueFields = `
   id identifier number title url createdAt updatedAt
   state { name type } team { key }
   creator { displayName } botActor { name }
-  assignee { email } labels(first: 30) { nodes { name color } }
+  assignee { email } labels(first: 30) { nodes { name color team { key } } }
 `
 const identity = 'organization { urlKey }'
 const viewerIdentity = 'viewer { id }'
@@ -79,7 +79,7 @@ type WorkflowState = { id?: string, name?: string, type?: string, position?: num
 type LinearIssue = {
   id?: string, identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
   state?: WorkflowState, team?: { key?: string, states?: Connection<WorkflowState> }, creator?: LinearUser, botActor?: { name?: string },
-  assignee?: LinearUser, labels?: Connection<{ name?: string, color?: string }>, description?: string | null, comments?: Connection<LinearComment>,
+  assignee?: LinearUser, labels?: Connection<LinearLabel & { color?: string }>, description?: string | null, comments?: Connection<LinearComment>,
 }
 
 /** The host binds teams explicitly. Credential files are never sent to clients or loaded into process.env. */
@@ -220,7 +220,7 @@ type LinearCommentIdentity = { id?: string, body?: string, user?: { id?: string 
 type LinearViewer = { viewer?: { id?: string } }
 
 function issueAuthority(repository: LinearIssueRepository, number: number, data: LinearViewer & { issue?: LinearIssueIdentity },
-  operation: 'comment' | 'text' | 'state') {
+  operation: 'comment' | 'text' | 'state' | 'labels') {
   const { issue, viewer } = data
   if (!issue?.id || !uuid.test(issue.id) || !viewer?.id || !uuid.test(viewer.id)
     || issue.team?.key !== repository.team || issue.identifier !== repository.team + '-' + number) return null
@@ -399,6 +399,90 @@ export async function linearIssueStatusWriter(repository: LinearIssueRepository,
   }
 }
 
+type LinearLabel = { id?: string, name?: string, team?: { key?: string } | null }
+const labelFields = 'id name team { key }'
+
+export function linearLabelKey(value: unknown): value is string {
+  return typeof value === 'string' && uuid.test(value)
+}
+
+function linearLabelOptions(connection: Connection<LinearLabel> | undefined, team: string) {
+  if (!Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== 'boolean' || connection.nodes.length > 100)
+    return null
+  const seen = new Set<string>()
+  const choices = []
+  for (const label of connection.nodes) {
+    if (!linearLabelKey(label?.id) || seen.has(label.id) || typeof label.name !== 'string'
+      || !label.name.trim() || label.name.length > 255 || /\p{Cc}/u.test(label.name)
+      || (label.team !== null && label.team?.key !== team)) return null
+    seen.add(label.id)
+    choices.push({ key: label.id, name: label.name, description: label.team ? team + ' team label' : 'Workspace label' })
+  }
+  return { choices, more: connection.pageInfo.hasNextPage }
+}
+
+export async function linearIssueLabelWriter(repository: LinearIssueRepository, number: number, signal: AbortSignal) {
+  const key = await linearCredential(repository)
+  const readIssue = async () => {
+    const data = await linearQuery<LinearViewer & { issue?: LinearIssueIdentity & { labels?: Connection<LinearLabel> } }>(
+      repository, `
+        query HarnessLinearLabelAuthority($id: String!) {
+          ${identity}
+          ${viewerIdentity}
+          issue(id: $id) {
+            id identifier team { key }
+            labels(first: 100, includeArchived: true) {
+              nodes { ${labelFields} }
+              pageInfo { hasNextPage }
+            }
+          }
+        }`, { id: repository.team + '-' + number }, signal, key,
+    )
+    const binding = issueAuthority(repository, number, data, 'labels')
+    const labels = linearLabelOptions(data.issue?.labels, repository.team)
+    return binding && labels && !labels.more ? {
+      ...binding, applied: labels.choices, canTriage: true, triageScope: binding.scope, multipleAssignees: null,
+    } : null
+  }
+  const authority = await readIssue()
+  if (!authority) return null
+  return {
+    authority,
+    read: readIssue,
+    async search(search: string) {
+      const filter = {
+        or: [{ team: { key: { eq: repository.team } } }, { team: { null: true } }],
+        isGroup: { eq: false },
+        ...(search ? { name: { containsIgnoreCase: search } } : {}),
+      }
+      const data = await linearQuery<LinearViewer & { issueLabels?: Connection<LinearLabel> }>(repository, `
+        query HarnessLinearLabelCatalog($filter: IssueLabelFilter!) {
+          ${identity}
+          ${viewerIdentity}
+          issueLabels(first: 100, filter: $filter) {
+            nodes { ${labelFields} }
+            pageInfo { hasNextPage }
+          }
+        }`, { filter }, signal, key)
+      return data.viewer?.id === authority.viewer ? linearLabelOptions(data.issueLabels, repository.team) : null
+    },
+    async write(added: { key: string }[], removed: { key: string }[]) {
+      const { denied, mutation } = await linearMutation<'issueUpdate', { success?: boolean }>(
+        key, 'issueUpdate', `
+          mutation HarnessLinearLabelUpdate($id: String!, $input: IssueUpdateInput!) {
+            issueUpdate(id: $id, input: $input) { success }
+          }`, { id: authority.issueId, input: {
+            addedLabelIds: added.map(label => label.key),
+            removedLabelIds: removed.map(label => label.key),
+          } }, signal,
+      )
+      if (denied) return 'denied' as const
+      if (mutation?.success === false) return 'refused' as const
+      return 'ambiguous' as const
+    },
+  }
+}
+
 export async function readLinearIssue(repository: LinearIssueRepository, number: number, before: string, signal: AbortSignal) {
   const data = await linearQuery<LinearViewer & { issue?: LinearIssue }>(repository, issueQuery, { id: repository.team + '-' + number, before: before || null }, signal)
   const issue = data.issue
@@ -415,9 +499,18 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
   })
   const text = linearText(issue)
   const textAuthority = issueAuthority(repository, number, data, 'text')
+  const labelNames = row.labels.map(label => label.name.toLowerCase())
+  const labelScopes = (issue.labels?.nodes ?? []).slice(0, 30).flatMap(label => typeof label?.name === 'string'
+    ? [label.team === null ? 'Workspace' : label.team?.key === repository.team ? repository.team : ''] : [])
   return {
-    ...row, dateLabel: row.created ? dateLabel.format(row.created) : '', description: issue.description?.slice(0, 65_536) ?? '',
+    ...row,
+    labels: row.labels.map((label, index) => ({
+      ...label, scope: labelNames.indexOf(label.name.toLowerCase()) === labelNames.lastIndexOf(label.name.toLowerCase())
+        ? '' : labelScopes[index],
+    })),
+    dateLabel: row.created ? dateLabel.format(row.created) : '', description: issue.description?.slice(0, 65_536) ?? '',
     commentScope: issueAuthority(repository, number, data, 'comment')?.scope ?? '',
+    canEditLabels: Boolean(issueAuthority(repository, number, data, 'labels')),
     statusAuthority: linearStatusAuthority(repository, number, data),
     editableText: text && textAuthority ? { ...text, scope: textAuthority.scope } : null,
     activity, reactions: null, activityAvailable: Array.isArray(issue.comments?.nodes), activityDegraded: false,

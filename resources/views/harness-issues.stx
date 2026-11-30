@@ -44,7 +44,7 @@ export const lookupLimited = $props.lookupLimited
 export const findAssignee = $props.findAssignee
 export const assigneeChoices = $props.assigneeChoices
 export const canEditAzureAssignees = $props.canEditAzureAssignees
-export const canEditAzureLabels = $props.canEditAzureLabels
+export const canEditHostedLabels = $props.canEditHostedLabels
 export const canEditMetadata = $props.canEditMetadata
 export const issueStatus = $props.issueStatus
 export const canChangeIssueStatus = $props.canChangeIssueStatus
@@ -490,11 +490,13 @@ function closeIssueFilters(event) {
                 <dt>Labels</dt>
                 <dd>
                   @if(selected.labels.length)
-                    @foreach(selected.labels as label)<span data-issue-label>{{ label.name }}</span>@endforeach
+                    @foreach(selected.labels as label)
+                      <span data-issue-label>{{ label.name }}@if(label.scope) · {{ label.scope }}@endif</span>
+                    @endforeach
                   @else
                     <span>None</span>
                   @endif
-                  @if((canEditMetadata || canEditAzureLabels) && !metadataEditor && !metadataDraft)
+                  @if((canEditMetadata || canEditHostedLabels) && !metadataEditor && !metadataDraft)
                     <a href="{{ metadataLabelsHref }}#issue-metadata" data-issue-button>Change labels</a>
                   @endif
                 </dd>
