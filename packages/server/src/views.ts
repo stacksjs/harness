@@ -362,6 +362,7 @@ export function viewProps(state: HarnessState, options: {
               } : {}),
               ...(turn.automaticCompaction ? { automaticCompaction: true } : {}),
               ...(turn.freshContext ? { freshContext: true } : {}),
+              restartedFromTurnId: turn.restartedFromTurnId,
               forkable: isForkableResponse(turn),
               hasNativeRewindCursor: turn.role === 'user' && Boolean(turn.providerTurnId && !turn.compaction
                 && (turn.nativeFork?.driverKind === 'claude' || turn.nativeFork?.driverKind === 'codex')),

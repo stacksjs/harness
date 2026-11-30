@@ -1379,6 +1379,15 @@ defineClientPayload({
             @endforeach
           </select>
         </div>
+        <div data-settings-field :hidden="!projectSettingsId">
+          <label for="project-restart-continuation">Continue threads after restarts</label>
+          <select id="project-restart-continuation" :value="String(projectPins().continueThreadsAfterRestart ?? '')" :disabled="!canChangePermissions"
+            @change="saveProjectRestartContinuation" class="px-2 max-w-full min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+            <option value="">Follow the host default</option>
+            <option value="true">On</option>
+            <option value="false">Off</option>
+          </select>
+        </div>
       </div>
       <p role="alert" :hidden="!settingsSaveError()" :text="settingsSaveError()" class="mb-2 text-[12px] text-red-700 dark:text-red-300"></p>
       {{--
@@ -1631,6 +1640,23 @@ defineClientPayload({
       </section>
       <section :hidden="settingsSelection() !== 'maintenance'" data-settings-pane>
         <h3 data-workspace-focus-target data-settings-section="maintenance" tabindex="-1">Maintenance</h3>
+        <fieldset class="mt-5 p-0 border-0">
+          <legend class="font-semibold text-[13px]">Recovery</legend>
+          <div data-settings-fields class="mt-2">
+            <label for="host-restart-continuation" class="flex flex-col gap-3 items-start sm:flex-row sm:items-center sm:justify-between p-3 text-sm">
+              <span>
+                <span class="block font-medium">Continue threads after restarts</span>
+                <span id="host-restart-continuation-help" class="block mt-1 text-neutral-600 text-xs dark:text-neutral-300">Resume interrupted Claude Code and Codex threads when the same conversation is available. Turns awaiting your response are marked interrupted.</span>
+              </span>
+              <input id="host-restart-continuation" ref="restartContinuationInputBox" type="checkbox" class="shrink-0 size-5 accent-neutral-900 dark:accent-neutral-100"
+                aria-label="Continue threads after restarts" aria-describedby="host-restart-continuation-help" :checked="settings().continueThreadsAfterRestart" :disabled="!canChangePermissions"
+                @change="updateSettings({ continueThreadsAfterRestart: $event.currentTarget.checked })">
+            </label>
+            <button type="button" hidden :hidden="settings().continueThreadsAfterRestart" :disabled="!canChangePermissions"
+              @click="resetRestartContinuation" class="mb-3 mx-3 px-3 min-h-11 font-medium text-xs hover:bg-black/5 dark:hover:bg-white/10 border border-black/15 rounded-lg dark:border-white/20 disabled:opacity-50">Reset restart continuation</button>
+          </div>
+          <p role="alert" :hidden="!settingsSaveError()" :text="settingsSaveError()" class="mt-2 text-xs text-red-700 dark:text-red-300"></p>
+        </fieldset>
         <fieldset class="mt-5 p-0 border-0">
           <legend class="font-semibold text-[13px]">Updates</legend>
           <div data-settings-fields class="mt-2">
@@ -1969,6 +1995,7 @@ defineClientPayload({
   // a new thread starts with, and the browser store cannot give them that.
   const settings = state({ ...hostSettings })
   const keepAwakeInput = useRef('keepAwakeInputBox')
+  const restartContinuationInput = useRef('restartContinuationInputBox')
   // Only what this project pins. An absent key is not a default, it is "ask
   // the host", so the row shows "Follow the host default" rather than a value.
   const projectPins = state({ ...projectSettings })
@@ -2549,6 +2576,11 @@ defineClientPayload({
       settingsSaveError.set(error.message || 'Could not save that setting.')
     }
   }
+  function resetRestartContinuation() {
+    restartContinuationInput.current?.focus()
+    void updateSettings({ continueThreadsAfterRestart: true })
+  }
+
   function resetKeepAwakePreference() {
     keepAwakeInput.current?.focus()
     void updateSettings({ keepAwakeWhileAgentsWork: true })
@@ -2584,6 +2616,11 @@ defineClientPayload({
   function saveProjectPermissionMode(event) {
     const mode = event.currentTarget.value
     void updateProjectSettings(mode ? { defaultPermissionMode: mode } : {}, mode ? [] : ['defaultPermissionMode'])
+  }
+
+  function saveProjectRestartContinuation(event) {
+    const value = event.currentTarget.value
+    void updateProjectSettings(value ? { continueThreadsAfterRestart: value === 'true' } : {}, value ? [] : ['continueThreadsAfterRestart'])
   }
 
   function saveProjectDriverChoice(event) {
@@ -3181,7 +3218,7 @@ defineClientPayload({
     return settingsSections.filter(section => section.label.toLowerCase().includes(query) || section.id.includes(query)
       || (section.id === 'threads' && ['snooze options', 'auto-settle inactive threads'].some(label => label.includes(query)))
       || (section.id === 'appearance' && ['terminal font family', 'terminal font size', 'terminal typography'].some(label => label.includes(query)))
-      || (section.id === 'maintenance' && ['background activity', 'keep awake while agents work', 'check provider versions', 'provider update checks'].some(label => label.includes(query)))
+      || (section.id === 'maintenance' && ['recovery', 'continue threads after restarts', 'background activity', 'keep awake while agents work', 'check provider versions', 'provider update checks'].some(label => label.includes(query)))
       || (section.id === 'chat' && ['composer', 'send shortcut', 'follow-up behavior', 'activity', 'tool calls in chat', 'zen'].some(label => label.includes(query))))
   })
   const settingsSelectionLabel = derived(() => settingsSections.find(section => section.id === settingsSelection())?.label || 'General')
@@ -9988,6 +10025,7 @@ defineClientPayload({
             terminalExcerpts: payload.terminalExcerpts ?? [],
             automaticCompaction: payload.automaticCompaction === true,
             freshContext: payload.freshContext === true,
+            restartedFromTurnId: payload.restartedFromTurnId,
             providerSwitch: payload.switchedProvider ? handoffDivider(payload.switchedProvider, payload.providerHandoff, payload.freshContext) : null,
             modelChange: payload.modelChanged && selection ? modelSelectionLabel({ ...selection, model: modelName || selection.model }) : '',
             tools: [],

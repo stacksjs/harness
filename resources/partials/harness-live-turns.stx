@@ -17,9 +17,13 @@
     </p>
     <p data-model-change :hidden="!turn.modelChange" :text="turn.modelChange ? 'Switched to ' + turn.modelChange : ''" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300"></p>
     <p data-fresh-context hidden :hidden="!turn.freshContext" class="mb-3 text-center text-neutral-600 text-xs dark:text-neutral-300">New session</p>
-    <div class="sr-only" :hidden="turn.automaticCompaction">You</div>
+    <div class="sr-only" :hidden="turn.automaticCompaction || turn.restartedFromTurnId">You</div>
+    <details data-restart-continuation hidden :hidden="!turn.restartedFromTurnId" class="mb-4 max-w-prose rounded-lg border border-black/10 text-xs text-neutral-600 dark:border-white/15 dark:text-neutral-300">
+      <summary class="min-h-11 cursor-pointer px-3 py-3 font-medium">Harness continued after restart</summary>
+      <p class="whitespace-pre-wrap break-words px-3 pb-3" :text="turn.prompt"></p>
+    </details>
     <p data-automatic-compaction hidden :hidden="!turn.automaticCompaction" class="mb-1 text-end text-neutral-600 text-xs dark:text-neutral-300">Harness</p>
-    <div data-user-prompt :data-original-prompt="turn.originalPrompt || null" class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5" :hidden="!turn.prompt"><div class="transcript-markdown" data-linked-user-prompt hidden :hidden="!turn.promptHtml" :html="turn.promptHtml || ''"></div><span :hidden="Boolean(turn.promptHtml)" :text="turn.prompt"></span></div>
+    <div data-user-prompt :data-original-prompt="turn.originalPrompt || null" class="mb-4 ms-auto px-3 py-2 max-w-[90%] w-fit rounded-xl whitespace-pre-wrap break-words text-sm leading-5" :hidden="!turn.prompt || turn.restartedFromTurnId"><div class="transcript-markdown" data-linked-user-prompt hidden :hidden="!turn.promptHtml" :html="turn.promptHtml || ''"></div><span :hidden="Boolean(turn.promptHtml)" :text="turn.prompt"></span></div>
     @include('../partials/harness-live-citations')
     <template :for="excerpt in turn.terminalExcerpts ?? []" :key="excerpt.id">
       <details data-sent-terminal-excerpt>
@@ -27,7 +31,7 @@
         <pre tabindex="0" aria-label="Captured terminal output" :text="excerpt.text"></pre>
       </details>
     </template>
-    <div :hidden="!turn.prompt || turn.automaticCompaction">
+    <div :hidden="!turn.prompt || turn.automaticCompaction || turn.restartedFromTurnId">
       @include('../partials/harness-prompt-link-buttons')
     </div>
     <ul :hidden="!turn.attachments?.length" aria-label="Message attachments" class="flex flex-wrap gap-2 justify-end mb-4">
