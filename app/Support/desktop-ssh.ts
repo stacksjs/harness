@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { isIPv6 } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import process from 'node:process'
+import { setTimeout as pause } from 'node:timers/promises'
 import { environmentProbePath } from '@harness/server/direct-environment'
 
 export function sshDestination(value: unknown): string | undefined {
@@ -46,30 +48,51 @@ function remoteHarnessCommand(path: string, port: number): string {
   return `/bin/sh -c 'root=$(printf %s "$1" | base64 -d) && cd "$root" && exec ./buddy harness:ssh:serve --port "$2"' harness ${directory} ${port}`
 }
 
+async function configuredControl(ssh: string, host: string, signal: AbortSignal): Promise<string | undefined> {
+  const query = Bun.spawn([ssh, '-G', '-T', '--', host], {
+    stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', signal, timeout: 4000,
+  })
+  const [config, code] = await Promise.all([new Response(query.stdout).text(), query.exited])
+  signal.throwIfAborted()
+  if (code !== 0) return
+  const control = /^controlpath (.+)$/mu.exec(config)?.[1]
+  return control && control !== 'none' ? control : undefined
+}
+
+function controlCommand(ssh: string, control: string, host: string, command: 'check' | 'forward' | 'cancel', forward?: string, signal?: AbortSignal) {
+  // Operate on a resolved control socket without inheriting any forwarding
+  // directives from the user's SSH configuration.
+  return Bun.spawn([ssh, '-F', '/dev/null', '-S', control, '-O', command, ...(forward ? ['-L', forward] : []), '--', host], {
+    stdin: 'ignore', stdout: 'ignore', stderr: command === 'check' ? 'pipe' : 'ignore', signal, timeout: 4000,
+  })
+}
+
+async function masterIdentity(ssh: string, control: string, host: string, signal?: AbortSignal): Promise<string | undefined> {
+  const check = controlCommand(ssh, control, host, 'check', undefined, signal)
+  const [output, code] = await Promise.all([new Response(check.stderr).text(), check.exited])
+  if (code === 0) return /\(pid=(\d+)\)/u.exec(output)?.[1]
+}
+
 export async function openDesktopSsh(host: string, remotePort: number, signal: AbortSignal, project?: string) {
-  const executable = Bun.which('ssh')
+  const executable = Bun.which('ssh', { PATH: process.env.PATH })
   if (!executable) throw new Error('Install OpenSSH to connect to a Harness host over SSH.')
   const ssh = executable
   signal.throwIfAborted()
-  const directory = await mkdtemp(join(tmpdir(), 'hssh-'))
-  const control = join(directory, 'ctl')
-  const errorLog = join(directory, 'ssh.log')
-  let master: Bun.Subprocess
-  try {
-    master = Bun.spawn([ssh, '-M', '-S', control, '-E', errorLog, '-N', '-T', '-a', '-x',
-      '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
-      '-o', 'ClearAllForwardings=yes', '-o', 'ControlPersist=no', '-o', 'ForkAfterAuthentication=no',
-      '-o', 'PermitLocalCommand=no', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2',
-      '--', host], { stdin: 'ignore', stdout: 'ignore', stderr: 'inherit' })
-  }
-  catch (error) {
-    await rm(directory, { recursive: true, force: true })
-    throw error
-  }
+
+  let control = await configuredControl(ssh, host, signal)
+  const sharedPid = control ? await masterIdentity(ssh, control, host, signal) : undefined
+  signal.throwIfAborted()
+
+  let directory: string | undefined
+  let master: Bun.Subprocess | undefined
   let remoteHost: { stdin: { end: () => unknown }, exited: Promise<number>, exitCode: number | null, kill: () => unknown } | undefined
+  let forward: string | undefined
   let closed: Promise<void> | undefined
+  const watch = new AbortController()
+
   function close(): Promise<void> {
     return closed ??= (async () => {
+      watch.abort()
       try {
         if (remoteHost && remoteHost.exitCode === null) {
           remoteHost.stdin.end()
@@ -77,74 +100,100 @@ export async function openDesktopSsh(host: string, remotePort: number, signal: A
         }
       }
       finally {
-        master.kill()
-        await master.exited
+        if (master) {
+          master.kill()
+          await master.exited
+        }
+        else if (sharedPid && control && forward && await masterIdentity(ssh, control, host).catch(() => undefined) === sharedPid) {
+          // A shared master can have other clients and forwards. Cancel only
+          // the listener we added, and only on the master that acknowledged it.
+          await controlCommand(ssh, control, host, 'cancel', forward).exited
+        }
         if (remoteHost?.exitCode === null) remoteHost.kill()
         await remoteHost?.exited
-        await rm(directory, { recursive: true, force: true })
+        if (directory) await rm(directory, { recursive: true, force: true })
       }
     })()
   }
 
-  function controlCommand(command: string, options: string[] = []) {
-    // The private socket identifies the host. Avoid inheriting other SSH
-    // forwards when requesting the single listener Harness owns.
-    return Bun.spawn([ssh, '-F', '/dev/null', '-S', control, '-O', command, ...options, '--', host], {
-      stdin: 'ignore', stdout: 'ignore', stderr: command === 'check' ? 'ignore' : 'inherit', signal, timeout: 4000,
-    }).exited
-  }
-
   try {
-    const deadline = Date.now() + 12_000
-    let connected = false
-    while (Date.now() < deadline && master.exitCode === null) {
-      signal.throwIfAborted()
-      if (await controlCommand('check') === 0) {
-        connected = true
-        break
-      }
-      await Bun.sleep(150)
-    }
-    if (!connected) {
-      const detail = (await readFile(errorLog, 'utf8').catch(() => '')).trim()
-      throw new Error('SSH could not connect. Verify the host key and sign in with OpenSSH first.' + (detail ? '\n' + detail : ''))
-    }
+    if (!sharedPid) {
+      directory = await mkdtemp(join(tmpdir(), 'hssh-'))
+      control = join(directory, 'ctl')
+      const errorLog = join(directory, 'ssh.log')
+      master = Bun.spawn([ssh, '-M', '-S', control, '-E', errorLog, '-N', '-T', '-a', '-x',
+        '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
+        '-o', 'ClearAllForwardings=yes', '-o', 'ControlPersist=no', '-o', 'ForkAfterAuthentication=no',
+        '-o', 'PermitLocalCommand=no', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2',
+        '--', host], { stdin: 'ignore', stdout: 'ignore', stderr: 'inherit' })
 
-    // OpenSSH acknowledges this exact listener over the private control socket
-    // before we send HTTP or open the view. A competing bind fails the request.
+      const deadline = Date.now() + 12_000
+      let connected = false
+      while (Date.now() < deadline && master.exitCode === null) {
+        signal.throwIfAborted()
+        if (await masterIdentity(ssh, control, host, signal)) {
+          connected = true
+          break
+        }
+        await pause(150, undefined, { signal })
+      }
+      if (!connected) {
+        const detail = (await readFile(errorLog, 'utf8').catch(() => '')).trim()
+        throw new Error('SSH could not connect. Verify the host key and sign in with OpenSSH first.' + (detail ? '\n' + detail : ''))
+      }
+    }
+    if (!control) throw new Error('Could not locate the OpenSSH control socket.')
+    const socket = control
+    signal.throwIfAborted()
+
     const reservation = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
     const port = reservation.port
     reservation.stop()
-    if (await controlCommand('forward', ['-L', `127.0.0.1:${port}:127.0.0.1:${remotePort}`]) !== 0)
+    const requestedForward = `127.0.0.1:${port}:127.0.0.1:${remotePort}`
+    // Wait for an acknowledgement even if the caller cancels. When borrowing
+    // a shared master the acknowledged listener belongs to this call to close.
+    if (await controlCommand(ssh, socket, host, 'forward', requestedForward).exited !== 0)
       throw new Error('SSH could not open the local Harness forward.')
+    forward = requestedForward
+    signal.throwIfAborted()
 
     const origin = `http://127.0.0.1:${port}`
     async function hostReady() {
       const response = await fetch(origin + environmentProbePath, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
         redirect: 'error',
+        headers: { connection: 'close' },
       }).catch(() => null)
       signal.throwIfAborted()
       return response?.status === 204 && response.headers.get('x-harness-route-ready') === '1'
     }
 
     let ready = await hostReady()
-    if (!ready && project && master.exitCode === null) {
-      remoteHost = Bun.spawn([ssh, '-S', control, '-o', 'ControlMaster=no',
-        '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'PermitLocalCommand=no',
+    if (!ready && project && (master?.exitCode ?? null) === null) {
+      remoteHost = Bun.spawn([ssh, '-F', '/dev/null', '-S', socket, '-o', 'ControlMaster=no',
+        '-o', 'ProxyCommand=false', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
         '-o', 'StdinNull=no', '-o', 'ForkAfterAuthentication=no', '-o', 'ClearAllForwardings=yes',
         '-T', '-a', '-x', '--', host, remoteHarnessCommand(project, remotePort)], {
         stdin: 'pipe', stdout: 'inherit', stderr: 'inherit',
       })
       const startDeadline = Date.now() + 65_000
-      while (!ready && Date.now() < startDeadline && remoteHost.exitCode === null && master.exitCode === null) {
-        await Bun.sleep(650)
+      while (!ready && Date.now() < startDeadline && remoteHost.exitCode === null && (master?.exitCode ?? null) === null) {
+        await pause(650, undefined, { signal })
         ready = await hostReady()
       }
     }
-    if (!ready || master.exitCode !== null)
+    if (!ready || (master?.exitCode ?? null) !== null || (sharedPid && await masterIdentity(ssh, socket, host, signal) !== sharedPid))
       throw new Error(`Start a Harness server with pairing enabled on the SSH host at port ${remotePort}, or provide an installed Harness project with --ssh-project.`)
-    return { origin, close, exited: master.exited }
+
+    const exited = master?.exited ?? (async () => {
+      while (!watch.signal.aborted) {
+        await pause(1500, undefined, { signal: watch.signal }).catch(() => {})
+        if (watch.signal.aborted) break
+        if (await masterIdentity(ssh, socket, host, watch.signal).catch(() => undefined) !== sharedPid) return 1
+      }
+      return 0
+    })()
+    return { origin, close, exited }
   }
   catch (error) {
     await close()
