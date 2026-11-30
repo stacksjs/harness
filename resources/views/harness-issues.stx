@@ -443,7 +443,7 @@ function closeIssueFilters(event) {
             @endif
             <div data-issue-meta>
               @if(issueStatusMenu)
-                <details data-issue-status-menu ref="issueStatusDisclosure" @keydown="issueStatusKeys">
+                <details data-issue-status-menu @if(selected.tracker === 'azure-devops')data-issue-status-overlay@endif ref="issueStatusDisclosure" @keydown="issueStatusKeys">
                   <summary data-issue-status-control data-issue-button aria-label="Change issue status, {{ issueStatus }}">
                     <span data-issue-state="{{ selected.state }}">{{ issueStatus }}</span>
                     <span class="inline-block size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>

@@ -480,7 +480,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     metadataUnavailable: Boolean(selected && editMetadata && !statusEdit && !metadataSubmission && !metadataEditor),
     issueStatus: hostedAuthority?.status?.current ?? metadata?.status ?? (selected?.tracker === 'azure-devops' ? selected.status : null) ?? (selected?.state === 'closed' ? 'Closed' : 'Open'),
     canChangeIssueStatus: Boolean(selected && (hostedAuthority?.status?.choices.length || azureStatus?.status.choices.length || metadata?.canChangeStatus)),
-    issueStatusMenu: !statusEdit && !metadataSubmission?.draft && editStatusMenu
+    issueStatusMenu: editMetadata !== 'state' && !metadataSubmission?.draft && editStatusMenu
       ? hostedStatusEditor(editStatusMenu.status, editStatusMenu.statusScope) : null,
     statusEditor: selected && statusEdit ? metadataEditor : null,
     statusDraft: selected && statusEdit ? metadataSubmission?.draft : null,
