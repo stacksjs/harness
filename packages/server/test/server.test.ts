@@ -12,6 +12,7 @@ import { Database } from 'bun:sqlite'
 import { Terminal } from '@harness/ansi'
 import { decode, encode } from '@harness/contract'
 import { derivedId } from '@harness/engine'
+import * as clientBundle from '../src/client-bundle'
 import { issueWorkspace } from '../src/issue-workspace'
 import { ProjectScripts } from '../src/project-scripts'
 import { PullRequestReplyReceipts } from '../src/pull-request-reply-receipts'
@@ -164,6 +165,42 @@ afterEach(() => {
   harness?.stop()
   rmSync(dir, { recursive: true, force: true })
 })
+
+it('builds browser assets once on demand after socket-only startup', async () => {
+  const databasePath = join(dir, 'cold-assets.sqlite')
+  prepareDatabase(databasePath)
+  const filename = 'codec.1234abcd.js'
+  const contents = 'export const fixture = true'
+  const build = spyOn(clientBundle, 'buildClientCodec').mockResolvedValue({
+    filename, contents, contentType: 'text/javascript; charset=utf-8',
+  })
+  const cold = await serve({ port: 0, databasePath })
+  try {
+    const base = `http://127.0.0.1:${cold.server.port}`
+    expect((await fetch(base + '/health')).status).toBe(200)
+    const socket = await TestClient.connect(`ws://127.0.0.1:${cold.server.port}/ws`)
+    try {
+      socket.send({ t: 'ping' })
+      expect(await socket.until('pong')).toMatchObject({ t: 'pong' })
+    }
+    finally { socket.close() }
+    expect(build).not.toHaveBeenCalled()
+    // Clients may still have a content-addressed URL from before the restart.
+    const assets = await Promise.all([fetch(base + '/_stx/' + filename), fetch(base + '/_stx/' + filename)])
+    expect(build).toHaveBeenCalledTimes(1)
+    for (const asset of assets) {
+      expect(asset.status).toBe(200)
+      expect(asset.headers.get('cache-control')).toContain('immutable')
+      expect(await asset.text()).toBe(contents)
+    }
+    expect((await fetch(base + '/_stx/codec.00000000.js')).status).toBe(404)
+    expect(build).toHaveBeenCalledTimes(1)
+  }
+  finally {
+    cold.stop()
+    build.mockRestore()
+  }
+}, 60_000)
 
 describe('Issue tracker discovery', () => {
   it.skipIf(process.platform === 'win32')('reports interrupted discovery and preserves the selected issue for retry', async () => {

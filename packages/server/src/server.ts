@@ -1433,12 +1433,24 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   terminals.prune(terminalScopeExists)
   projectSetup.prune(terminalScopeExists)
   const assetCache = new AssetCache()
-  // Build browser assets before listening so the first render can link to them.
-  const [codec, probeScript] = await Promise.all([buildClientCodec(), buildNativeProbe()])
-  if (codec) assetCache.remember([codec])
-  if (probeScript) assetCache.remember([probeScript])
-  const codecUrl = codec ? `${ASSET_PREFIX}/${codec.filename}` : ''
-  const nativeProbeUrl = probeScript ? `${ASSET_PREFIX}/${probeScript.filename}` : ''
+  let browserAssets: Promise<{ codecUrl: string, nativeProbeUrl: string }> | undefined
+
+  function loadBrowserAssets() {
+    // WebSocket-only hosts never compile a browser bundle. Concurrent first
+    // navigations share the build and see URLs only after publication.
+    return browserAssets ??= Promise.all([buildClientCodec(), buildNativeProbe()]).then(([codec, probe]) => {
+      if (codec) assetCache.remember([codec])
+      if (probe) assetCache.remember([probe])
+      return {
+        codecUrl: codec ? `${ASSET_PREFIX}/${codec.filename}` : '',
+        nativeProbeUrl: probe ? `${ASSET_PREFIX}/${probe.filename}` : '',
+      }
+    }).catch((error) => {
+      browserAssets = undefined
+      throw error
+    })
+  }
+
   // Set by a host that launches a native window, so cold start can be reported
   // against the budget in PLAN.md §11 rather than estimated from outside.
   let windowSpawnedAt: number | null = null
@@ -2668,6 +2680,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       // Shared page assets. Checked before the page routes because their
       // paths are fixed and a render must never shadow them.
       if (url.pathname === TRANSCRIPT_HIGHLIGHT_WORKER) return respondTranscriptHighlightWorker(request)
+      // A page kept open across a host restart may request its old URL before
+      // the first HTML navigation. Content addressing still checks the build.
+      if (/^\/_stx\/(?:codec\.[0-9a-f]{1,8}|native-probe\.[0-9a-f]{16})\.js$/u.test(url.pathname))
+        await loadBrowserAssets()
       const asset = respondStxAsset(url.pathname) ?? assetCache.respond(url.pathname)
       if (asset) return asset
 
@@ -2882,10 +2898,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             || !workflowRunId.test(run) || !workflows?.agentThread(profile, run, id))
             return new Response('This workflow thread is unavailable.', { status: 404, headers })
           srv.timeout(request, 65)
-          return renderHarnessView(viewProps(engine.current, {
+          return loadBrowserAssets().then(({ codecUrl }) => renderHarnessView(viewProps(engine.current, {
             sessionId: id, profileId: profile, workflowThreadPane: true, codecUrl,
             serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
-          })).then(html => new Response(html ?? 'This workflow thread is unavailable.', { status: html === null ? 404 : 200, headers }))
+          }))).then(html => new Response(html ?? 'This workflow thread is unavailable.', { status: html === null ? 404 : 200, headers }))
             .catch(() => new Response('Could not load the workflow thread.', { status: 503, headers }))
         }
         const workspaceView = url.pathname === '/workflows/view' || url.pathname === '/workflows/action'
@@ -2904,13 +2920,13 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               if (result.response) return result.response
               query.set('page', 'start')
               const view = workflowWorkspace(workflows, engine.current, selectedProfile, query, result.draft)
-              const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), { ...view, attentionCodecUrl: codecUrl })
+              const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), { ...view, attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
               return new Response(html, { status: 422, headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
             }
             if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
             const view = workflowWorkspace(workflows, engine.current, selectedProfile, query)
             if (url.pathname === '/workflows/view') return Response.json(view, { headers })
-            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), { ...view, attentionCodecUrl: codecUrl })
+            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), { ...view, attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
             return new Response(html, { status: view.missingRun ? 404 : 200, headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
           }
           return serveView().catch(() => new Response('Could not load workflows.', { status: 503, headers }))
@@ -3068,7 +3084,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60_000)])
         const render = async (writes: Parameters<typeof issueWorkspace>[3] = {}, result?: string) => {
           const view = await issueWorkspace(engine.current, url.searchParams, signal, writes)
-          const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-issues.stx'), { ...view, attentionCodecUrl: codecUrl })
+          const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-issues.stx'), { ...view, attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
           const status = !result || ['search', 'preview', 'write'].includes(result) ? 200 : result === 'pending' ? 202
             : result === 'denied' ? 403 : result === 'invalid' ? 422 : 409
           return new Response(renderIssueMarkdown(html, view), { status, headers })
@@ -3175,7 +3191,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }) => {
           try {
             const view = await pullRequestWorkspace(engine.current, query, signal)
-            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState, attentionCodecUrl: codecUrl })
+            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState, attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
             return new Response(renderPullRequestMarkdown(html, view), { status, headers })
           }
           catch { return new Response('Could not load the pull request workspace. Try again.', { status: 503, headers }) }
@@ -3376,9 +3392,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           address: url.pathname + '?view=activity',
         }
         const path = fragment ? 'resources/partials/harness-subagent-content.stx' : 'resources/views/harness-subagent.stx'
-        return renderHarnessTemplate(join(process.cwd(), path), {
+        const assets = fragment ? Promise.resolve({ codecUrl: '' }) : loadBrowserAssets()
+        return assets.then(({ codecUrl }) => renderHarnessTemplate(join(process.cwd(), path), {
           ...view, childContent, live, codecUrl, refreshHref: url.pathname,
-        }, fragment ? { autoShell: false } : undefined)
+        }, fragment ? { autoShell: false } : undefined))
           .then(html => new Response(renderSubagentAnswers(html, view), { status, headers }))
           .catch(() => new Response('Could not load the subagent transcript.', { status: 503, headers }))
       }
@@ -3400,6 +3417,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }
         const canLaunchWorkspaceEditor = canUseHostPrivileges(request, url)
           && (!remote || isLoopbackHost(srv?.requestIP(request)?.address ?? ''))
+        const browser = await loadBrowserAssets()
         const viewOptions = {
           sessionId: id,
           missingThread,
@@ -3415,8 +3433,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           promptLinkProfile: sharedDraft ? Number(workspaceUrl.searchParams.get('profile')) || undefined : undefined,
           settingsSection: settings ?? undefined,
           serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
-          codecUrl,
-          nativeProbeUrl,
+          ...browser,
           remoteEnabled: access !== null,
           canLaunchWorkspaceEditor,
           canChangePermissions: canUseHostPrivileges(request, url),
@@ -3579,6 +3596,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     access,
     tunnelUrl: tunnel?.url ?? null,
     markWindowSpawned: () => {
+      void loadBrowserAssets().catch(() => {})
       windowSpawnedAt = performance.now()
       nativeColdStartMs = undefined
       nativeProbe = null
