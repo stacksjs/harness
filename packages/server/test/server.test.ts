@@ -3922,7 +3922,8 @@ describe('harness serve — HTTP', () => {
       expect(patches).toHaveLength(2)
       expect(readForge().pulls).toMatchObject([{ title: 'Review the published export', body: 'Validate the committed report.', head: { sha: committed } }])
       expect(harness.engine.current.sessions.get(sessionId)?.linkedPullRequests)
-        .toEqual([{ repository: 'fixture/notebook', repositoryKey: '', number: 1 }])
+        .toEqual([{ repository: 'fixture/notebook', repositoryKey: '', number: 1,
+          title: 'Review the published export', titleUpdatedAt: expect.any(Number) }])
       expect(git('rev-parse', 'HEAD')).toBe(committed)
       expect(git('--git-dir', fixture.bare, 'rev-parse', 'refs/heads/main')).toBe(base)
     }
@@ -5144,7 +5145,8 @@ describe('harness serve — HTTP', () => {
       const reopen = await post((await get()).revision)
       expect(reopen).toMatchObject({ status: 200, body: { linked: true, existing: true } })
       expect(readState().posts).toBe(2)
-      const links = [{ repository: 'fixture/notebook', repositoryKey: '', number: 1 }]
+      const links = [{ repository: 'fixture/notebook', repositoryKey: '', number: 1,
+        title: 'Review the report', titleUpdatedAt: expect.any(Number) }]
       expect(harness.engine.current.sessions.get(sessionId)?.linkedPullRequests).toEqual(links)
       expect(harness.engine.current.sessions.get(sessionId)?.pullRequest).toBeUndefined()
       const pages = [[
