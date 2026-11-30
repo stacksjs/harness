@@ -1684,6 +1684,39 @@ defineClientPayload({
           <p class="mb-3 text-[12px] opacity-60">Manage paired devices on the Harness host.</p>
         @endif
       </section>
+      <section :hidden="settingsSelection() !== 'environments'" data-settings-pane>
+        <h3 data-workspace-focus-target data-settings-section="environments" tabindex="-1">Environments</h3>
+        <div class="mb-6 mt-4">
+          <p class="font-medium text-[13px]">Current environment</p>
+          <p class="break-words text-neutral-600 text-xs dark:text-neutral-300">{{ environmentLabel }}</p>
+        </div>
+        <p :hidden="environmentBrowserReady()" class="text-sm">Open Harness in a browser to manage saved environments.</p>
+        <div hidden :hidden="!environmentBrowserReady()">
+          <form @submit="addSavedEnvironment" class="grid gap-2 mb-4">
+            <label for="environment-pairing-link" class="font-medium text-[13px]">Pairing link</label>
+            <input id="environment-pairing-link" name="invitation" type="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" required class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20" placeholder="https://harness.example.net/pair">
+            <button type="submit" class="justify-self-start px-3 min-h-11 text-[12px] border border-black/15 rounded-md dark:border-white/20">Review pairing link</button>
+          </form>
+          <p role="alert" :text="environmentDirectoryError()" :hidden="!environmentDirectoryError()" class="mb-3 text-red-700 text-xs dark:text-red-300"></p>
+          <p role="status" :text="environmentDirectoryNotice()" :hidden="!environmentDirectoryNotice()" class="mb-3 text-sm"></p>
+          <p :hidden="savedEnvironmentRows().length > 0" class="text-neutral-600 text-xs dark:text-neutral-300">No other environments are saved in this browser.</p>
+          <ul aria-label="Saved environments" :hidden="savedEnvironmentRows().length === 0" class="grid gap-3 p-0 list-none">
+            <template :for="environment in savedEnvironmentRows()" :key="environment.id">
+              <li data-saved-environment class="px-3 py-2 border border-black/10 rounded-lg dark:border-white/15">
+                <p :text="environment.label" class="break-words font-medium text-[13px]"></p>
+                <ul class="mt-1 p-0 list-none" aria-label="Routes">
+                  <template :for="route in environment.routes" :key="route">
+                    <li class="flex flex-wrap gap-2 items-center">
+                      <a :href="route + '/environment/open'" :text="route" class="flex items-center min-h-11 break-all text-[13px] underline"></a>
+                      <button type="button" :aria-label="'Remove route ' + route" @click="removeSavedEnvironmentRoute(environment.id, route, $event)" class="px-2 min-h-11 text-[12px]">Remove route</button>
+                    </li>
+                  </template>
+                </ul>
+              </li>
+            </template>
+          </ul>
+        </div>
+      </section>
       <section :hidden="settingsSelection() !== 'maintenance'" data-settings-pane>
         <h3 data-workspace-focus-target data-settings-section="maintenance" tabindex="-1">Maintenance</h3>
         <fieldset class="mt-5 p-0 border-0">
@@ -4175,6 +4208,49 @@ defineClientPayload({
   // like everything else.
   const profileModalOpen = state(false)
   // A freshly minted pairing code, shown beside the button that minted it.
+  const environmentBrowserReady = state(false)
+  const savedEnvironmentRows = state([])
+  const environmentDirectoryError = state('')
+  const environmentDirectoryNotice = state('')
+
+  function loadSavedEnvironments(view) {
+    if (!view || 'craft' in view) return
+    environmentBrowserReady.set(true)
+    try {
+      const label = composerDraftTools.completeEnvironmentPairing(view)
+      if (label) environmentDirectoryNotice.set('Saved ' + label + '.')
+    }
+    catch (error) { environmentDirectoryError.set(error.message) }
+    try { savedEnvironmentRows.set(composerDraftTools.savedEnvironments(view)) }
+    catch { environmentDirectoryError.set('Browser storage is unavailable.') }
+  }
+
+  function addSavedEnvironment(event) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const view = form.ownerDocument.defaultView
+    if (!view || !composerDraftTools) return
+    environmentDirectoryError.set('')
+    environmentDirectoryNotice.set('')
+    try {
+      composerDraftTools.startEnvironmentPairing(view, String(new FormData(form).get('invitation') ?? ''))
+      form.reset()
+    }
+    catch (error) { environmentDirectoryError.set(error.message) }
+  }
+
+  function removeSavedEnvironmentRoute(id, route, event) {
+    const view = event.currentTarget.ownerDocument.defaultView
+    if (!view || !composerDraftTools) return
+    environmentDirectoryError.set('')
+    try {
+      composerDraftTools.forgetEnvironmentRoute(view, id, route)
+      savedEnvironmentRows.set(composerDraftTools.savedEnvironments(view))
+      environmentDirectoryNotice.set('Route removed from this browser.')
+    }
+    catch { environmentDirectoryError.set('Could not remove the saved route.') }
+  }
+
   const pairCode = state('')
   const pairLink = state('')
   const pairQr = state('')
@@ -5725,6 +5801,8 @@ defineClientPayload({
   }
 
   function focusSettingsHeading() {
+    if (settingsSelection() === 'environments' && composerDraftTools)
+      loadSavedEnvironments(settingsDialogRef.current?.ownerDocument.defaultView)
     if (settingsSelection() !== 'providers' && codexUsageState() !== 'idle') clearCodexUsage()
     if (settingsSelection() === 'providers') void annotateDriverPickers()
     else closeKiroKeyForm()
@@ -8108,6 +8186,8 @@ defineClientPayload({
 
   async function connectComposerDrafts() {
     composerDraftTools = await import(codecUrl)
+    if (settingsSelection() === 'environments')
+      loadSavedEnvironments(settingsDialogRef.current?.ownerDocument.defaultView)
     validateTerminalFont = composerDraftTools.validateTerminalFont
     const projectId = Number(activeWorkspaceId || draftProject?.id) || 0
     const profileId = Number(providerProfileId || activeProfile)

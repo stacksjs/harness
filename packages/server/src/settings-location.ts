@@ -8,6 +8,7 @@ export const settingsSections = [
   { id: 'keybindings', label: 'Keyboard', icon: 'i-hugeicons-keyboard' },
   { id: 'providers', label: 'Providers', icon: 'i-hugeicons-ai-chip' },
   { id: 'access', label: 'Access', icon: 'i-hugeicons-shield-01' },
+  { id: 'environments', label: 'Environments', icon: 'i-hugeicons-computer' },
   { id: 'archived', label: 'Archive', icon: 'i-hugeicons-archive-02' },
   { id: 'maintenance', label: 'Maintenance', icon: 'i-hugeicons-wrench-01' },
   { id: 'about', label: 'About', icon: 'i-hugeicons-information-circle' },

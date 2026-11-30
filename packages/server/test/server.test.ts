@@ -3148,6 +3148,15 @@ describe('environment identity and device administration', () => {
         expect(wrong.status).toBe(400)
         expect(await wrong.text()).toContain('different Harness environment')
       }
+      const invalidReturn = await fetch(base + '/pair', {
+        method: 'POST', redirect: 'manual', body: new URLSearchParams({
+          code, environment: descriptor.environmentId, returnOrigin: 'javascript:alert(1)', returnState: crypto.randomUUID(),
+        }),
+      })
+      expect(invalidReturn.status).toBe(400)
+      expect(invalidReturn.headers.get('location')).toBeNull()
+      expect(invalidReturn.headers.get('set-cookie')).toBeNull()
+      expect(remote.access!.pairingOpen).toBe(true)
       const paired = await redeem(descriptor.environmentId)
       expect(paired.status).toBe(303)
       expect(paired.headers.get('set-cookie')).toStartWith('harness_token=')

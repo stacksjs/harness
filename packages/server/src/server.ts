@@ -22,6 +22,7 @@ import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
+import { directOrigin, environmentOpenPath, environmentReturnPath, environmentsPath, isEnvironmentId } from './direct-environment'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -1555,9 +1556,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   <h1>Pair with Harness</h1>
   ${message}
   <p class="hint" hidden data-pair-link-confirmation data-renewal="${renewing}"></p>
+  <p class="hint" hidden data-pair-return-confirmation></p>
   <input name="code" aria-label="Pairing code" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off"
         spellcheck="false" placeholder="XXXX-XXXX" required>
   <input type="hidden" name="environment" value="">
+  <input type="hidden" name="returnOrigin" value="">
+  <input type="hidden" name="returnState" value="">
   <input type="hidden" name="name" value="">
   <input type="hidden" name="renewal" value="${renewing ? '1' : ''}">
   <input type="hidden" name="next" value="${escapeTranscriptText(destination)}">
@@ -1593,7 +1597,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     const code = supplied.get('code')
     const environment = supplied.get('environment')
     if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) || !/^[a-f0-9-]{36}$/.test(environment)) return null
-    return { code, environment }
+    return { code, environment, returnOrigin: supplied.get('returnOrigin'), returnState: supplied.get('returnState') }
   }
 
   function showPairingConfirmation(fields) {
@@ -1603,6 +1607,16 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     const message = confirmation.dataset.renewal === 'true' ? 'Renew this device’s access to ' : 'Pair this device with '
     confirmation.textContent = message + location.host + '?'
     confirmation.hidden = false
+    const returning = document.querySelector('[data-pair-return-confirmation]')
+    let back
+    try { back = new URL(fields.returnOrigin) }
+    catch { back = null }
+    const willReturn = back && ['http:', 'https:'].includes(back.protocol) && back.origin === fields.returnOrigin
+      && /^[0-9a-f-]{36}$/.test(fields.returnState)
+    document.querySelector('input[name=returnOrigin]').value = willReturn ? back.origin : ''
+    document.querySelector('input[name=returnState]').value = willReturn ? fields.returnState : ''
+    returning.textContent = willReturn ? 'After confirmation, return to ' + back.host + ' to save this environment.' : ''
+    returning.hidden = !willReturn
     document.querySelector('p.hint:not([data-pair-link-confirmation])')?.setAttribute('hidden', '')
     document.querySelector('[data-pair-confirm] button').focus()
   }
@@ -1654,6 +1668,15 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     const destination = pairingReturn(form.get('next'))
     const renewing = isPaired || form.get('renewal') === '1'
     const suppliedEnvironment = form.get('environment')
+    const returnOrigin = form.get('returnOrigin')
+    const returnState = form.get('returnState')
+    let returnTo: URL | undefined
+    if (returnOrigin || returnState) {
+      const origin = directOrigin(returnOrigin)
+      if (!origin || !isEnvironmentId(returnState) || !isEnvironmentId(suppliedEnvironment))
+        return new Response(pairingPage('The environment return information is invalid.', destination, renewing), { status: 400, headers: pairingHeaders })
+      returnTo = new URL(environmentReturnPath, origin)
+    }
     if (suppliedEnvironment) {
       const descriptor = await getEnvironment().catch(() => null)
       if (!descriptor) {
@@ -1662,6 +1685,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       if (suppliedEnvironment !== descriptor.environmentId) {
         return new Response(pairingPage('This link was created for a different Harness environment.', destination, renewing), { status: 400, headers: pairingHeaders })
       }
+      if (returnTo && isEnvironmentId(returnState)) {
+        returnTo.hash = new URLSearchParams({
+          environmentState: returnState, environment: descriptor.environmentId, label: descriptor.label,
+        }).toString()
+      }
     }
     const result = await access.redeem(String(form.get('code') ?? ''), String(form.get('name') ?? ''), renewing ? request : undefined)
     if (!result.ok) {
@@ -1669,13 +1697,15 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }
 
     console.warn(`[access] ${renewing ? 'renewed a device' : 'paired a new device'} from ${url.host}`)
-    // 303 so the browser follows with GET; the cookie rides along and the
-    // device lands on the app already authenticated.
+    // The recipient keeps its session cookie. The caller receives only a
+    // correlated environment descriptor when its user chose to save a host.
     return new Response(null, {
       status: 303,
       headers: {
-        'location': destination,
+        'location': returnTo?.href ?? destination,
         'set-cookie': sessionCookie(result.token, url.protocol === 'https:'),
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
       },
     })
   }
@@ -2619,6 +2649,15 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           .catch(() => Response.json({ error: 'internal_error' }, { status: 500, headers: { 'cache-control': 'no-store' } }))
       }
 
+      // Commit a document on this origin before entering the workspace so
+      // Strict cookies are available even after a cross-site navigation.
+      const returningEnvironment = url.pathname === environmentReturnPath
+      if ((returningEnvironment || url.pathname === environmentOpenPath) && request.method === 'GET') {
+        const destination = returningEnvironment ? environmentsPath : '/'
+        return new Response(`<!doctype html><meta charset="utf-8"><title>Open Harness</title><a href="${destination}">Open Harness</a>
+<script>location.replace('${destination}'${returningEnvironment ? ' + location.hash' : ''})</script>`, { headers: pairingHeaders })
+      }
+
       // Everything below this line assumes the caller is allowed to be here.
       if (access) {
         // Liveness without disclosure: a tunnel or uptime check may ask whether
@@ -2634,10 +2673,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             return Response.json({ error: 'open pairing on the Harness host' }, { status: 403, headers })
           if (!request.body) return Response.json(access.openPairing(), { headers })
           const body = await request.json().catch(() => null)
-          const address = body?.address
-          const origin = typeof address === 'string' && address.length <= 300 ? URL.parse(address) : null
-          if (!origin || !['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password
-            || origin.pathname !== '/' || address.includes('?') || address.includes('#'))
+          const origin = directOrigin(body?.address)
+          if (!origin)
             return Response.json({ error: 'Enter an HTTP or HTTPS address without a path, query, or fragment.' }, { status: 400, headers })
 
           const descriptor = await getEnvironment().catch(() => null)

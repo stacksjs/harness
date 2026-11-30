@@ -30,6 +30,7 @@ on:
       - 'scripts/drive-licenses.ts'
       - 'scripts/drive-stacked-pr.ts'
       - 'scripts/drive-direct-pairing.ts'
+      - 'scripts/drive-environments.ts'
   pull_request:
     branches: [main]
     paths:
@@ -59,6 +60,7 @@ on:
       - 'scripts/drive-licenses.ts'
       - 'scripts/drive-stacked-pr.ts'
       - 'scripts/drive-direct-pairing.ts'
+      - 'scripts/drive-environments.ts'
 
 permissions:
   contents: read
@@ -86,6 +88,9 @@ jobs:
       - run: bun --config=/dev/null scripts/drive-direct-pairing.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/direct-pairing
+      - run: bun --config=/dev/null scripts/drive-environments.ts
+        env:
+          HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/environments
       - run: bun --config=/dev/null scripts/drive-approval-feedback.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/approval-feedback

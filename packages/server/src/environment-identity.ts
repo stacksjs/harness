@@ -3,7 +3,7 @@ import { link, readFile, unlink, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { version } from '../../../package.json'
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+import { isEnvironmentId } from './direct-environment'
 
 export function environmentLabel(): string {
   return hostname().trim() || 'Harness host'
@@ -11,7 +11,7 @@ export function environmentLabel(): string {
 
 async function loadId(path: string): Promise<string> {
   const id = (await readFile(path, 'utf8')).trim()
-  if (!uuid.test(id)) throw new Error('The environment identity file is invalid.')
+  if (!isEnvironmentId(id)) throw new Error('The environment identity file is invalid.')
   return id
 }
 
