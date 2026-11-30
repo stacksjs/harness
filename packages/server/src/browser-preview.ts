@@ -155,7 +155,6 @@ export function watchDesktopPreviewForwards(sessionId: number, changed: (snapsho
     let snapshot: DesktopPreviewForwards = { status: 'unavailable', ports: [] }
     try {
       const result = await desktopPreviewRequest(sessionId, 'GET', undefined, controller.signal)
-      if (result.status === 404) return
       if (result.ok) snapshot = await result.json() as DesktopPreviewForwards
       else if (!available) return
     }

@@ -1,5 +1,5 @@
 import { credentialFrom, hashToken } from '@harness/server'
-import { listPreviewForwards, openPreviewForward } from './preview-forward'
+import { listPreviewForwards, openPreviewForward, PreviewForwardInventoryError } from './preview-forward'
 
 const maximumForwards = 12
 
@@ -102,7 +102,8 @@ export function createDesktopPreviewForwards() {
           }
         }
       }
-      return error(502, cause instanceof Error ? cause.message : 'Could not manage this preview forward.')
+      const status = cause instanceof PreviewForwardInventoryError ? cause.status : 502
+      return error(status, cause instanceof Error ? cause.message : 'Could not manage this preview forward.')
     }
   }
 

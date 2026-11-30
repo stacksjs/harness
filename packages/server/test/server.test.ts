@@ -3530,6 +3530,8 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
     const reconnected = await (await managed('POST')).json() as { url: string }
     desktop.setTunnel()
     expect(await fetch('http://127.0.0.1:' + new URL(reconnected.url).port).then(() => true, () => false)).toBe(false)
+    desktop.setTunnel(origin)
+    const activeDesktop = await (await managed('POST')).json() as { url: string }
     local = await openPreviewForward({ origin, sessionId, port, token: paired })
     expect(new URL(local.url).hostname.endsWith('.localhost')).toBe(true)
     const localOrigin = `http://127.0.0.1:${local.port}`
@@ -3549,6 +3551,8 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
     expect(await disconnected).toBeDefined()
     expect((await fetch(endpoint(sessionId, port), { headers })).status).toBe(401)
     await expect(inventory(sessionId)).rejects.toThrow('Pair with the Harness host')
+    expect((await managed('GET')).status).toBe(401)
+    expect(await fetch('http://127.0.0.1:' + new URL(activeDesktop.url).port).then(() => true, () => false)).toBe(false)
     expect(await fetch(localOrigin).then(() => true, () => false)).toBe(false)
     await local.close()
     expect(await fetch(localOrigin).then(() => true, () => false)).toBe(false)

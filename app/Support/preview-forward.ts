@@ -30,14 +30,22 @@ function previewTunnelUrl(origin: string, sessionId: number): URL {
   return new URL(`/s/${sessionId}/preview-tunnel`, previewHost(origin))
 }
 
+export class PreviewForwardInventoryError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
 export async function listPreviewForwards(options: { origin: string, sessionId: number, token: string }): Promise<PreviewForwardInventory> {
   const response = await fetch(previewTunnelUrl(options.origin, options.sessionId), {
     headers: { authorization: `Bearer ${options.token}` },
     redirect: 'error',
     signal: AbortSignal.timeout(5000),
   })
-  if (response.status === 401 || response.status === 403) throw new Error('Pair with the Harness host to list preview ports.')
-  if (response.status === 404) throw new Error('The thread is unavailable for forwarding. Check the thread ID and project trust.')
+  if (response.status === 401 || response.status === 403)
+    throw new PreviewForwardInventoryError(response.status, 'Pair with the Harness host to list preview ports.')
+  if (response.status === 404)
+    throw new PreviewForwardInventoryError(404, 'The thread is unavailable for forwarding. Check the thread ID and project trust.')
   if (!response.ok) throw new Error('The Harness host could not list preview ports.')
   return await response.json() as PreviewForwardInventory
 }
