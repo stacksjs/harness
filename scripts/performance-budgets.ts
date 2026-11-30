@@ -11,10 +11,15 @@
  *                                      runtime floor is ~32MB before a line of
  *                                      harness runs — measured 2026-08-17,
  *                                      server idles at ~81MB)
- *   RSS, 20 sessions open    < 350MB   sessions in the projection (drivers are
- *                                      lazy — they spawn on the first turn, so
- *                                      this measures the bookkeeping, which is
- *                                      exactly what a regression would grow)
+ *   heap growth, 20 sessions < 10MB    sessions in the projection, weighed
+ *                                      before anything has been rendered
+ *                                      (drivers are lazy, they spawn on the
+ *                                      first turn, so this is the bookkeeping
+ *                                      a regression would grow). Reads 0.9MB
+ *   retained heap growth     < 120MB   what the server still holds over idle
+ *                                      once a full collection has run: the
+ *                                      projection, the event pile and whatever
+ *                                      the SSR path keeps. Reads ~84MB
  *   SSR render of /          < 150ms   median of 9, 3 profiles seeded — the
  *                                      harness-controlled slice of the desktop
  *                                      cold-start budget (see §11 re-baseline)
@@ -29,8 +34,11 @@
  * render entry point to time until the shell is a thing the server exposes.
  *
  * Time budgets stretch by HARNESS_BUDGET_SLACK (default 1; CI sets 2 for its
- * slower runners). Memory budgets do not stretch — RSS does not care how fast
- * the machine is.
+ * slower runners). Memory budgets do not stretch, and they are read as heap
+ * after a forced collection rather than as process RSS, so that neither a
+ * slower runner nor the allocator's mood can change the verdict. The rss lines
+ * are still printed, because issue #11 is about that number, but nothing is
+ * gated on it. See the note above the collection helper for why.
  *
  * Run from the repo root, bunfig bypassed like the drive scripts:
  *
@@ -48,6 +56,14 @@ import { derivedId } from '../packages/engine/src/index'
 // --- child mode: just be the server -----------------------------------------
 
 if (process.argv[2] === '--serve') {
+  // On SIGUSR2, collect and report what is still held. Both halves have to
+  // happen in here: Bun.gc is only reachable from inside the process, and so
+  // is the heap figure, which is the only memory number about this server that
+  // does not depend on when its allocator feels like returning pages.
+  process.on('SIGUSR2', () => {
+    Bun.gc(true)
+    console.log(`collected ${process.memoryUsage().heapUsed}`)
+  })
   const { serve } = await import('../packages/server/src/index')
   await serve({ port: Number(process.argv[4]), databasePath: process.argv[3] })
   console.log('serving')
@@ -87,6 +103,14 @@ async function orchestrate(): Promise<void> {
     { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] },
   )
 
+  const heaps: number[] = []
+  let childOut = ''
+  child.stdout.on('data', (chunk: Buffer) => {
+    childOut += chunk.toString()
+    heaps.length = 0
+    for (const match of childOut.matchAll(/collected (\d+)/gu)) heaps.push(Number(match[1]) / 1024 / 1024)
+  })
+
   const failures: string[] = []
   try {
     await waitForHealth(port)
@@ -104,8 +128,33 @@ async function orchestrate(): Promise<void> {
       if (!ok) failures.push(name)
     }
 
+    // What the server still holds, after a collection, as the server itself
+    // accounts for it.
+    //
+    // This deliberately does not gate on RSS. Process RSS cannot answer the
+    // question: a page the server has finished with stays in RSS until the
+    // allocator hands it back, and that happens on its own schedule. Measured
+    // here on one unchanged tree, RSS after a collection read 35.8MB, 513.8MB,
+    // 182.2MB and 442.5MB across four runs, and repeating the collection or
+    // waiting for the figure to stop moving did not fix it, because there is
+    // nothing stable to wait for. The old 350MB gate read the same quantity
+    // and so decided every pull request on allocator timing.
+    //
+    // The heap after a full collection is the honest version of the same
+    // question, and it is the thing a memory regression grows.
+    const retainedHeap = async (): Promise<number> => {
+      const before = heaps.length
+      child.kill('SIGUSR2')
+      for (let i = 0; i < 100 && heaps.length === before; i++) await Bun.sleep(100)
+      if (heaps.length === before) throw new Error('the server never acknowledged a collection')
+      return heaps[heaps.length - 1]
+    }
+
     // 1. Idle RSS — nothing seeded yet, projection hydrated from an empty log.
-    report('idle RSS', rssOf(), 100, 'MB', 100)
+    const idle = rssOf()
+    report('idle RSS', idle, 100, 'MB', 100)
+    const idleHeap = await retainedHeap()
+    console.log(`  idle heap: ${idleHeap.toFixed(1)}MB`)
 
     // 2. Seed: 3 profiles, a trusted workspace each, 20 sessions across them.
     // Entity ids derive from command ids, so they are computable client-side.
@@ -129,7 +178,10 @@ async function orchestrate(): Promise<void> {
         await dispatch({ type: 'session.create', workspaceId, driverKind: 'claude' })
     }
 
+    // The 20 sessions weighed where nothing else has allocated yet. This is
+    // the measurement the old 350MB gate claimed to be making.
     console.log(`  rss after seed: ${rssOf().toFixed(1)}MB`)
+    report('heap growth, 20 sessions open', await retainedHeap() - idleHeap, 10, 'MB', 10)
 
     // 3. SSR of / — median of 9 after 3 warmups. Change visible state
     // between requests and confirm it was rendered. Draft IDs themselves
@@ -164,12 +216,17 @@ async function orchestrate(): Promise<void> {
     await late.until(frame => frame.t === 'subscribed')
     report('reconnect catch-up', performance.now() - t0, 200, 'ms', 200 * slack)
     late.close()
-    console.log(`  rss after event pile + replay: ${rssOf().toFixed(1)}MB`)
 
-    // 5. RSS with the 20 sessions (and the event pile) resident. The number
-    // includes the allocator high-water of the twelve uncached renders
-    // above (issue #11), not just the memory needed to store the projection.
-    report('RSS, 20 sessions open', rssOf(), 350, 'MB', 350)
+    // 5. What the server still holds with the sessions and the event pile
+    // resident. The budget it replaces read process RSS at this point and
+    // scored the twelve renders' transient garbage (issue #11) by how recently
+    // GC had run, so one unchanged tree measured 389MB, 410MB and 502MB on
+    // three CI runs minutes apart and failed a budget that nothing in the tree
+    // could move. Measured as collected heap, four runs of this tree read
+    // 83.8MB, 84.1MB, 82.9MB and 83.7MB while RSS over the same four runs read
+    // 372.6MB, 408.4MB, 485.3MB and 570.5MB.
+    console.log(`  rss after event pile + replay: ${rssOf().toFixed(1)}MB`)
+    report('retained heap growth', await retainedHeap() - idleHeap, 120, 'MB', 120)
 
     socket.close()
   }

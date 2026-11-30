@@ -863,7 +863,8 @@ separate render entry point to time until the shell is a thing the server expose
 | Session-list first paint, 500 sessions | — | **< 50ms** (SSR shell) |
 | Transcript append, 10k-line session | **1.6ms median, 2.0ms p95** (9,568 lines, 506 turns) | **< 4ms** frame budget |
 | Profile swipe | — | **120Hz, zero dropped frames** |
-| Server memory, 20 concurrent sessions | — | **< 350MB** (re-baselined 2026-08-20: the reading rides the malloc high-water of the gate's own cache-busted renders, 227–323MB across identical runs — issue #11; steady-state polling is served from the render cache) |
+| Server heap, 20 concurrent sessions | — | **< 10MB over idle** (re-measured 2026-11-30: weighed right after the sessions are seeded, before the gate's own cache-busted renders allocate anything, so the number is the bookkeeping. Reads 0.9MB, identical across four runs) |
+| Server heap retained after renders | — | **< 120MB over idle** (added 2026-11-30, replacing a **< 350MB** RSS reading taken at the same point. That one rode the malloc high-water of the cache-busted renders and scored it by allocator timing, so one unchanged tree measured 389MB, 410MB and 502MB on three CI runs minutes apart and failed a budget nothing in the tree could move. Forcing a collection does not rescue the RSS reading: four local runs of one tree then read 35.8MB, 513.8MB, 182.2MB and 442.5MB, because a finished page stays in RSS until the allocator hands it back. Collected heap answers the same question and reads 82.9–84.1MB across four runs. The transient allocation itself stays issue #11, reported but not gated) |
 | Reconnect → caught up, 30s of missed deltas | — | **< 200ms** |
 
 The levers, in descending order of impact:
