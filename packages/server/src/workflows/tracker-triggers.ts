@@ -93,8 +93,9 @@ export async function trackerRepository(state: HarnessState, trigger: WorkflowTr
   if (!workspace) return null
   const [project] = await trustedIssueProjects([workspace], trigger.profile, signal)
   if (!project) return null
-  return trigger.repository ? project.repositories.get(trigger.repository)
-    : project.repositories.size === 1 ? project.repositories.values().next().value : null
+  if (trigger.repository) return project.repositories.get(trigger.repository)
+  const supported = [...project.repositories.values()].filter(repository => repository.tracker !== 'azure-devops')
+  return supported.length === 1 ? supported[0] : null
 }
 
 function scope(repository: IssueRepository, repo: unknown, account: unknown) {
@@ -112,6 +113,7 @@ function page(items: unknown, more?: boolean) {
 
 export async function openTrackerFeed(repository: IssueRepository, trigger: WorkflowTrackerTrigger, signal: AbortSignal): Promise<Feed> {
   const issue = trigger.kind === 'issue'
+  if (repository.tracker === 'azure-devops') throw new Error('Azure DevOps is unavailable for workflow tracker triggers.')
   if (repository.tracker === 'github') {
     const credential = await repositoryGitHubCredential(repository.path, signal)
     const path = 'repos/' + repository.name

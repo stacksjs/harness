@@ -3,9 +3,9 @@ import { execFile } from 'node:child_process'
 import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { isWorkspaceGitRoot } from './diff'
-import { issueReference, issueRepositoryKey } from '@harness/contract'
+import { issueRepositoryKey } from '@harness/contract'
 import { trustedGitHubRepositories } from './github-workspace-repositories'
-import { trustedIssueRepositories } from './issue-repositories'
+import { issueReferenceForSelection, trustedIssueRepositories } from './issue-repositories'
 import { resolveProjectRepository, scanProjectRepositories } from './project-repositories'
 import { linkedRepository, repositoryFromRemote } from './prompt-links'
 
@@ -68,8 +68,8 @@ export async function promptLinkProjects(state: HarnessState, params: URLSearchP
     return Response.json({ repository: remote?.repository ?? null }, options)
   }
   const key = params.get('repo') ?? ''
-  const hosted = /^(gitlab|forgejo):([^/]+)\/(.+)$/iu.exec(key)
-  const issue = hosted ? issueReference({ tracker: hosted[1]?.toLowerCase(), host: hosted[2], repository: hosted[3], number: 1 }) : null
+  const reference = issueReferenceForSelection(key, 1)
+  const issue = reference?.tracker === 'github' ? null : reference
   const named = issue ? issueRepositoryKey(issue) : linkedRepository(key)?.toLowerCase()
   if (!named || (issue && !params.has('profile'))) return Response.json({ error: 'Invalid linked repository.' }, { ...options, status: 400 })
   if (params.has('profile')) {

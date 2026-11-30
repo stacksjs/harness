@@ -44,10 +44,11 @@ async function destination(state: HarnessState, query: URLSearchParams, signal: 
   const [project] = await trustedIssueProjects([workspace], profile, signal)
   const repository = project?.repositories.get(issueRepositoryKey(ref))
   if (!repository) {
-    if (ref.tracker !== 'github' && project?.discoveryFailures.has(ref.tracker))
+    if ((ref.tracker === 'gitlab' || ref.tracker === 'forgejo') && project?.discoveryFailures.has(ref.tracker))
       throw new Error('Issue tracker discovery is unavailable.')
     return null
   }
+  if (repository.tracker === 'azure-devops') return null
   const trusted = () => {
     const current = state.workspaces.get(workspaceId)
     return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === workspace.path)
@@ -118,7 +119,7 @@ function positiveId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-async function bindAdapter(repository: IssueRepository, signal: AbortSignal): Promise<IssueCreationAdapter> {
+async function bindAdapter(repository: Exclude<IssueRepository, { tracker: 'azure-devops' }>, signal: AbortSignal): Promise<IssueCreationAdapter> {
   if (repository.tracker === 'gitlab') return bindGitLabIssueCreation(repository, signal, pageSize)
   if (repository.tracker === 'forgejo') {
     const endpoint = forgejoRepoPath(repository) + '/issues'

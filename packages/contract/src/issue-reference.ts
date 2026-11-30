@@ -41,7 +41,21 @@ export interface ForgejoIssueReference {
   number: number
 }
 
-export type IssueReference = GitHubIssueReference | GitLabIssueReference | ForgejoIssueReference
+export interface AzureDevOpsIssueReference {
+  tracker: 'azure-devops'
+  host: 'dev.azure.com'
+  repository: string
+  number: number
+}
+
+export type IssueReference = GitHubIssueReference | GitLabIssueReference | ForgejoIssueReference | AzureDevOpsIssueReference
+
+export function azureDevOpsIssueProject(organization: unknown, project: unknown) {
+  if (typeof organization !== 'string' || !/^[a-z\d][a-z\d-]{0,49}$/iu.test(organization)
+    || typeof project !== 'string' || !project || project !== project.trim() || project.length > 64
+    || /^[@-]|^\.+$|[\p{Cc}\p{Cs}\\/:*?"<>;#$%,+=\[\]{}|]/u.test(project)) return null
+  return { organization: organization.toLowerCase(), project, repository: organization.toLowerCase() + '/' + project.toLowerCase() }
+}
 
 export function gitLabProject(host: unknown, repository: unknown) {
   if (typeof host !== 'string' || typeof repository !== 'string' || host.length > 253 || repository.length > 512
@@ -53,7 +67,15 @@ export function gitLabProject(host: unknown, repository: unknown) {
 export function issueReference(value: unknown): IssueReference | null {
   const github = githubIssueReference(value)
   if (github || !value || typeof value !== 'object') return github
-  const candidate = value as Partial<GitLabIssueReference | ForgejoIssueReference>
+  const candidate = value as Partial<GitLabIssueReference | ForgejoIssueReference | AzureDevOpsIssueReference>
+  if (candidate.tracker === 'azure-devops') {
+    const [organization, projectName, extra] = typeof candidate.repository === 'string' ? candidate.repository.split('/') : []
+    const project = extra === undefined && azureDevOpsIssueProject(organization, projectName)
+    const number = candidate.number
+    return project && candidate.host === 'dev.azure.com' && typeof number === 'number'
+      && Number.isInteger(number) && number > 0 && number <= 2_147_483_647
+      ? { tracker: candidate.tracker, host: candidate.host, repository: project.repository, number } : null
+  }
   const project = gitLabProject(candidate.host, candidate.repository)
   const { tracker, number } = candidate
   return project && (tracker === 'gitlab' || (tracker === 'forgejo' && project.host !== 'github.com'))
@@ -64,6 +86,14 @@ export function issueReference(value: unknown): IssueReference | null {
 export function parseIssueUrl(value: string): IssueReference | null {
   const github = parseGitHubIssueUrl(value)
   if (github) return github
+  const azure = /^https:\/\/(?:dev\.azure\.com\/([^/?#]+)|([a-z\d-]+)\.visualstudio\.com)\/([^/?#]+)\/_workitems\/edit\/([1-9]\d*)$/iu.exec(value)
+  if (azure) {
+    try {
+      return issueReference({ tracker: 'azure-devops', host: 'dev.azure.com',
+        repository: (azure[1] ?? azure[2]) + '/' + decodeURIComponent(azure[3]!), number: Number(azure[4]) })
+    }
+    catch { return null }
+  }
   const match = /^https:\/\/([^/]+)\/(.+)\/-\/(?:issues|work_items)\/([1-9]\d*)$/iu.exec(value)
   return match ? issueReference({ tracker: 'gitlab', host: match[1], repository: match[2], number: Number(match[3]) }) : null
 }
@@ -80,6 +110,8 @@ export function issueRepositoryKey(issue: IssueReference): string {
 
 export function issueUrl(issue: IssueReference): string {
   if (issue.tracker === 'github') return githubIssueUrl(issue)
+  if (issue.tracker === 'azure-devops')
+    return 'https://dev.azure.com/' + issue.repository.split('/').map(encodeURIComponent).join('/') + '/_workitems/edit/' + issue.number
   return 'https://' + issue.host + '/' + issue.repository + (issue.tracker === 'gitlab' ? '/-/issues/' : '/issues/') + issue.number
 }
 

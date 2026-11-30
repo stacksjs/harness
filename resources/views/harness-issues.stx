@@ -215,7 +215,7 @@ function closeIssueFilters(event) {
   </header>
   @if(attentionCodecUrl)@include('../partials/harness-route-attention')@endif
   <div data-issue-columns data-detail="{{ hasDetail }}">
-    <section data-issue-list aria-label="GitHub issues">
+    <section data-issue-list aria-label="Issue list">
       <form action="/issues" method="get" data-issue-filters aria-label="Issue filters">
         @foreach(listSelectionFields as field)
           <input type="hidden" name="{{ field[0] }}" value="{{ field[1] }}">
@@ -383,7 +383,7 @@ function closeIssueFilters(event) {
         </div>
       @endif
       @if(!repositories.length)
-        @if(!failures.length)<p data-issue-empty>Trust a project with a GitHub, GitLab, or Forgejo remote to browse its issues.</p>@endif
+        @if(!failures.length)<p data-issue-empty>Trust a project with a GitHub, GitLab, Forgejo, or Azure DevOps remote to browse its issues.</p>@endif
       @elseif(!hasIncludedRepositories)
         <p data-issue-empty>Show at least one project or repository in Filters.</p>
       @elseif(rows.length)
@@ -581,7 +581,7 @@ function closeIssueFilters(event) {
             <h3 id="issue-comments" tabindex="-1">Activity@if(selected.commentTotal) ({{ selected.commentTotal }})@endif</h3>
             @if(olderActivityHref || olderCommentsHref)
               <nav data-issue-pages aria-label="Earlier activity">
-                @if(olderActivityHref)<a data-issue-button href="{{ olderActivityHref }}">Older activity</a>@endif
+                @if(olderActivityHref)<a data-issue-button href="{{ olderActivityHref }}">@if(selected.tracker === 'azure-devops')Load older comments@else Older activity@endif</a>@endif
                 @if(olderCommentsHref)<a data-issue-button href="{{ olderCommentsHref }}">Older comments</a>@endif
               </nav>
             @endif
@@ -605,7 +605,11 @@ function closeIssueFilters(event) {
                   <article id="issue-comment-{{ item.id }}" tabindex="-1">
                     <header>
                       <strong>{{ item.author || textForge + ' user' }}</strong>
-                      <a href="{{ item.url }}" target="_blank" rel="noreferrer" aria-label="View comment {{ item.id }} on {{ textForge }}">{{ item.dateLabel || 'View on ' + textForge }}</a>
+                      @if(item.url)
+                        <a href="{{ item.url }}" target="_blank" rel="noreferrer" aria-label="View comment {{ item.id }} on {{ textForge }}">{{ item.dateLabel || 'View on ' + textForge }}</a>
+                      @elseif(item.dateLabel)
+                        <span>{{ item.dateLabel }}</span>
+                      @endif
                     </header>
                     <div data-issue-markdown="{{ item.id }}" class="transcript-markdown"></div>
                     @if(item.reactions)
@@ -626,12 +630,17 @@ function closeIssueFilters(event) {
             @endif
             @if(newerActivityHref || newerCommentsHref)
               <nav data-issue-pages aria-label="Later activity">
-                @if(newerActivityHref)<a data-issue-button href="{{ newerActivityHref }}">Newer activity</a>@endif
+                @if(newerActivityHref)<a data-issue-button href="{{ newerActivityHref }}">@if(selected.tracker === 'azure-devops')Latest comments@else Newer activity@endif</a>@endif
                 @if(newerCommentsHref)<a data-issue-button href="{{ newerCommentsHref }}">Newer comments</a>@endif
               </nav>
             @endif
+            @if(selected.tracker === 'azure-devops')
+              <p class="text-neutral-600 text-sm dark:text-neutral-400">{{ commentBlocked }}</p>
+            @endif
           </section>
-          @include('../partials/harness-issue-comment-composer')
+          @if(selected.tracker !== 'azure-devops')
+            @include('../partials/harness-issue-comment-composer')
+          @endif
         @else
           <h2 id="issue-title">Issue unavailable</h2>
           <p role="status">{{ error }}</p>

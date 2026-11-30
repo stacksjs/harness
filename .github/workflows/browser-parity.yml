@@ -19,6 +19,7 @@ on:
       - 'scripts/drive-kiro.ts'
       - 'scripts/drive-pi.ts'
       - 'scripts/drive-issues.ts'
+      - 'scripts/drive-azure-issues.ts'
       - 'scripts/drive-thread-notifications.ts'
       - 'scripts/drive-workflows.ts'
       - 'scripts/drive-usage.ts'
@@ -42,6 +43,7 @@ on:
       - 'scripts/drive-kiro.ts'
       - 'scripts/drive-pi.ts'
       - 'scripts/drive-issues.ts'
+      - 'scripts/drive-azure-issues.ts'
       - 'scripts/drive-thread-notifications.ts'
       - 'scripts/drive-workflows.ts'
       - 'scripts/drive-usage.ts'
@@ -120,6 +122,9 @@ jobs:
       - run: bun --config=/dev/null scripts/drive-issues.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity
+      - run: bun --config=/dev/null scripts/drive-azure-issues.ts
+        env:
+          HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/azure-issues
       - run: bun --config=/dev/null scripts/drive-page.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity

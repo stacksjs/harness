@@ -8,6 +8,7 @@ import type { IssueCommentSubmission } from './issue-comment'
 import type { IssueTextSubmission } from './issue-text'
 import type { IssueMetadataEditor, IssueMetadataForm, IssueMetadataKind } from './issue-metadata'
 import type { IssueReactionForm } from './issue-reactions'
+import { listAzureDevOpsIssues, readAzureDevOpsIssue } from './azure-devops-issues'
 import { listForgejoIssues, readForgejoIssue } from './forgejo-issues'
 import { readForgejoIssueReactions } from './forgejo-issue-reactions'
 import { readGitLabIssueReactions } from './gitlab-issue-reactions'
@@ -87,7 +88,7 @@ function issueRow(value: unknown, repository: string) {
   }
 }
 
-const issueForge = { github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' } as const
+const issueForge = { 'azure-devops': 'Azure DevOps', github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' } as const
 
 function issueError(error: unknown, tracker: IssueRepository['tracker']): string {
   return error instanceof RepositoryPullRequestError ? error.message : issueForge[tracker] + ' did not respond. Try again.'
@@ -239,7 +240,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     sort: query.get('sort') === 'created' ? 'created' : 'updated',
     search: (query.get('q') || '').slice(0, 160).replace(/["\\\p{Cc}]/gu, ' ').trim(),
     involvement: involvement === 'assigned' || involvement === 'authored' || involvement === 'mentioned' ? involvement : '',
-    assignee: assignee === '@me' ? assignee : (login(username) || gitLabIssueUsername(username)),
+    assignee: assignee === '@me' || /^[\w.+-]+@[\w.-]+$/u.test(assignee) ? assignee : (login(username) || gitLabIssueUsername(username)),
     labels: [...labels.values()],
     page: Math.min(positiveInteger(query.get('page')) || 1, searchLimit / pageSize),
   }
@@ -265,6 +266,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
         return { ...issue, reactions: reactions.issue,
           activity: issue.activity.map(item => ({ ...item, reactions: reactions.comments.get(Number(item.id)) })) }
       })
+    : selection.tracker === 'azure-devops' ? readAzureDevOpsIssue(selection, number, activityBefore, signal)
     : selection.tracker === 'forgejo' ? readForgejoIssue(selection, number, requestedComments, signal, positiveInteger(query.get('commentFocus')))
       .then(async (issue) => {
         if (!issue.authority) return issue
@@ -289,10 +291,11 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   const targets = [...includedRepositories].flatMap(([key, repo]) =>
     !hidden.has(key) && (!repository || key === repository.key) ? [repo] : [])
   const findLabel = (query.get('findLabel') ?? '').slice(0, 100).replace(/\p{Cc}/gu, '').trim()
-  const lookup = findAssignee ? readRepositoryFilterChoices(targets, { kind: 'assignees', search: findAssignee }, signal)
-    : query.has('findLabels') && findLabel ? readRepositoryFilterChoices(targets, { kind: 'labels', search: findLabel }, signal) : null
+  const filterTargets = targets.filter(target => target.tracker !== 'azure-devops')
+  const lookup = findAssignee ? readRepositoryFilterChoices(filterTargets, { kind: 'assignees', search: findAssignee }, signal)
+    : query.has('findLabels') && findLabel ? readRepositoryFilterChoices(filterTargets, { kind: 'labels', search: findLabel }, signal) : null
   const rows: (NonNullable<ReturnType<typeof issueRow>> | Awaited<ReturnType<typeof listGitLabIssues>>['rows'][number]
-    | Awaited<ReturnType<typeof listForgejoIssues>>['rows'][number])[] = []
+    | Awaited<ReturnType<typeof listForgejoIssues>>['rows'][number] | Awaited<ReturnType<typeof listAzureDevOpsIssues>>['rows'][number])[] = []
   const discoveryFailures = new Set(projects.filter(project => !hiddenProjects.has(project.workspace.id))
     .flatMap(project => [...project.discoveryFailures]))
   const failures: { repository: string, reason: string }[] = [...discoveryFailures].map(tracker => ({
@@ -304,7 +307,8 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     signal.throwIfAborted()
     const batch = targets.slice(offset, offset + 4)
     const outcomes = await Promise.allSettled(batch.map(target => target.tracker === 'gitlab' ? listGitLabIssues(target, scope, signal)
-      : target.tracker === 'forgejo' ? listForgejoIssues(target, scope, signal) : repositoryIssues(target, scope, signal)))
+      : target.tracker === 'forgejo' ? listForgejoIssues(target, scope, signal)
+      : target.tracker === 'azure-devops' ? listAzureDevOpsIssues(target, scope, signal) : repositoryIssues(target, scope, signal)))
     outcomes.forEach((outcome, index) => {
       if (outcome.status === 'fulfilled') {
         rows.push(...outcome.value.rows)
@@ -450,7 +454,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     metadataDraft: selected && !statusEdit ? metadataSubmission?.draft : null,
     metadataMessage: statusEdit ? '' : metadataMessage,
     metadataUnavailable: Boolean(selected && editMetadata && !statusEdit && !metadataSubmission && !metadataEditor),
-    issueStatus: hostedAuthority?.status?.current ?? metadata?.status ?? (selected?.state === 'closed' ? 'Closed' : 'Open'),
+    issueStatus: hostedAuthority?.status?.current ?? metadata?.status ?? (selected?.tracker === 'azure-devops' ? selected.status : null) ?? (selected?.state === 'closed' ? 'Closed' : 'Open'),
     canChangeIssueStatus: Boolean(selected && (hostedAuthority?.status?.choices.length || metadata?.canChangeStatus)),
     forgejoStatusMenu: forgejoAuthority && !metadataSubmission?.draft ? hostedStatusEditor(forgejoAuthority.status, forgejoAuthority.statusScope) : null,
     statusEditor: selected && statusEdit ? metadataEditor : null,
@@ -464,7 +468,8 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     commentScope: commentSubmission?.result === 'pending' ? commentSubmission.scope : hostedAuthority?.commentScope ?? metadata?.commentScope ?? '',
     commentIntent: commentSubmission?.result === 'pending' ? commentSubmission.intent : crypto.randomUUID(),
     commentPending: commentSubmission?.result === 'pending',
-    commentBlocked: hostedAuthority?.commentBlocked ?? metadata?.commentBlocked ?? textForge + ' could not check commenting access.',
+    commentBlocked: selected?.tracker === 'azure-devops' ? 'Open this work item in Azure DevOps to comment.'
+      : hostedAuthority?.commentBlocked ?? metadata?.commentBlocked ?? textForge + ' could not check commenting access.',
     commentMessage: commentSubmission?.message
       ?? (selected && query.get('commentResult') === 'posted' ? 'Comment posted to ' + textForge + '.' : ''),
     metadataLabelsHref: selected ? href({ ...metadataFields, editMetadata: 'labels' }) : '',
@@ -490,7 +495,8 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     activityRows,
     issueReactions: selected?.reactions ?? null,
     olderActivityHref: selected?.olderActivity ? href({ ...selectedScope, activityBefore: selected.olderActivity }) + '#issue-comments' : '',
-    newerActivityHref: selected?.newerActivity ? href({ ...selectedScope, activityAfter: selected.newerActivity }) + '#issue-comments' : '',
+    newerActivityHref: selected?.newerActivity ? href({ ...selectedScope, activityAfter: selected.newerActivity }) + '#issue-comments'
+      : selected?.tracker === 'azure-devops' && activityBefore ? href(selectedScope) + '#issue-comments' : '',
     issueThreadAction: selected ? href(selectedScope).replace('/issues?', '/issues/threads?') : '',
     retryHref: href({
       ...(selectionUnavailable ? { selected: selectionName, issue: number } : selectedScope),
