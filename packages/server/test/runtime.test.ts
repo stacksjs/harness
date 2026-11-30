@@ -731,6 +731,13 @@ for await (const line of createInterface({ input: process.stdin })) {
           expect((await input(url, secondViewer, { type: 'key', key: 'Enter' })).status).toBe(404)
           expect((await input(url, viewer, { type: 'click', x: 2, y: 0 })).status).toBe(400)
           expect((await input(url, viewer, { type: 'key', key: 'Enter' })).status).toBe(204)
+          const pick = { type: 'element', x: 0.02, y: 0.02, frame: { width: 1024, height: 720 }, url: sites.owned }
+          expect((await input(url, secondViewer, pick)).status).toBe(404)
+          const picked = await input(url, viewer, pick)
+          expect(picked.status).toBe(200)
+          expect(picked.headers.get('content-type')).toBe('image/jpeg')
+          expect(JSON.parse(picked.headers.get('x-harness-preview-element')!)).toMatchObject({ tag: expect.any(String) })
+          await picked.arrayBuffer()
           const draftQuery = new URLSearchParams({ scope: `session:${sessionId}`, draft: 'a'.repeat(32), name: 'preview.txt' })
           const draftUrl = new URL('/composer-attachments?' + draftQuery, url)
           const publicOrigin = 'https://' + draftUrl.host

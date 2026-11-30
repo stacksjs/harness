@@ -15,6 +15,7 @@ export interface PreviewBrowserNavigation {
 }
 
 export type PreviewBrowserInput =
+  | { type: 'element', x: number, y: number, frame: PreviewBrowserSize, url: string }
   | { type: 'click', x: number, y: number, frame?: PreviewBrowserSize }
   | { type: 'scroll', x: number, y: number, dx: number, dy: number, frame?: PreviewBrowserSize }
   | { type: 'viewport', size?: PreviewBrowserSize }
@@ -59,6 +60,10 @@ export function parsePreviewBrowserInput(value: unknown): PreviewBrowserInput | 
     const point = { x, y, ...(dimensions && { frame: dimensions }) }
     if (type === 'click') return { type, ...point }
     if (scrollDistance(dx) && scrollDistance(dy)) return { type, ...point, dx, dy }
+  }
+  if (type === 'element' && proportion(x) && proportion(y) && typeof url === 'string' && url.length > 0 && url.length <= 4096) {
+    const dimensions = parsePreviewBrowserSize(frame)
+    if (dimensions) return { type, x, y, frame: dimensions, url }
   }
   if (type === 'navigate' && typeof url === 'string' && url.length > 0 && url.length <= 4096) return { type, url }
   if (type === 'history' && (direction === 'back' || direction === 'forward')) return { type, direction }

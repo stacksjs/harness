@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { Browser, BrowserContext, CDPSession, Page, Route } from 'playwright-core'
 import { isLoopbackHost } from './access'
+import { normalizePreviewElement } from './browser-preview'
 import type { PreviewBrowserInput, PreviewBrowserNavigation, PreviewBrowserSize } from './preview-browser-input'
+import { previewElementAt } from './preview-browser-element'
+import type { PreviewBrowserElement } from './preview-browser-element'
 import { openPreviewBrowserProxy } from './preview-browser-proxy'
 import { previewTunnelDestination } from './preview-tunnel'
 
@@ -30,7 +33,12 @@ interface Preview extends PreviewScope {
   lastFrame?: Uint8Array<ArrayBuffer>
   pendingFrame?: Promise<Uint8Array<ArrayBuffer>>
   inputPending?: boolean
-  pageChangePending?: Promise<void>
+  pageChangePending?: Promise<void | PreviewElementCapture>
+}
+
+interface PreviewElementCapture {
+  element: PreviewBrowserElement
+  image: Uint8Array<ArrayBuffer>
 }
 
 export class PreviewBrowserError extends Error {
@@ -214,7 +222,7 @@ export class PreviewBrowser {
     return entry.pendingFrame
   }
 
-  async interact(id: string, scope: PreviewScope, input: PreviewBrowserInput): Promise<void> {
+  async interact(id: string, scope: PreviewScope, input: PreviewBrowserInput): Promise<PreviewElementCapture | undefined> {
     const entry = this.scoped(id, scope)
     if (!entry?.page) throw new PreviewBrowserError(404, 'The preview session closed.')
     const changesPage = input.type === 'viewport' || input.type === 'navigate' || input.type === 'history' || input.type === 'reload'
@@ -256,6 +264,20 @@ export class PreviewBrowser {
         if (!viewport) throw new PreviewBrowserError(409, 'The host preview has no viewport.')
         if (input.frame && (input.frame.width !== viewport.width || input.frame.height !== viewport.height))
           throw new PreviewBrowserError(409, 'The preview changed size. Wait for the updated frame.')
+        if (input.type === 'element') {
+          if (page.url() !== input.url || !scopedPageUrl(input.url, entry.origin))
+            throw new PreviewBrowserError(409, 'The preview navigated. Choose an element on the current page.')
+          await entry.pendingFrame?.catch(() => {})
+          assertActive()
+          const selection = normalizePreviewElement(await page.evaluate(previewElementAt, { x: input.x, y: input.y }))
+          if (!selection) throw new PreviewBrowserError(404, 'No visible preview element was selected.')
+          const { label, ...bounds } = selection
+          const [tag, elementId] = label.split('#')
+          const image = new Uint8Array(await page.screenshot({ type: 'jpeg', quality: 85, timeout: 5000 }))
+          assertActive()
+          if (page.url() !== input.url) throw new PreviewBrowserError(409, 'The preview navigated. Choose an element on the current page.')
+          return { element: { ...bounds, tag: tag!, id: elementId }, image }
+        }
         const x = viewport.width * input.x
         const y = viewport.height * input.y
         if (input.type === 'click') await page.mouse.click(x, y)
@@ -276,9 +298,10 @@ export class PreviewBrowser {
     })
     try {
       const pending = Promise.race([deliver(), timeout])
-      if (changesPage) entry.pageChangePending = pending
-      await pending
+      if (changesPage || input.type === 'element') entry.pageChangePending = pending
+      const result = await pending
       entry.lastFrameAt = undefined
+      return result
     }
     catch (error) {
       if (error instanceof PreviewBrowserError) throw error

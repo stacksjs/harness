@@ -40,11 +40,13 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
       renderedLayout = searchParams.get('layout') ?? ''
       return new Response(changed ? 'red' : 'green')
     }
+    if (path === '/nested') return new Response('<!doctype html><button id="inside-frame" style="position:absolute;left:20px;top:24px">Choose</button>', { headers: { 'content-type': 'text/html' } })
     if (path === '/redirect') return Response.redirect(outside.url.href)
     if (path !== '/') return new Response(null, { status: 404 })
     documents++
     return new Response(`<!doctype html><html style="background:green"><body style="height:2300px">
-      <input aria-label="Fixture text" style="position:absolute;left:20px;top:40px">
+      <input id="preview-field" aria-label="Fixture text" style="position:absolute;left:20px;top:40px">
+      <iframe src="/nested" style="position:absolute;left:250px;top:220px;width:180px;height:100px;border:0"></iframe>
       <script>
       const entry = document.querySelector('input');
       entry.addEventListener('input', () => fetch('/typed?value=' + encodeURIComponent(entry.value)));
@@ -67,6 +69,14 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     await expect(browser.frame(id, { ...scope, deviceId: 'other' })).rejects.toMatchObject({ status: 404 })
     await expect(browser.frame(id, { ...scope, tokenHash: 'renewed' })).rejects.toMatchObject({ status: 404 })
     const point = { x: 40 / 1024, y: 50 / 720 }
+    const pick = { type: 'element', frame: { width: 1024, height: 720 }, url: site.url.href, ...point } as const
+    await expect(browser.interact(id, { ...scope, deviceId: 'other' }, pick)).rejects.toMatchObject({ status: 404 })
+    await expect(browser.interact(id, scope, { ...pick, url: new URL('/stale', site.url).href })).rejects.toMatchObject({ status: 409 })
+    const selection = await browser.interact(id, scope, pick)
+    expect(selection?.element).toMatchObject({ tag: 'input', id: 'preview-field', x: 20 / 1024, y: 40 / 720 })
+    expect([...selection!.image.slice(0, 2)]).toEqual([0xFF, 0xD8])
+    const nested = await browser.interact(id, scope, { ...pick, x: 280 / 1024, y: 250 / 720 })
+    expect(nested?.element).toMatchObject({ tag: 'button', id: 'inside-frame', x: 270 / 1024, y: 244 / 720 })
     await expect(browser.interact(id, { ...scope, deviceId: 'other' }, { type: 'click', ...point }))
       .rejects.toMatchObject({ status: 404 })
     await browser.interact(id, scope, { type: 'click', ...point })

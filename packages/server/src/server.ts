@@ -3180,8 +3180,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             if (!authorised()) return error(401, 'This device has lost access to the preview.')
             if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
             if (request.signal.aborted) return error(400, 'The preview input was cancelled.')
-            await previewBrowser.interact(id, scope, input)
+            const selection = await previewBrowser.interact(id, scope, input)
             if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
+            if (selection) return new Response(selection.image, { headers: {
+              ...headers, 'content-type': 'image/jpeg', 'x-harness-preview-element': JSON.stringify(selection.element),
+            } })
             return new Response(null, { status: 204, headers })
           }
           if (id && request.method === 'DELETE') {

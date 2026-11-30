@@ -1,8 +1,10 @@
+import { normalizePreviewElement } from './browser-preview'
 import { isPreviewBrowserKey } from './preview-browser-input'
 import type { PreviewBrowserInput, PreviewBrowserNavigation, PreviewBrowserSize } from './preview-browser-input'
 
 export type HostPreviewStatus = 'live' | 'reconnecting'
-export type SendPreviewInput = (input: PreviewBrowserInput, signal: AbortSignal) => Promise<void>
+type HostPreviewElement = { element: NonNullable<ReturnType<typeof normalizePreviewElement>>, image: Blob }
+export type SendPreviewInput = (input: PreviewBrowserInput, signal: AbortSignal) => Promise<HostPreviewElement | undefined>
 
 class HostPreviewRequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
@@ -10,14 +12,27 @@ class HostPreviewRequestError extends Error {
 
 const hostPreviewPath = (thread: number) => `/s/${thread}/preview-browser`
 
-export function hostPreviewPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number): { x: number, y: number, frame: PreviewBrowserSize } | undefined {
+function hostPreviewBox(canvas: HTMLCanvasElement) {
   const box = canvas.getBoundingClientRect()
   const scale = Math.min(box.width / canvas.width, box.height / canvas.height)
   if (!Number.isFinite(scale) || scale <= 0) return
   const width = canvas.width * scale
   const height = canvas.height * scale
-  const x = (clientX - box.left - (box.width - width) / 2) / width
-  const y = (clientY - box.top - (box.height - height) / 2) / height
+  return { left: box.left + (box.width - width) / 2, top: box.top + (box.height - height) / 2, width, height }
+}
+
+export function hostPreviewElementStyle(canvas: HTMLCanvasElement, area: HTMLElement): string | undefined {
+  const box = hostPreviewBox(canvas)
+  if (!box) return
+  const parent = area.getBoundingClientRect()
+  return `left:${box.left - parent.left}px;top:${box.top - parent.top}px;width:${box.width}px;height:${box.height}px`
+}
+
+export function hostPreviewPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number): { x: number, y: number, frame: PreviewBrowserSize } | undefined {
+  const box = hostPreviewBox(canvas)
+  if (!box) return
+  const x = (clientX - box.left) / box.width
+  const y = (clientY - box.top) / box.height
   if (x >= 0 && x < 1 && y >= 0 && y < 1) return { x, y, frame: { width: canvas.width, height: canvas.height } }
 }
 
@@ -93,12 +108,19 @@ export async function followHostPreview(
         queued++
         const send = chain.then(async () => {
           requestSignal.throwIfAborted()
-          await requireResponse(await fetch(target, {
+          const response = await requireResponse(await fetch(target, {
             method: 'PATCH', headers: { 'content-type': 'application/json' },
             body: JSON.stringify(input), signal: AbortSignal.any([requestSignal, AbortSignal.timeout(9000)]),
           }), 'Could not send preview input.')
+          if (input.type === 'element') {
+            const bounds = response.headers.get('x-harness-preview-element')
+            const element = bounds && normalizePreviewElement(JSON.parse(bounds))
+            if (!element || response.headers.get('content-type') !== 'image/jpeg')
+              throw new Error('Could not read the selected preview element.')
+            return { element, image: await response.blob() }
+          }
         }).finally(() => { queued-- })
-        chain = send.catch(() => {})
+        chain = send.then(() => {}, () => {})
         return send
       })
     }

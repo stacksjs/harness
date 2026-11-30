@@ -5178,6 +5178,7 @@ defineClientPayload({
       previewElementPicking.set(false)
       return
     }
+    if (hostPreviewSelected()) stopHostPreviewControl()
     previewError.set('')
     previewElementCursor.set({ x: 0.5, y: 0.5 })
     previewElementPicking.set(true)
@@ -5203,15 +5204,27 @@ defineClientPayload({
     })
   }
 
+  function previewElementOverlayStyle() {
+    if (!hostPreviewSelected()) return previewViewport() ? previewHandleStyle() : null
+    const canvas = hostPreviewCanvas.current
+    const area = previewDocuments.current
+    if (canvas && area && previewArea().width) return browserPreviewTools()?.hostPreviewElementStyle(canvas, area)
+  }
+
   function pickPreviewElement(event) {
     if (event.detail) movePreviewElementCursor(event)
     const point = previewElementCursor()
+    if (hostPreviewSelected()) {
+      void attachBrowserPreview('element', event, point)
+      return
+    }
     const rect = browserPreviewTools()?.previewEmbeddedPoint(event.currentTarget, point.x, point.y)
     if (rect) void attachBrowserPreview('element', event, rect)
   }
 
   function discardHostPreviewCapture() {
     cancelPreviewRecording()
+    cancelPreviewElementPick()
     browserPreviewCaptureGeneration++
     browserPreviewCapturing.set(false)
     if (browserPreviewCrop()?.host) browserPreviewCropDialog.current?.close()
@@ -5226,7 +5239,8 @@ defineClientPayload({
     const url = shownPreviewUrl()
     if (activePreviewRecording || previewResize || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
     if (hostPreviewSelected()) {
-      if (mode === 'element' || !host || !canvas || !previewStillCaptureReady()) return
+      if (!host || !canvas || hostPreviewPhase() !== 'live' || hostPreviewResizing() || hostPreviewNavigating()) return
+      if (mode === 'element' ? !previewElementPicking() : !previewStillCaptureReady()) return
     }
     else if (!platform?.captureWebView) return
     const generation = ++browserPreviewCaptureGeneration
@@ -5241,17 +5255,25 @@ defineClientPayload({
         && activePreviewTab()?.id === tab.id && shownPreviewUrl() === url
         && (host ? hostPreviewRequest === host && hostPreviewPhase() === 'live' : !hostPreviewSelected())
       let selectedElement = null
+      let selectedImage = null
       if (mode === 'element') {
         await nextTick()
         if (!currentPreview()) return
-        selectedElement = browserPreviewTools().normalizePreviewElement(await platform.pickEmbeddedElement(point))
+        if (host && canvas) {
+          const selection = await sendHostPreviewInput?.({
+            type: 'element', ...point, frame: { width: canvas.width, height: canvas.height }, url,
+          }, host.signal)
+          selectedElement = selection?.element
+          selectedImage = selection?.image
+        }
+        else selectedElement = browserPreviewTools().normalizePreviewElement(await platform.pickEmbeddedElement(point))
         if (!selectedElement) throw new Error('No visible preview element was selected.')
         if (!currentPreview()) return
       }
       const tools = browserPreviewTools()
-      const screenshot = canvas
+      const screenshot = selectedImage ?? (canvas
         ? await tools.captureHostPreview(canvas)
-        : await tools.captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect), mode !== 'capture' && mode !== 'crop')
+        : await tools.captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect), mode !== 'capture' && mode !== 'crop'))
       if (!currentPreview()) return
       if (mode !== 'capture') {
         const dialog = browserPreviewCropDialog.current

@@ -268,7 +268,7 @@ export function navigatePreviewTab(tab: PreviewTab, url: string): PreviewTab {
   return { ...tab, history, index: history.length - 1 }
 }
 
-interface PreviewCaptureRectangle {
+export interface PreviewCaptureRectangle {
   x: number
   y: number
   width: number
