@@ -10,7 +10,12 @@ export interface ComposerDraftFile {
   name: string
   size: number
   image?: boolean
-  status: 'uploading' | 'ready' | 'failed'
+  /**
+   * `queued` is an upload the host could not be reached for. The file is
+   * still held in memory, so it goes up when the connection returns rather
+   * than asking the person to attach it again.
+   */
+  status: 'uploading' | 'ready' | 'failed' | 'queued'
   error?: string
 }
 
@@ -34,6 +39,7 @@ function attachmentUrl(upload: UploadSource, id = '', name = ''): string {
 
 export function composerFileStatus(file: ComposerDraftFile): string {
   if (file.status === 'uploading') return 'Uploading…'
+  if (file.status === 'queued') return 'Waiting for the host…'
   if (file.status === 'failed') return file.error || 'Upload failed.'
   if (file.size < 1024) return file.size + ' B'
   if (file.size < 1024 * 1024) return Math.round(file.size / 1024) + ' KiB'
@@ -63,12 +69,22 @@ export function createComposerFileActions(options: ComposerFileOptions) {
       return true
     }
     update({ status: 'uploading', error: '' })
+    let response: Response
     try {
-      const response = await fetch(attachmentUrl(target, '', source.name), {
+      response = await fetch(attachmentUrl(target, '', source.name), {
         method: 'POST',
         body: source,
         headers: { 'Content-Type': source.type || 'application/octet-stream' },
       })
+    }
+    catch {
+      // No answer at all, which is the host being away rather than the host
+      // refusing the file. A queued message is held for the same reason, so
+      // its attachments wait with it instead of being lost.
+      update({ status: 'queued', error: '' })
+      return
+    }
+    try {
       const file = await response.json().catch(() => null) as (Pick<ComposerAttachment, 'id' | 'name' | 'size' | 'image'> & { error?: string }) | null
       if (!response.ok || !file?.id) throw new Error(file?.error || 'Upload failed. Try again.')
       if (!update({ ...file, status: 'ready' })) removeUploaded(target, file.id)
@@ -128,6 +144,11 @@ export function createComposerFileActions(options: ComposerFileOptions) {
       add(incoming)
     },
     retry: sendFile,
+    /** Every file that was waiting for the host, now that it is back. */
+    async retryPending(): Promise<void> {
+      const waiting = files().filter(file => file.status === 'queued' && sources.has(file.key))
+      await Promise.all(waiting.map(file => sendFile(file.key)))
+    },
     remove(key: string) {
       if (inputBlocked()) return
       const target = upload()
