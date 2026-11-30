@@ -14,7 +14,8 @@
     <button type="button" class="harness-icon-button" aria-label="New browser tab" title="New tab" :disabled="!browserPreviewTools() || browserPreviewTabs().length >= browserPreviewTools().MAX_PREVIEW_TABS" @click="addPreviewTab">
       <span class="size-4 i-hugeicons-add-01" aria-hidden="true"></span>
     </button>
-    <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview" class="px-2 min-h-9 text-xs" aria-label="Attach preview capture" title="Attach preview capture">Capture</button>
+    <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview(false, $event)" class="px-2 min-h-9 text-xs" aria-label="Attach preview capture" title="Attach preview capture">Capture</button>
+    <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview(true, $event)" class="px-2 min-h-9 text-xs" aria-label="Crop preview capture" title="Crop preview capture">Crop</button>
     <button type="button" class="harness-icon-button" aria-label="Close browser pane" title="Close browser" @click="closeBrowserPreview()">
       <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
     </button>
@@ -74,4 +75,27 @@
       </div>
     </template>
   </div>
+  <dialog ref="browserPreviewCropDialogBox" aria-labelledby="preview-crop-title" @close="finishBrowserPreviewCrop" class="m-auto w-[min(92vw,50rem)] max-h-[90vh] overflow-auto bg-white text-neutral-900 rounded-xl border border-black/15 shadow-xl backdrop:bg-black/40 dark:bg-neutral-900 dark:text-neutral-100 dark:border-white/20">
+    <form @submit.prevent="attachCroppedBrowserPreview" class="grid gap-3 p-4">
+      <div>
+        <h2 id="preview-crop-title" class="font-semibold text-sm">Crop preview capture</h2>
+        <p class="mt-1 text-xs text-neutral-600 dark:text-neutral-400">Drag over the image or enter the area in pixels.</p>
+      </div>
+      <div data-preview-crop-surface class="relative mx-auto w-fit max-w-full overflow-hidden rounded-md touch-none select-none" @pointerdown="startPreviewCropDrag" @pointermove="movePreviewCropDrag" @pointerup="finishPreviewCropDrag" @pointercancel="cancelPreviewCropDrag" @lostpointercapture="cancelPreviewCropDrag">
+        <img ref="browserPreviewCropImageBox" :src="browserPreviewCrop()?.url || null" @load="initializeBrowserPreviewCrop" @error="browserPreviewCropError.set('Could not load the captured image.')" alt="Preview image to crop" draggable="false" class="block max-w-full max-h-[46vh]">
+        <div hidden :hidden="!browserPreviewCrop()?.rect" :style="previewCropSelectionStyle()" aria-hidden="true" class="absolute border-2 border-white shadow-[0_0_0_100vmax_rgba(0,0,0,.52)] pointer-events-none"></div>
+      </div>
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Crop dimensions" role="group">
+        <label class="grid gap-1 text-xs">Left<input type="number" min="0" step="1" :value="browserPreviewCrop()?.rect?.x || 0" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy()" @change="updatePreviewCropField('x', $event)" class="px-2 w-full min-w-0 min-h-11 border border-black/15 bg-white text-neutral-900 rounded-md sm:min-h-9 dark:bg-neutral-800 dark:text-neutral-100 dark:border-white/20"></label>
+        <label class="grid gap-1 text-xs">Top<input type="number" min="0" step="1" :value="browserPreviewCrop()?.rect?.y || 0" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy()" @change="updatePreviewCropField('y', $event)" class="px-2 w-full min-w-0 min-h-11 border border-black/15 bg-white text-neutral-900 rounded-md sm:min-h-9 dark:bg-neutral-800 dark:text-neutral-100 dark:border-white/20"></label>
+        <label class="grid gap-1 text-xs">Width<input type="number" min="1" step="1" :value="browserPreviewCrop()?.rect?.width || 1" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy()" @change="updatePreviewCropField('width', $event)" class="px-2 w-full min-w-0 min-h-11 border border-black/15 bg-white text-neutral-900 rounded-md sm:min-h-9 dark:bg-neutral-800 dark:text-neutral-100 dark:border-white/20"></label>
+        <label class="grid gap-1 text-xs">Height<input type="number" min="1" step="1" :value="browserPreviewCrop()?.rect?.height || 1" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy()" @change="updatePreviewCropField('height', $event)" class="px-2 w-full min-w-0 min-h-11 border border-black/15 bg-white text-neutral-900 rounded-md sm:min-h-9 dark:bg-neutral-800 dark:text-neutral-100 dark:border-white/20"></label>
+      </div>
+      <p role="alert" hidden :hidden="!browserPreviewCropError()" :text="browserPreviewCropError()" class="text-xs text-red-700 dark:text-red-300"></p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <button type="button" @click="browserPreviewCropDialog.current?.close()" class="px-3 min-h-11 text-xs rounded-md sm:min-h-9">Cancel</button>
+        <button type="submit" :disabled="!browserPreviewCrop()?.rect || browserPreviewCropBusy() || Boolean(browserPreviewCropError())" class="px-3 min-h-11 text-xs bg-neutral-900 text-white rounded-md disabled:opacity-50 sm:min-h-9 dark:bg-white dark:text-neutral-900">Attach crop</button>
+      </div>
+    </form>
+  </dialog>
 </section>

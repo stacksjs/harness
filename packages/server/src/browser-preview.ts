@@ -114,6 +114,47 @@ export async function captureBrowserPreview(pane: HTMLElement, tabId: number, ca
   return new File([blob], 'browser-preview.png', { type: 'image/png' })
 }
 
+type PreviewPoint = Pick<PreviewCaptureRectangle, 'x' | 'y'>
+
+export function previewCropPoint(rect: Pick<DOMRectReadOnly, 'left' | 'top' | 'width' | 'height'>, clientX: number, clientY: number, width: number, height: number): PreviewPoint | null {
+  if (rect.width <= 0 || rect.height <= 0) return null
+  return {
+    x: Math.round(Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) * width),
+    y: Math.round(Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)) * height),
+  }
+}
+
+export function previewCropFromPoints(start: PreviewPoint, end: PreviewPoint): PreviewCaptureRectangle {
+  return {
+    x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+    width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y),
+  }
+}
+
+export function clipPreviewCrop(rect: PreviewCaptureRectangle, width: number, height: number): PreviewCaptureRectangle | null {
+  if (!Object.values(rect).every(Number.isFinite)) return null
+  const left = Math.max(0, Math.round(rect.x))
+  const top = Math.max(0, Math.round(rect.y))
+  const right = Math.min(width, Math.round(rect.x + rect.width))
+  const bottom = Math.min(height, Math.round(rect.y + rect.height))
+  if (right <= left || bottom <= top) return null
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+export async function cropBrowserPreview(image: HTMLImageElement, selection: PreviewCaptureRectangle): Promise<File> {
+  const rect = clipPreviewCrop(selection, image.naturalWidth, image.naturalHeight)
+  if (!rect) throw new Error('Select an area of the preview first.')
+  const canvas = image.ownerDocument.createElement('canvas')
+  canvas.width = rect.width
+  canvas.height = rect.height
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Image cropping is unavailable.')
+  context.drawImage(image, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height)
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+  if (!blob) throw new Error('The cropped image could not be encoded.')
+  return new File([blob], 'browser-preview.png', { type: 'image/png' })
+}
+
 export function reloadPreviewFrame(pane: HTMLElement | null, id: number): void {
   const frame = pane?.querySelector<HTMLIFrameElement>(`iframe[data-preview-frame="${id}"]`)
   if (frame) frame.src = frame.src

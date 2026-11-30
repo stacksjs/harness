@@ -3225,7 +3225,17 @@ defineClientPayload({
   const browserPreviewCapturing = state(false)
   const browserPreviewCaptureStatus = state('')
   let browserPreviewCaptureGeneration = 0
-  onDestroy(() => { browserPreviewCaptureGeneration++ })
+  const browserPreviewCrop = state(null)
+  const browserPreviewCropDialog = useRef('browserPreviewCropDialogBox')
+  const browserPreviewCropImage = useRef('browserPreviewCropImageBox')
+  const browserPreviewCropError = state('')
+  const browserPreviewCropBusy = state(false)
+  let browserPreviewCropTrigger = null
+  let previewCropDrag = null
+  onDestroy(() => {
+    browserPreviewCaptureGeneration++
+    releaseBrowserPreviewCrop()
+  })
   const storedBrowserPreview = useLocalStorage(`harness.browser-preview.v1:${activeProfile || 0}:${promptScope}`, null, { listenToStorageChanges: false })
   const browserPreview = state(null)
   const browserPreviewTabs = derived(() => browserPreview()?.tabs || [])
@@ -4345,31 +4355,44 @@ defineClientPayload({
     setBrowserPreview(browserPreviewTabs().map(entry => entry.id === tab.id ? { ...tab, index: tab.index + direction } : entry), tab.id)
   }
 
-  async function attachBrowserPreview() {
+  function addPreviewAttachment(screenshot) {
+    const actions = composerFileActions()
+    if (!actions || threadNavigation().archivedAt || startPending() || editingFollowUp())
+      throw new Error('This composer cannot accept files right now.')
+    const count = composerFiles().length
+    actions.add([screenshot])
+    if (composerFiles().length === count)
+      throw new Error(composerFilesError() || 'The capture could not be attached to the draft.')
+    if (wideWorkspace()) browserPreviewCaptureStatus.set('Capture added to draft.')
+    else {
+      closeBrowserPreview(false)
+      void nextTick(() => promptRef.current?.focus())
+    }
+  }
+
+  async function attachBrowserPreview(crop = false, event) {
     const platform = desktop()?.screenCapture
     const tab = activePreviewTab()
     const pane = browserPreviewPane.current
-    const actions = composerFileActions()
     const url = activePreviewUrl()
-    if (!platform?.captureWebView || !tab || !pane || !actions || !url || browserPreviewCapturing()) return
+    if (!platform?.captureWebView || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
     const generation = ++browserPreviewCaptureGeneration
+    const trigger = event?.currentTarget
     previewError.set('')
     browserPreviewCaptureStatus.set('')
     browserPreviewCapturing.set(true)
     try {
       const screenshot = await browserPreviewTools().captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect))
       if (generation !== browserPreviewCaptureGeneration || !browserPreviewOpen() || activePreviewTab()?.id !== tab.id || activePreviewUrl() !== url) return
-      if (threadNavigation().archivedAt || startPending() || editingFollowUp())
-        throw new Error('This composer cannot accept files right now.')
-      const count = composerFiles().length
-      actions.add([screenshot])
-      if (composerFiles().length === count)
-        throw new Error(composerFilesError() || 'The capture could not be attached to the draft.')
-      if (wideWorkspace()) browserPreviewCaptureStatus.set('Capture added to draft.')
-      else {
-        closeBrowserPreview(false)
-        void nextTick(() => promptRef.current?.focus())
+      if (crop === true) {
+        const dialog = browserPreviewCropDialog.current
+        if (!dialog) throw new Error('The crop editor is unavailable.')
+        browserPreviewCropTrigger = trigger
+        browserPreviewCropError.set('')
+        browserPreviewCrop.set({ url: URL.createObjectURL(screenshot), width: 0, height: 0, rect: null })
+        dialog.showModal()
       }
+      else addPreviewAttachment(screenshot)
     }
     catch (error) {
       if (generation === browserPreviewCaptureGeneration)
@@ -4377,6 +4400,111 @@ defineClientPayload({
     }
     finally {
       if (generation === browserPreviewCaptureGeneration) browserPreviewCapturing.set(false)
+    }
+  }
+
+  function initializeBrowserPreviewCrop(event) {
+    const crop = browserPreviewCrop()
+    const image = event.currentTarget
+    if (crop && image.naturalWidth && image.naturalHeight) {
+      browserPreviewCrop.set({
+        ...crop, width: image.naturalWidth, height: image.naturalHeight,
+        rect: { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight },
+      })
+    }
+  }
+
+  function releaseBrowserPreviewCrop() {
+    const crop = browserPreviewCrop()
+    if (crop) URL.revokeObjectURL(crop.url)
+    browserPreviewCrop.set(null)
+    browserPreviewCropError.set('')
+    browserPreviewCropBusy.set(false)
+    previewCropDrag = null
+  }
+
+  function finishBrowserPreviewCrop() {
+    releaseBrowserPreviewCrop()
+    browserPreviewCropTrigger?.focus({ preventScroll: true })
+    browserPreviewCropTrigger = null
+  }
+
+  function updatePreviewCropField(field, event) {
+    const crop = browserPreviewCrop()
+    if (!crop?.rect) return
+    const rect = browserPreviewTools().clipPreviewCrop(
+      { ...crop.rect, [field]: event.currentTarget.valueAsNumber }, crop.width, crop.height,
+    )
+    if (!rect) {
+      browserPreviewCropError.set('Enter an area within the image.')
+      return
+    }
+    browserPreviewCropError.set('')
+    browserPreviewCrop.set({ ...crop, rect })
+  }
+
+  function previewCropPointer(event) {
+    const crop = browserPreviewCrop()
+    const image = browserPreviewCropImage.current
+    if (!crop?.width || !image) return null
+    return browserPreviewTools().previewCropPoint(image.getBoundingClientRect(), event.clientX, event.clientY, crop.width, crop.height)
+  }
+
+  function startPreviewCropDrag(event) {
+    if (event.button !== 0 || browserPreviewCropBusy()) return
+    const point = previewCropPointer(event)
+    if (!point) return
+    previewCropDrag = { pointerId: event.pointerId, point }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function movePreviewCropDrag(event) {
+    if (previewCropDrag?.pointerId !== event.pointerId) return
+    const point = previewCropPointer(event)
+    const crop = browserPreviewCrop()
+    if (!point || !crop) return
+    const rect = browserPreviewTools().previewCropFromPoints(previewCropDrag.point, point)
+    if (!rect.width || !rect.height) return
+    browserPreviewCropError.set('')
+    browserPreviewCrop.set({ ...crop, rect })
+  }
+
+  function finishPreviewCropDrag(event) {
+    if (previewCropDrag?.pointerId !== event.pointerId) return
+    movePreviewCropDrag(event)
+    cancelPreviewCropDrag(event)
+  }
+
+  function cancelPreviewCropDrag(event) {
+    if (previewCropDrag?.pointerId === event.pointerId) previewCropDrag = null
+  }
+
+  function previewCropSelectionStyle() {
+    const crop = browserPreviewCrop()
+    if (!crop?.rect) return ''
+    const { x, y, width, height } = crop.rect
+    return `left:${100 * x / crop.width}%;top:${100 * y / crop.height}%;width:${100 * width / crop.width}%;height:${100 * height / crop.height}%`
+  }
+
+  async function attachCroppedBrowserPreview() {
+    const crop = browserPreviewCrop()
+    const image = browserPreviewCropImage.current
+    const dialog = browserPreviewCropDialog.current
+    if (!crop?.rect || !image || !dialog?.open || browserPreviewCropBusy() || browserPreviewCropError()) return
+    browserPreviewCropBusy.set(true)
+    browserPreviewCropError.set('')
+    try {
+      const result = await browserPreviewTools().cropBrowserPreview(image, crop.rect)
+      if (!dialog.open || browserPreviewCrop()?.url !== crop.url) return
+      addPreviewAttachment(result)
+      dialog.close()
+    }
+    catch (error) {
+      if (browserPreviewCrop()?.url === crop.url)
+        browserPreviewCropError.set(error.message || 'Could not attach the cropped preview.')
+    }
+    finally {
+      if (browserPreviewCrop()?.url === crop.url) browserPreviewCropBusy.set(false)
     }
   }
 
@@ -9955,7 +10083,7 @@ defineClientPayload({
       captureKeybinding(event)
       return
     }
-    if (event.defaultPrevented || permissionDialog.current?.open) return
+    if (event.defaultPrevented || permissionDialog.current?.open || browserPreviewCropDialog.current?.open) return
     if (repositoryPullRequestDialog.current?.open) {
       if (event.key === 'Escape') {
         event.preventDefault()

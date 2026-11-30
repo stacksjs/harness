@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, navigatePreviewTab, previewAddress, previewCaptureRectangle, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, clipPreviewCrop, navigatePreviewTab, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -16,6 +16,17 @@ describe('workspace browser addresses', () => {
       .toEqual({ x: 0.5, y: 1 / 6, width: 0.5, height: 5 / 6 })
     expect(previewCaptureRectangle({ left: 1001, top: 100, right: 1050, bottom: 200 }, 1000, 600)).toBeNull()
     expect(previewCaptureRectangle({ left: 0, top: 0, right: 1, bottom: 1 }, 0, 0)).toBeNull()
+  })
+
+  it('maps a reverse drag from the scaled preview to capture pixels', () => {
+    const placement = { left: 20, top: 10, width: 300, height: 200 }
+    const from = previewCropPoint(placement, 260, 170, 1200, 800)!
+    const to = previewCropPoint(placement, -15, 70, 1200, 800)!
+    expect(previewCropFromPoints(from, to)).toEqual({ x: 0, y: 240, width: 960, height: 400 })
+    expect(clipPreviewCrop({ x: 1190, y: 0, width: 50, height: 200 }, 1200, 800))
+      .toEqual({ x: 1190, y: 0, width: 10, height: 200 })
+    expect(clipPreviewCrop({ x: -50, y: -40, width: 10, height: 20 }, 1200, 800)).toBeNull()
+    expect(clipPreviewCrop({ x: Number.NaN, y: 0, width: 20, height: 20 }, 1200, 800)).toBeNull()
   })
 
   it('uses HTTP for bare loopback addresses and HTTPS for web addresses', () => {
