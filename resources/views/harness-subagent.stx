@@ -36,6 +36,16 @@ defineClientPayload({ childCodecUrl })
       @if(view.summaryHtml)
         <p class="mb-0 mt-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{!! view.summaryHtml !!}</p>
       @endif
+      @if(view.stopError)
+        <p role="alert" class="mt-3 text-red-700 text-sm dark:text-red-300">{{ view.stopError }}</p>
+      @endif
+      @if(view.stopPending)
+        <p role="status" class="mt-3 text-neutral-600 text-sm dark:text-neutral-300">Stop requested. Refresh to check the outcome.</p>
+      @elseif(view.stopHref)
+        <form method="post" action="{{ view.stopHref }}" class="mt-3">
+          <button type="submit" class="inline-flex items-center px-3 min-h-11 text-sm hover:bg-black/5 dark:hover:bg-white/10 border border-black/15 rounded-lg dark:border-white/20">Stop subagent</button>
+        </form>
+      @endif
     </header>
 
     @if(view.activity.length)

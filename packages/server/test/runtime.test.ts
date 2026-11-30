@@ -302,6 +302,8 @@ it('persists late child activity after the root result and rejects it after the 
   const task = { taskId: 'background-worker', providerSessionId: 'claude-background-fixture' }
   let report: StartTurnInput['onBackgroundSubagent']
   let observing = false
+  let stopRequested = false
+  let stopAttempts = 0
   const driver: Driver = {
     kind: 'claude',
     async probe() { return { status: 'ready' } },
@@ -318,6 +320,13 @@ it('persists late child activity after the root result and rejects it after the 
           yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
         },
         hasBackgroundSubagents: () => observing,
+        subagentStopState: () => observing ? stopRequested ? 'requested' : 'available' : undefined,
+        async stopSubagent(launch) {
+          expect(launch).toEqual({ ...task, parentCallId: 'launch' })
+          stopAttempts++
+          stopRequested = true
+          return true
+        },
         async respondApproval() {},
         async interrupt() {},
         async stop() {},
@@ -326,7 +335,9 @@ it('persists late child activity after the root result and rejects it after the 
   }
   harness = await serve({ port: 0, databasePath, resolveDriver: () => driver })
   const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+  const previousCwd = process.cwd()
   try {
+    process.chdir(join(import.meta.dir, '../../..'))
     const { sessionId } = await bootstrap(client)
     const send = (id: string, text: string) => client.send({ t: 'dispatch', envelope: {
       id, at: 5, command: { type: 'session.turn.start', sessionId, text },
@@ -341,6 +352,17 @@ it('persists late child activity after the root result and rejects it after the 
       expect(response.status).toBe(200)
       return response.text()
     }
+    const stop = (origin = new URL(child).origin, launch = 'launch') => fetch(
+      child + '?' + new URLSearchParams({ turn: String(root.turnId), launch }),
+      { method: 'POST', headers: { origin }, redirect: 'manual' },
+    )
+    expect(await childPage()).toContain('Stop subagent')
+    expect((await stop('https://example.com')).status).toBe(403)
+    expect((await stop(undefined, 'previous-launch')).status).toBe(409)
+    expect(stopAttempts).toBe(0)
+    expect((await stop()).status).toBe(303)
+    expect(stopAttempts).toBe(1)
+    expect(await childPage()).toContain('Stop requested.')
     expect(await childPage()).toMatch(/>Running<\/span>/)
     observing = false
     expect(await childPage()).toMatch(/>Result unavailable<\/span>/)
@@ -350,18 +372,25 @@ it('persists late child activity after the root result and rejects it after the 
     expect(await report?.('wrong-native-session', { type: 'subagent-delta', parentCallId: 'launch', text: 'Foreign reply' })).toBe(false)
     expect(await report?.(task.providerSessionId, { type: 'subagent-delta', parentCallId: 'launch', text: 'Late child reply' })).toBe(true)
     expect(await report?.(task.providerSessionId, {
-      type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Read after root' },
+      type: 'subagent-update', update: { ...task, kind: 'changed', status: 'stopped', summary: 'Read after root' },
     })).toBe(true)
     expect(await client.waitFor('subagent.delta', 25_000)).toMatchObject({ turnId: root.turnId, text: 'Late child reply' })
-    expect(await client.waitFor('subagent.updated', 25_000, p => p.subagent.status === 'completed')).toMatchObject({ turnId: root.turnId })
+    expect(await client.waitFor('subagent.updated', 25_000, p => p.subagent.status === 'stopped')).toMatchObject({ turnId: root.turnId })
 
+    expect(await childPage()).toMatch(/>Stopped<\/p>/)
+    expect(await childPage()).not.toContain('Stop requested.')
+    expect((await stop()).status).toBe(409)
+    expect(stopAttempts).toBe(1)
     send('another-foreground', 'New prompt')
     expect(await client.waitFor('turn.completed', 25_000, p => p.turnId !== root.turnId)).toBeTruthy()
     expect(await report?.(task.providerSessionId, { type: 'subagent-delta', parentCallId: 'launch', text: 'Stale child reply' })).toBe(false)
     expect(harness.engine.current.sessions.get(sessionId)?.turns[0]?.subagentReplies)
       .toEqual([{ parentCallId: 'launch', text: 'Late child reply' }])
   }
-  finally { client.close() }
+  finally {
+    process.chdir(previousCwd)
+    client.close()
+  }
 }, 120_000)
 
 describe('thread permission policy', () => {

@@ -266,7 +266,10 @@ it('verifies Claude rewind and restart continuation in the selected account', as
 it('ends the foreground turn while Claude continues to report a tracked child', async () => {
   const release = Promise.withResolvers<void>()
   const childClosed = Promise.withResolvers<void>()
+  const stopCalls: string[] = []
+  const stopReady = Promise.withResolvers<void>()
   const task = { type: 'system', task_id: 'task-1', session_id: 'sess_abc', tool_use_id: 'launch-worker' }
+  const sibling = { ...task, task_id: 'task-2', tool_use_id: 'launch-sibling' }
   const instance = new ClaudeInstance({ workspacePath: tmpdir() }, ({ prompt }) => {
     expect(typeof prompt).not.toBe('string')
     return {
@@ -275,8 +278,11 @@ it('ends the foreground turn while Claude continues to report a tracked child', 
         expect(await input.next()).toMatchObject({ value: { message: { content: 'Start a worker' } } })
         const inputClosed = input.next()
         yield { ...task, subtype: 'task_started', task_type: 'local_agent', description: 'Check notes' }
+        yield { ...sibling, subtype: 'task_started', task_type: 'local_agent', description: 'Check sibling' }
         yield streamDelta('Root finished')
         yield successResult(0)
+        await stopReady.promise
+        yield { ...sibling, subtype: 'task_notification', status: 'stopped', summary: 'Sibling stopped' }
         await release.promise
         yield { ...assistantWithToolUse('read-notes', 'Read', {}), parent_tool_use_id: 'launch-worker' }
         yield { ...toolResult('read-notes', false), parent_tool_use_id: 'launch-worker' }
@@ -286,6 +292,11 @@ it('ends the foreground turn while Claude continues to report a tracked child', 
         }
         yield { ...task, subtype: 'task_notification', status: 'completed', summary: 'Notes checked' }
         void inputClosed
+      },
+      async stopTask(taskId: string) {
+        stopCalls.push(taskId)
+        if (stopCalls.length === 1) throw new Error('Claude could not stop the task')
+        await stopReady.promise
       },
       close() { childClosed.resolve() },
     } as unknown as Query
@@ -302,15 +313,30 @@ it('ends the foreground turn while Claude continues to report a tracked child', 
         return true
       },
     })) foreground.push(event)
-    expect(foreground.map(event => event.type)).toEqual(['session-bound', 'subagent-update', 'assistant-delta', 'turn-complete'])
+    expect(foreground.map(event => event.type)).toEqual(['session-bound', 'subagent-update', 'subagent-update', 'assistant-delta', 'turn-complete'])
     expect(late).toEqual([])
     expect(instance.hasBackgroundSubagents()).toBe(true)
     expect(settled).toBe(0)
+    const launch = { taskId: 'task-2', parentCallId: 'launch-sibling', providerSessionId: 'sess_abc' }
+    expect(await instance.stopSubagent({ ...launch, providerSessionId: 'another-conversation' })).toBe(false)
+    expect(await instance.stopSubagent({ ...launch, parentCallId: 'old-launch' })).toBe(false)
+    expect(instance.subagentStopState(launch)).toBe('available')
+    expect(await instance.stopSubagent(launch)).toBe(false)
+    expect(instance.subagentStopState(launch)).toBe('available')
+    const one = instance.stopSubagent(launch)
+    const two = instance.stopSubagent(launch)
+    expect(instance.subagentStopState(launch)).toBe('requested')
+    stopReady.resolve()
+    expect(await Promise.all([one, two])).toEqual([true, true])
+    expect(stopCalls).toEqual(['task-2', 'task-2'])
+    expect(instance.hasBackgroundSubagents()).toBe(true)
     release.resolve()
     await childClosed.promise
     expect(instance.hasBackgroundSubagents()).toBe(false)
     expect(settled).toBe(1)
+    expect(instance.subagentStopState(launch)).toBeUndefined()
     expect(late).toMatchObject([
+      { nativeId: 'sess_abc', event: { type: 'subagent-update', update: { taskId: 'task-2', status: 'stopped' } } },
       { nativeId: 'sess_abc', event: { type: 'tool-call-begin', callId: 'read-notes', parentCallId: 'launch-worker' } },
       { nativeId: 'sess_abc', event: { type: 'tool-call-end', callId: 'read-notes', ok: true } },
       { nativeId: 'sess_abc', event: { type: 'subagent-delta', text: 'Worker finished after the root\n\n' } },
@@ -318,6 +344,7 @@ it('ends the foreground turn while Claude continues to report a tracked child', 
     ])
   }
   finally {
+    stopReady.resolve()
     release.resolve()
     await instance.stop()
   }

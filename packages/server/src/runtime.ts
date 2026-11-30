@@ -108,6 +108,31 @@ export class ProviderRuntime {
     return false
   }
 
+  subagentStopControl(sessionId: number, originTurnId: number, taskId: string) {
+    const state = this.options.engine.current
+    const session = state.sessions.get(sessionId)
+    const running = this.sessions.get(sessionId)
+    const turn = session?.turns.at(-1)
+    if (session?.driverKind !== 'claude' || session.state === 'stopped' || !running || running.abandoned
+      || running.interrupted || !running.instance.stopSubagent || !state.workspaces.get(session.workspaceId)?.trusted
+      || !turn?.boundProviderSessionId || turn.boundProviderSessionId !== session.providerSessionId
+      || running.providerSessionId !== turn.boundProviderSessionId
+      || (turn.status !== 'complete' && (turn.status !== 'running' || running.turnId !== turn.id))) return
+    const tasks = session.turns.find(turn => turn.id === originTurnId)?.subagents?.filter(task => task.taskId === taskId)
+    const task = tasks?.length === 1 ? tasks[0] : undefined
+    if (!task?.parentCallId || task.providerSessionId !== turn.boundProviderSessionId
+      || (task.status !== 'running' && task.status !== 'pending')) return
+
+    const launch = { taskId, providerSessionId: task.providerSessionId, parentCallId: task.parentCallId }
+    const status = running.instance.subagentStopState?.(launch)
+    if (status) return {
+      status,
+      turnId: turn.id,
+      parentCallId: task.parentCallId,
+      stop: () => running.instance.stopSubagent!(launch),
+    }
+  }
+
   private get now(): () => number {
     return this.options.now ?? (() => Date.now())
   }

@@ -3317,18 +3317,50 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       const subagentRoute = /^\/s\/([1-9]\d*)\/subagents\/([1-9]\d*)\/([^/]{1,768})$/u.exec(url.pathname)
       if (subagentRoute) {
         const headers = { 'cache-control': 'private, no-store', 'content-type': 'text/html; charset=utf-8',
-          'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin' }
+          'content-security-policy': "frame-ancestors 'none'; form-action 'self'", 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin' }
         if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403, headers })
-        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+        if (request.method !== 'GET' && request.method !== 'POST')
+          return new Response(null, { status: 405, headers: { ...headers, allow: 'GET, POST' } })
+        if (request.method === 'POST') {
+          const origin = request.headers.get('origin')
+          const site = request.headers.get('sec-fetch-site')
+          const referer = request.headers.get('referer')
+          if (site === 'cross-site' || site === 'same-site'
+            || (origin ? origin !== url.origin : site !== 'same-origin' && (!referer || URL.parse(referer)?.origin !== url.origin)))
+            return new Response(null, { status: 403, headers })
+        }
         const session = engine.current.sessions.get(Number(subagentRoute[1]))
+        const originTurnId = Number(subagentRoute[2])
         let taskId: string
         try { taskId = decodeURIComponent(subagentRoute[3]!) }
         catch { return new Response(null, { status: 404, headers }) }
-        const view = session && subagentTranscript(session, Number(subagentRoute[2]), taskId, runtime.hasBackgroundSubagents(session.id))
-        if (!view) return new Response('Subagent transcript unavailable.', { status: 404, headers })
+        const view = session && subagentTranscript(session, originTurnId, taskId, runtime.hasBackgroundSubagents(session.id))
+        if (!session || !view) return new Response('Subagent transcript unavailable.', { status: 404, headers })
+        let control = runtime.subagentStopControl(session.id, originTurnId, taskId)
+        let stopError: string | undefined
+        let status = 200
         srv.timeout(request, 30)
-        return renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-subagent.stx'), { ...view, codecUrl, refreshHref: url.pathname })
-          .then(html => new Response(renderSubagentAnswers(html, view), { headers }))
+        if (request.method === 'POST') {
+          if (!control || url.searchParams.get('turn') !== String(control.turnId) || url.searchParams.get('launch') !== control.parentCallId) {
+            status = 409
+            stopError = 'This subagent launch is no longer available. Refresh to see its current status.'
+          }
+          else if (await control.stop()) {
+            return new Response(null, { status: 303, headers: { ...headers, location: url.pathname } })
+          }
+          else {
+            status = 503
+            stopError = 'Claude could not stop this subagent. Try again if it is still running.'
+            control = runtime.subagentStopControl(session.id, originTurnId, taskId)
+          }
+        }
+        const stopHref = control?.status === 'available'
+          ? url.pathname + '?' + new URLSearchParams({ turn: String(control.turnId), launch: control.parentCallId })
+          : undefined
+        return renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-subagent.stx'), {
+          ...view, codecUrl, refreshHref: url.pathname, stopHref, stopPending: control?.status === 'requested', stopError,
+        })
+          .then(html => new Response(renderSubagentAnswers(html, view), { status, headers }))
           .catch(() => new Response('Could not load the subagent transcript.', { status: 503, headers }))
       }
 

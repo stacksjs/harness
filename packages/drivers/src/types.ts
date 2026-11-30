@@ -180,7 +180,15 @@ export type ConversationRewindResult =
   | { outcome: 'rewound' }
   | { outcome: 'unchanged' | 'uncertain', message: string }
 
+export interface NativeSubagentLaunch {
+  providerSessionId: string
+  taskId: string
+  parentCallId: string
+}
+
 export interface ProviderInstance {
+  subagentStopState?: (launch: NativeSubagentLaunch) => 'available' | 'requested' | undefined
+  stopSubagent?: (launch: NativeSubagentLaunch) => Promise<boolean>
   /** A native connection is still processing child tasks after its root result. */
   hasBackgroundSubagents?: () => boolean
   /** Accepts structured history and can fall back to the attributed prompt. */

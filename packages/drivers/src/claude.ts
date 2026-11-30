@@ -15,7 +15,7 @@
 import type { AccountInfo, CanUseTool, ElicitationRequest, ElicitationResult, Options, PermissionResult, PermissionUpdate, Query, query as sdkQuery, resolveSettings as sdkResolveSettings, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ApprovalSelection, InputAnswer, PermissionMode, ToolApprovalChoice } from '@harness/contract'
 import { offeredToolApproval } from '@harness/contract'
-import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
+import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, ForkInput, ForkResult, NativeSubagentLaunch, ProbeResult, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
 import { lstat, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -132,6 +132,7 @@ export class ClaudeInstance implements ProviderInstance {
   private historyAbort?: AbortController
   private activeQueue: EventQueue | null = null
   private closeBackground?: () => void
+  private subagentControls?: Pick<Required<ProviderInstance>, 'subagentStopState' | 'stopSubagent'>
   private pending = new Map<string, PendingPermission>()
   private readonly mcpConsents = new Map<string, { queue: EventQueue, acceptance: ElicitationResult, resolve: (result: ElicitationResult) => void }>()
   private nextRequestId = 0
@@ -338,6 +339,14 @@ export class ClaudeInstance implements ProviderInstance {
     return this.closeBackground !== undefined
   }
 
+  subagentStopState(launch: NativeSubagentLaunch) {
+    return this.subagentControls?.subagentStopState(launch)
+  }
+
+  async stopSubagent(launch: NativeSubagentLaunch): Promise<boolean> {
+    return await this.subagentControls?.stopSubagent(launch) ?? false
+  }
+
   private beginTurn(input: StartTurnInput, compacting: boolean): AsyncIterable<ProviderEvent> {
     this.closeBackground?.()
     const queue = new EventQueue()
@@ -350,7 +359,8 @@ export class ClaudeInstance implements ProviderInstance {
     let run: Query | undefined
     const background = !compacting ? input.onBackgroundSubagent : undefined
     const keepInputOpen = background ? Promise.withResolvers<void>() : undefined
-    const pendingTasks = new Set<string>()
+    const pendingTasks = new Map<string, string | undefined>()
+    const stopRequests = new Map<string, Promise<boolean>>()
     const parentCalls = new Set<string>()
     const childCalls = new Map<string, string>()
     let rootFinished = false
@@ -359,6 +369,7 @@ export class ClaudeInstance implements ProviderInstance {
       if (closed) return
       closed = true
       keepInputOpen?.resolve()
+      if (run && this.running === run) this.subagentControls = undefined
       run?.close()
       if (this.closeBackground === close) {
         this.closeBackground = undefined
@@ -439,6 +450,31 @@ export class ClaudeInstance implements ProviderInstance {
       })() : input.text
       run = query({ prompt, options })
       this.running = run
+      if (background && typeof run.stopTask === 'function') {
+        const query = run
+        const ownsLaunch = (launch: NativeSubagentLaunch) => !closed && this.running === query
+          && (!queue.closed || rootFinished) && bound === launch.providerSessionId
+          && pendingTasks.get(launch.taskId) === launch.parentCallId
+        this.subagentControls = {
+          subagentStopState(launch) {
+            if (ownsLaunch(launch)) return stopRequests.has(launch.taskId) ? 'requested' : 'available'
+          },
+          async stopSubagent(launch) {
+            if (!ownsLaunch(launch)) return false
+            const existing = stopRequests.get(launch.taskId)
+            if (existing) return existing
+            const request = Promise.resolve().then(async () => {
+              if (!ownsLaunch(launch)) return false
+              await query.stopTask(launch.taskId)
+              return true
+            }).catch(() => false)
+            stopRequests.set(launch.taskId, request)
+            const accepted = await request
+            if (!accepted && stopRequests.get(launch.taskId) === request) stopRequests.delete(launch.taskId)
+            return accepted
+          },
+        }
+      }
       messages: for await (const message of run as AsyncIterable<SDKMessage>) {
         if (closed) return
         if (rootFinished) {
@@ -449,8 +485,10 @@ export class ClaudeInstance implements ProviderInstance {
             if (event.type === 'subagent-update' && pendingTasks.has(event.update.taskId)) {
               if (event.update.parentCallId) parentCalls.add(event.update.parentCallId)
               if (!await background(bound, event)) return
-              if (message.type === 'system' && message.subtype === 'task_notification')
+              if (message.type === 'system' && message.subtype === 'task_notification') {
                 pendingTasks.delete(event.update.taskId)
+                stopRequests.delete(event.update.taskId)
+              }
             }
             else if (event.type === 'subagent-delta' && parentCalls.has(event.parentCallId)) {
               if (!await background(bound, event)) return
@@ -505,9 +543,19 @@ export class ClaudeInstance implements ProviderInstance {
         for (const event of translate(message)) {
           if (background && 'session_id' in message && message.session_id === bound) {
             if (event.type === 'subagent-update') {
-              if (event.update.kind === 'started') pendingTasks.add(event.update.taskId)
-              if (pendingTasks.has(event.update.taskId) && event.update.parentCallId) parentCalls.add(event.update.parentCallId)
-              if (message.type === 'system' && message.subtype === 'task_notification') pendingTasks.delete(event.update.taskId)
+              const { taskId, parentCallId } = event.update
+              if (event.update.kind === 'started') {
+                if (pendingTasks.get(taskId) !== parentCallId) stopRequests.delete(taskId)
+                pendingTasks.set(taskId, parentCallId)
+              }
+              if (pendingTasks.has(taskId) && parentCallId) {
+                if (!pendingTasks.get(taskId)) pendingTasks.set(taskId, parentCallId)
+                parentCalls.add(parentCallId)
+              }
+              if (message.type === 'system' && message.subtype === 'task_notification') {
+                pendingTasks.delete(taskId)
+                stopRequests.delete(taskId)
+              }
             }
             else if (event.type === 'tool-call-begin' && event.parentCallId) childCalls.set(event.callId, event.parentCallId)
           }

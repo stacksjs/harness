@@ -20,6 +20,7 @@ export type {
   ForkInput,
   HandoffHistoryMetadata,
   HistoricalContext,
+  NativeSubagentLaunch,
   ReadHandoffHistory,
   ResolvedMcpServer,
   ProbeResult,

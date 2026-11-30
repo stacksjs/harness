@@ -1,5 +1,5 @@
 import type { Command } from '../packages/contract/src/index'
-import type { Driver } from '../packages/drivers/src/types'
+import type { Driver, StartTurnInput } from '../packages/drivers/src/types'
 import type { Browser, Locator } from 'playwright-core'
 import { strict as assert } from 'node:assert'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
@@ -23,19 +23,26 @@ if (output) mkdirSync(output, { recursive: true })
   db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
 }
 const releaseWorker = Promise.withResolvers<void>()
+const acknowledgeStop = Promise.withResolvers<void>()
+let stopRequested = false
+let stopDelivery: Promise<boolean> | undefined
 let workerDelivery: Promise<void> | undefined
 let workerRunning = false
 const providerSessionId = 'native-subagent-fixture'
 const task = { taskId: 'check-notes', providerSessionId, parentCallId: 'launch-notes' }
+const sibling = { taskId: 'check-links', providerSessionId, parentCallId: 'launch-links' }
 const driver: Driver = {
   kind: 'claude',
   async probe() { return { status: 'ready' } },
   async create() {
+    let deliver: StartTurnInput['onBackgroundSubagent']
     return {
       async *startTurn({ text, onBackgroundSubagent }) {
         yield { type: 'session-bound', providerSessionId }
         if (text === 'Have a worker check the notes.') {
+          deliver = onBackgroundSubagent
           yield { type: 'subagent-update', update: { ...task, kind: 'started', title: 'Check the workspace notes' } }
+          yield { type: 'subagent-update', update: { ...sibling, kind: 'started', title: 'Check links' } }
           yield { type: 'tool-call-begin', parentCallId: task.parentCallId, callId: 'read-notes', toolName: 'Read', args: {} }
           yield { type: 'subagent-delta', parentCallId: task.parentCallId, text: 'Worker found two headings.\n\n```txt\n# Notes\n```' }
           workerRunning = true
@@ -53,6 +60,17 @@ const driver: Driver = {
         yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
       },
       hasBackgroundSubagents: () => workerRunning,
+      subagentStopState: launch => launch.taskId === sibling.taskId ? stopRequested ? 'requested' : 'available' : undefined,
+      async stopSubagent(launch) {
+        assert.deepEqual(launch, sibling)
+        if (!deliver) return false
+        const send = deliver
+        stopRequested = true
+        stopDelivery ??= acknowledgeStop.promise.then(() => send(providerSessionId, {
+          type: 'subagent-update', update: { ...sibling, kind: 'changed', status: 'stopped' },
+        }))
+        return true
+      },
       async respondApproval() {},
       async interrupt() { releaseWorker.resolve() },
       async stop() { releaseWorker.resolve() },
@@ -136,6 +154,25 @@ try {
   assert.equal(await page.locator('[data-composer]').count(), 0)
   await capture('child-running', childHeading)
 
+  const runningChildUrl = page.url()
+  await page.goto(`${url}/subagents/${originTurn}/${sibling.taskId}`)
+  const siblingHeading = page.getByRole('heading', { name: 'Check links', exact: true })
+  await siblingHeading.waitFor()
+  const stop = page.getByRole('button', { name: 'Stop subagent', exact: true })
+  await stop.waitFor()
+  await capture('stop-available', stop)
+  await stop.click()
+  await page.getByRole('status').getByText('Stop requested. Refresh to check the outcome.').waitFor()
+  await capture('stop-requested', siblingHeading)
+  acknowledgeStop.resolve()
+  assert.ok(await stopDelivery)
+  await page.getByRole('link', { name: 'Refresh', exact: true }).click()
+  await page.locator('[data-subagent-status]').getByText('Stopped', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Stop subagent', exact: true }).count(), 0)
+  await capture('stopped', siblingHeading)
+  await page.goto(runningChildUrl)
+  await page.locator('[data-subagent-status]').getByText('Last reported running', { exact: true }).waitFor()
+
   releaseWorker.resolve()
   assert.ok(workerDelivery)
   await workerDelivery
@@ -153,10 +190,11 @@ try {
   await agent.getByText('Checked both headings.').waitFor()
   await capture('completed', agent)
   assert.deepEqual(errors, [])
-  console.log(`${engine.name()} ${colorScheme}: subagent activity, child transcript, refresh and return to parent verified`)
+  console.log(`${engine.name()} ${colorScheme}: subagent activity, child transcript, targeted stop, and return to parent verified`)
 }
 finally {
   releaseWorker.resolve()
+  acknowledgeStop.resolve()
   await browser?.close()
   host.stop()
   rmSync(dir, { recursive: true, force: true })
