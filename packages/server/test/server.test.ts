@@ -3111,6 +3111,53 @@ describe('environment identity and device administration', () => {
     expect(readFileSync(identityPath, 'utf8')).toBe('invalid fixture identity')
   })
 
+  it('mints a one-time direct pairing link bound to the issuing environment', async () => {
+    const databasePath = join(dir, 'pairing-link.sqlite')
+    prepareDatabase(databasePath)
+    const remote = await serve({ port: 0, remote: true, databasePath, localTokenPath: join(dir, 'pairing-link-token') })
+    try {
+      const base = `http://127.0.0.1:${remote.server.port}`
+      const headers = { authorization: `Bearer ${remote.access!.localToken}`, 'content-type': 'application/json' }
+      const mint = (address: string) => fetch(base + '/pair/new', { method: 'POST', headers, body: JSON.stringify({ address }) })
+      const response = await mint('https://fixture.example:8443')
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+      const { code, link, qr, expiresAt } = await response.json()
+      expect(expiresAt).toBeGreaterThan(Date.now())
+      const url = new URL(link)
+      expect(url.origin + url.pathname).toBe('https://fixture.example:8443/pair')
+      expect(url.search).toBe('')
+      const fields = new URLSearchParams(url.hash.slice(1))
+      const descriptor = await describeEnvironment(databasePath, true)
+      expect(fields.get('code')).toBe(code)
+      expect(fields.get('environment')).toBe(descriptor.environmentId)
+      expect(decodeURIComponent(qr)).toStartWith('data:image/svg+xml,<svg')
+
+      for (const address of ['javascript:alert(1)', 'https://me:secret@fixture.example', 'https://fixture.example/path', 'https://fixture.example/?code=secret', 'https://fixture.example/#secret']) {
+        expect((await mint(address)).status).toBe(400)
+      }
+      const page = await fetch(base + '/pair' + url.hash)
+      expect(page.headers.get('referrer-policy')).toBe('no-referrer')
+      expect(await page.text()).not.toContain(code)
+
+      const redeem = (environment: string) => fetch(base + '/pair', {
+        method: 'POST', redirect: 'manual', body: new URLSearchParams({ code, environment, name: 'Phone', next: '/' }),
+      })
+      for (let i = 0; i < 6; i++) {
+        const wrong = await redeem('00000000-0000-4000-8000-000000000000')
+        expect(wrong.status).toBe(400)
+        expect(await wrong.text()).toContain('different Harness environment')
+      }
+      const paired = await redeem(descriptor.environmentId)
+      expect(paired.status).toBe(303)
+      expect(paired.headers.get('set-cookie')).toStartWith('harness_token=')
+      expect((await redeem(descriptor.environmentId)).status).toBe(401)
+    }
+    finally {
+      remote.stop()
+    }
+  })
+
   it('serves a stable authenticated descriptor while reserving pairing and revocation for the host', async () => {
     const databasePath = join(dir, 'environment.sqlite')
     const localTokenPath = join(dir, 'environment-token')

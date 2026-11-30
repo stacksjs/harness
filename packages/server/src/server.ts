@@ -21,6 +21,7 @@ import { findDenShell } from './pty'
 import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
+import { toSvg } from 'ts-qr-codes'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -687,6 +688,14 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   }
 
   let environment: ReturnType<typeof describeEnvironment> | undefined
+  function getEnvironment(): ReturnType<typeof describeEnvironment> {
+    environment ??= describeEnvironment(previewDatabase, access !== null).catch((error) => {
+      environment = undefined
+      throw error
+    })
+    return environment
+  }
+
   const hostEnvironmentLabel = environmentLabel()
 
   const nativeUsage = new NativeUsageHistory()
@@ -1503,28 +1512,30 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   function pairingPage(error: string | null, destination = '/'): string {
     const message = error
       ? `<p class="err">${error.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] ?? c))}</p>`
-      : '<p class="hint">Enter the code shown in the terminal running harness.</p>'
+      : '<p class="hint">Enter the code shown in Harness Settings or in the host terminal.</p>'
     return `<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pair with harness</title>
+<title>Pair with Harness</title>
 <style>
   :root { color-scheme: light dark; font-family: ui-sans-serif, -apple-system, system-ui, sans-serif }
-  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px }
+  body { box-sizing: border-box; margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px }
   form { width: 100%; max-width: 320px; display: grid; gap: 12px }
   h1 { font-size: 17px; margin: 0 0 4px; font-weight: 600 }
-  .hint, .err { font-size: 13px; margin: 0; opacity: .7 }
+  .hint, .err { font-size: 13px; margin: 0; opacity: .7; overflow-wrap: anywhere }
   .err { color: #d1453b; opacity: 1 }
-  input { font: inherit; font-size: 17px; letter-spacing: .12em; text-align: center; text-transform: uppercase;
+  input { min-width: 0; font: inherit; font-size: 17px; letter-spacing: .12em; text-align: center; text-transform: uppercase;
     padding: 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
     background: transparent; color: inherit }
   button { font: inherit; font-weight: 560; padding: 12px; border: 0; border-radius: 10px;
     background: #3b6ef5; color: #fff }
 </style>
 <form method="post" action="/pair">
-  <h1>Pair with harness</h1>
+  <h1>Pair with Harness</h1>
   ${message}
-  <input name="code" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off"
-        spellcheck="false" placeholder="XXXX-XXXX" autofocus required>
+  <p class="hint" hidden data-pair-link-confirmation></p>
+  <input name="code" aria-label="Pairing code" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off"
+        spellcheck="false" placeholder="XXXX-XXXX" required>
+  <input type="hidden" name="environment" value="">
   <input type="hidden" name="name" value="">
   <input type="hidden" name="next" value="${escapeTranscriptText(destination)}">
   <button type="submit">Pair this device</button>
@@ -1537,6 +1548,22 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const next = document.querySelector('input[name=next]')
   if (next.value.startsWith('/s/') && /^#turn-[1-9][0-9]*$/.test(location.hash))
     next.value = next.value.split('#')[0] + location.hash
+
+  if (location.pathname === '/pair' && location.hash) {
+    const supplied = new URLSearchParams(location.hash.slice(1))
+    const code = supplied.get('code')
+    const environment = supplied.get('environment')
+    history.replaceState(null, '', location.pathname + location.search)
+    if (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) && /^[a-f0-9-]{36}$/.test(environment)) {
+      document.querySelector('input[name=code]').value = code
+      document.querySelector('input[name=environment]').value = environment
+      const confirmation = document.querySelector('[data-pair-link-confirmation]')
+      confirmation.textContent = 'Pair this device with ' + location.host + '?'
+      confirmation.hidden = false
+      document.querySelector('p.hint:not([data-pair-link-confirmation])')?.setAttribute('hidden', '')
+      document.querySelector('button').focus()
+    }
+  }
 </script>`
   }
 
@@ -1551,6 +1578,16 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     if (!form) return new Response(pairingPage('that form did not arrive intact'), { status: 400, headers: pairingHeaders })
 
     const destination = pairingReturn(form.get('next'))
+    const suppliedEnvironment = form.get('environment')
+    if (suppliedEnvironment) {
+      const descriptor = await getEnvironment().catch(() => null)
+      if (!descriptor) {
+        return new Response(pairingPage('Environment identity unavailable. Try again from the original link.', destination), { status: 503, headers: pairingHeaders })
+      }
+      if (suppliedEnvironment !== descriptor.environmentId) {
+        return new Response(pairingPage('This link was created for a different Harness environment.', destination), { status: 400, headers: pairingHeaders })
+      }
+    }
     const result = await access.redeem(String(form.get('code') ?? ''), String(form.get('name') ?? ''))
     if (!result.ok) {
       return new Response(pairingPage(result.reason, destination), { status: 401, headers: pairingHeaders })
@@ -2521,7 +2558,24 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             return Response.json({ error: 'not authorised to open pairing' }, { status: 401, headers })
           if (!canManageDevices(request, url, srv?.requestIP(request)?.address ?? ''))
             return Response.json({ error: 'open pairing on the Harness host' }, { status: 403, headers })
-          return Response.json(access.openPairing(), { headers })
+          if (!request.body) return Response.json(access.openPairing(), { headers })
+          const body = await request.json().catch(() => null)
+          const address = body?.address
+          const origin = typeof address === 'string' && address.length <= 300 ? URL.parse(address) : null
+          if (!origin || !['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password
+            || origin.pathname !== '/' || address.includes('?') || address.includes('#'))
+            return Response.json({ error: 'Enter an HTTP or HTTPS address without a path, query, or fragment.' }, { status: 400, headers })
+
+          const descriptor = await getEnvironment().catch(() => null)
+          if (!descriptor)
+            return Response.json({ error: 'Environment identity unavailable. Clear the address to create a manual code.' }, { status: 503, headers })
+
+          const pairing = access.openPairing()
+          const link = new URL('/pair', origin)
+          link.hash = new URLSearchParams({ code: pairing.code, environment: descriptor.environmentId }).toString()
+          const href = link.href
+          const qr = 'data:image/svg+xml,' + encodeURIComponent(toSvg(href))
+          return Response.json({ ...pairing, link: href, qr }, { headers })
         }
 
         // A one-time handoff for a webview on this machine, which cannot set
@@ -2563,11 +2617,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return new Response(null, { status: 403, headers })
         if (request.method !== 'GET')
           return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
-        environment ??= describeEnvironment(previewDatabase, access !== null).catch((error) => {
-          environment = undefined
-          throw error
-        })
-        return environment.then(
+        return getEnvironment().then(
           descriptor => Response.json(descriptor, { headers }),
           () => Response.json({ error: 'environment identity unavailable' }, { status: 503, headers }),
         )

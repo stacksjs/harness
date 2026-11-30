@@ -1658,9 +1658,23 @@ defineClientPayload({
             <p class="mb-2 text-[12px] opacity-60">No devices are paired.</p>
           @endif
           @if(remoteEnabled)
-            <div class="flex gap-2 items-center mb-3">
-              <button type="button" data-pair-device :disabled="pairingPending()" @click="startPairing" class="px-3 py-1 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Pair a device…</button>
-              <code data-pair-code :text="pairCode()" class="text-[13px] tracking-widest"></code>
+            <form @submit="startPairing" class="grid gap-2 mb-3">
+              <label for="pair-address" class="font-medium text-[13px]">Connection address <span class="font-normal opacity-65">(optional)</span></label>
+              <input id="pair-address" name="address" type="text" inputmode="url" maxlength="300" placeholder="https://harness.example.net" aria-describedby="pair-address-hint" autocomplete="off" autocapitalize="none" spellcheck="false" class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+              <p id="pair-address-hint" class="text-xs opacity-70">Use the host address the other device can reach to create a link and QR code.</p>
+              <div class="flex flex-wrap gap-2 items-center">
+                <button type="submit" data-pair-device :disabled="pairingPending()" class="px-3 min-h-9 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Pair a device…</button>
+                <code data-pair-code :text="pairCode()" class="text-[13px] tracking-widest"></code>
+              </div>
+            </form>
+            <div hidden :hidden="!pairLink()" class="mb-3">
+              <div class="flex flex-wrap gap-2 items-start">
+                <input aria-label="One-time pairing link" ref="pairLinkBox" :value="pairLink()" readonly class="flex-1 px-3 py-2 min-w-0 text-xs bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+                <button type="button" @click="copyPairingLink" class="px-3 min-h-9 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Copy link</button>
+              </div>
+              <img :src="pairQr() || null" alt="QR code for the one-time pairing link" width="172" height="172" class="mt-3 bg-white rounded-md">
+              <p class="mt-2 text-xs opacity-70">This link works once and expires after five minutes.</p>
+              <p role="status" :text="pairCopyStatus()" class="text-xs"></p>
             </div>
             <p role="alert" :hidden="!pairingError()" :text="pairingError()" class="mb-2 text-red-700 text-xs dark:text-red-300"></p>
           @else
@@ -4162,6 +4176,12 @@ defineClientPayload({
   const profileModalOpen = state(false)
   // A freshly minted pairing code, shown beside the button that minted it.
   const pairCode = state('')
+  const pairLink = state('')
+  const pairQr = state('')
+  const pairLinkBox = useRef('pairLinkBox')
+  const pairCopyStatus = state('')
+  let pairExpiry = null
+  onDestroy(() => pairExpiry?.stop())
   const pairingPending = state(false)
   const pairingError = state('')
   const deviceRevocationId = state('')
@@ -6128,18 +6148,47 @@ defineClientPayload({
     finally { deviceRevocationPending.set(false) }
   }
 
-  // Mint a pairing code through the endpoint the CLI uses; the session cookie
-  // authenticates the fetch. Shown inline: the person pairing a phone is
-  // looking at this screen and the phone at the same time.
-  async function startPairing() {
+  function clearPairingOffer() {
+    pairCode.set('')
+    pairLink.set('')
+    pairQr.set('')
+    pairCopyStatus.set('')
+  }
+
+  async function copyPairingLink(event) {
+    const link = pairLink()
+    if (!link) return
+    try {
+      await composerDraftTools.writeClipboardText(event.currentTarget, link, desktop()?.clipboard)
+      if (pairLink() === link) pairCopyStatus.set('Pairing link copied.')
+    }
+    catch {
+      pairLinkBox.current?.select()
+      pairCopyStatus.set('Select and copy the pairing link.')
+    }
+  }
+
+  async function startPairing(event) {
+    event.preventDefault()
     if (pairingPending()) return
+    const address = String(new FormData(event.currentTarget).get('address') ?? '').trim()
     pairingPending.set(true)
     pairingError.set('')
     try {
-      const response = await fetch('/pair/new', { method: 'POST' })
-      if (!response.ok) throw new Error('Could not create a pairing code.')
-      const { code } = await response.json()
-      pairCode.set(code)
+      const response = await fetch('/pair/new', address
+        ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address }) }
+        : { method: 'POST' })
+      const offer = await response.json()
+      if (!response.ok) {
+        pairingError.set(offer.error || 'Could not create a pairing code. Try again.')
+        return
+      }
+      pairExpiry?.stop()
+      clearPairingOffer()
+      pairCode.set(offer.code)
+      pairLink.set(offer.link ?? '')
+      pairQr.set(offer.qr ?? '')
+      pairExpiry = useTimeout(clearPairingOffer, Math.max(0, offer.expiresAt - Date.now()))
     }
     catch { pairingError.set('Could not create a pairing code. Try again.') }
     finally { pairingPending.set(false) }

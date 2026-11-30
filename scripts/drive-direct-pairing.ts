@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Database } from 'bun:sqlite'
+import { chromium, webkit } from 'playwright-core'
+import { serve } from '../packages/server/src/server'
+import { environmentDescriptorPath } from '@harness/contract'
+
+const directory = mkdtempSync(join(tmpdir(), 'harness-environment-browser-'))
+const databasePath = join(directory, 'fixture.sqlite')
+{
+  using db = new Database(databasePath)
+  db.exec('CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+  db.exec('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, turn_id INTEGER, seq INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT, command_id TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
+  db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT NOT NULL)')
+}
+
+const output = process.env.HARNESS_SCREENSHOT_DIR
+if (output) mkdirSync(output, { recursive: true })
+const engine = process.env.HARNESS_BROWSER === 'webkit' ? webkit : chromium
+const colorScheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
+const browser = await engine.launch()
+const host = await serve({ port: 0, remote: true, databasePath, localTokenPath: join(directory, 'local-token') })
+const base = 'http://127.0.0.1:' + host.server.port
+const access = host.access!
+try {
+  const title = 'Paired fixture phone'
+  const local = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' })
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme, reducedMotion: 'reduce', hasTouch: true })
+  const warmup = await host.server.fetch(new Request(base + '/settings/access', { headers: { authorization: 'Bearer ' + access.localToken } }))
+  assert.equal(warmup.ok, true)
+  await warmup.arrayBuffer()
+  await local.context().addCookies([{ name: 'harness_token', value: access.localToken, url: base, httpOnly: true, sameSite: 'Strict' }])
+  local.setDefaultTimeout(55_000)
+  phone.setDefaultTimeout(55_000)
+  await local.goto(base + '/settings/access', { waitUntil: 'domcontentloaded' })
+  await local.getByText('No devices are paired.', { exact: true }).waitFor()
+  const current = await local.request.get(base + environmentDescriptorPath)
+  assert.equal(current.status(), 200)
+  const descriptor = await current.json()
+  await local.getByText(descriptor.label, { exact: true }).waitFor()
+  const address = local.getByLabel(/Connection address/)
+  await address.fill('https://example.invalid/path')
+  await local.getByRole('button', { name: 'Pair a device…', exact: true }).click()
+  await local.getByRole('alert').filter({ hasText: 'Enter an HTTP or HTTPS address' }).waitFor()
+  await address.fill(base)
+  await local.getByRole('button', { name: 'Pair a device…', exact: true }).click()
+  const code = local.locator('[data-pair-code]')
+  await code.filter({ hasText: /[0-9A-Z]{4}/ }).waitFor()
+  const linkBox = local.getByRole('textbox', { name: 'One-time pairing link' })
+  await linkBox.waitFor()
+  const link = await linkBox.inputValue()
+  const invitation = new URL(link)
+  assert.equal(invitation.origin + invitation.pathname, base + '/pair')
+  assert.equal(new URLSearchParams(invitation.hash.slice(1)).get('environment'), descriptor.environmentId)
+  const qr = local.getByRole('img', { name: 'QR code for the one-time pairing link' })
+  await qr.evaluate(image => (image as HTMLImageElement).decode())
+  if (output)
+    await local.screenshot({ path: join(output, 'host-pairing-1440x900.png'), animations: 'disabled', maskColor: '#72777f', mask: [code, linkBox, qr] })
+  await phone.goto(link, { waitUntil: 'domcontentloaded' }).catch(() => {
+    throw new Error('The phone browser could not open the fixture invitation.')
+  })
+  assert.ok(phone.url() === base + '/pair', 'The pairing page removes the invitation fragment')
+  assert.equal((await phone.request.get(base + environmentDescriptorPath)).status(), 401)
+  await phone.getByText('Pair this device with ' + new URL(base).host + '?').waitFor()
+  const codeInput = phone.getByLabel('Pairing code')
+  assert.ok(await codeInput.inputValue() === await code.innerText(), 'The invitation prefills the displayed code')
+  if (output)
+    await phone.screenshot({ path: join(output, 'phone-pairing-390x844.png'), animations: 'disabled', maskColor: '#72777f', mask: [codeInput] })
+  await phone.locator('[name=name]').evaluate((input, value) => { (input as HTMLInputElement).value = value }, title)
+  await phone.getByRole('button', { name: 'Pair this device' }).click()
+  await phone.waitForURL(base + '/')
+  await phone.goto(base + '/settings/access')
+  await phone.getByText('Manage paired devices on the Harness host.', { exact: true }).waitFor()
+  assert.equal(await phone.getByRole('button', { name: 'Revoke', exact: true }).count(), 0)
+  assert.equal(await phone.getByRole('button', { name: 'Pair a device…', exact: true }).count(), 0)
+  assert.deepEqual(await (await phone.request.get(base + environmentDescriptorPath)).json(), descriptor)
+  assert.equal((await phone.request.post(base + '/pair/new')).status(), 403)
+
+  await local.reload()
+  await local.getByText(title, { exact: true }).waitFor()
+  const revoke = local.getByRole('button', { name: 'Revoke', exact: true })
+  await revoke.waitFor()
+  await revoke.click()
+  const confirmation = local.getByRole('group', { name: 'Revoke access for ' + title })
+  const keep = confirmation.getByRole('button', { name: 'Keep device' })
+  await keep.waitFor()
+  await local.waitForFunction(() => document.activeElement?.hasAttribute('data-cancel-revoke-device'))
+  await keep.press('Escape')
+  await local.waitForFunction(() => document.activeElement?.hasAttribute('data-revoke-device'))
+  await revoke.click()
+  await confirmation.getByRole('button', { name: 'Revoke access', exact: true }).click()
+  await local.getByText('No devices are paired.', { exact: true }).waitFor()
+  assert.equal((await phone.request.get(base + environmentDescriptorPath)).status(), 401)
+  console.log('PASS one-time link, QR render, device confirmation, environment identity, and revocation', engine.name(), colorScheme)
+}
+finally {
+  await browser.close()
+  host.stop()
+  rmSync(directory, { recursive: true, force: true })
+}
