@@ -7397,7 +7397,10 @@ try {
     const result = palette.getByRole('option', { name: /fixture\/notebook#7/ })
     await result.waitFor()
     check(`pull request search explains the matching thread at ${width}×${height}`,
-      await result.getByText('fixture/notebook#7', { exact: true }).isVisible())
+      // The explanation line, not the title: this thread is named after its
+      // pull request, so the reference appears twice in the row, and an
+      // unscoped lookup matches both and fails strict mode.
+      await result.getByRole('paragraph').getByText('fixture/notebook#7', { exact: true }).isVisible())
     await capture(`thread-search-pull-request-${width}x${height}`, clonePage)
     await query.press('Escape')
     await palette.waitFor({ state: 'hidden' })
