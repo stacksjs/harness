@@ -3340,8 +3340,9 @@ defineClientPayload({
     })
     return () => stop()
   })
-  async function changeDesktopPreviewForward(port, method) {
+  async function changeDesktopPreviewForward(port, method, event) {
     if (desktopForwardPending()) return
+    const row = event.currentTarget.parentElement
     desktopForwardPending.set(port)
     desktopForwardMessage.set('')
     try {
@@ -3351,6 +3352,7 @@ defineClientPayload({
       if (!result.ok) throw new Error(body?.error || 'Could not manage the preview forward.')
       desktopPreviewPorts.set({ ...snapshot, ports: snapshot.ports.map(entry => entry.port === port ? { ...entry, url: body?.url || null } : entry) })
       desktopForwardMessage.set(method === 'POST' ? 'Port forwarded.' : 'Forward stopped.')
+      void nextTick(() => row?.querySelector(method === 'POST' ? '[data-forward-open]' : '[data-forward-start]')?.focus())
     }
     catch (error) { desktopForwardMessage.set(error.message || 'Could not manage the preview forward.') }
     finally { desktopForwardPending.set(0) }

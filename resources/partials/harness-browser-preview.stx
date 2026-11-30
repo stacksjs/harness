@@ -60,10 +60,10 @@
       <template :for="entry in desktopPreviewPorts()?.ports || []" :key="entry.port">
         <li class="flex flex-wrap gap-2 items-center py-1">
           <span class="flex-1 min-w-24 text-xs" :text="entry.label + ' · ' + entry.port"></span>
-          <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="Boolean(entry.url)" :disabled="Boolean(desktopForwardPending())" :aria-label="'Forward port ' + entry.port" @click="changeDesktopPreviewForward(entry.port, 'POST')">Forward</button>
-          <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="!entry.url" @click="showForwardedPreview(entry.url)">Open</button>
+          <button type="button" data-forward-start class="px-2 min-h-9 text-xs" hidden :hidden="Boolean(entry.url)" :disabled="Boolean(desktopForwardPending())" :aria-label="'Forward port ' + entry.port" @click="changeDesktopPreviewForward(entry.port, 'POST', $event)">Forward</button>
+          <button type="button" data-forward-open class="px-2 min-h-9 text-xs" hidden :hidden="!entry.url" @click="showForwardedPreview(entry.url)">Open</button>
           <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="!entry.url" @click="copyForwardedPreview(entry.url, $event)">Copy link</button>
-          <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="!entry.url" :disabled="Boolean(desktopForwardPending())" @click="changeDesktopPreviewForward(entry.port, 'DELETE')">Stop</button>
+          <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="!entry.url" :disabled="Boolean(desktopForwardPending())" @click="changeDesktopPreviewForward(entry.port, 'DELETE', $event)">Stop</button>
         </li>
       </template>
     </ul>
