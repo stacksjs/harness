@@ -44,10 +44,18 @@ let viewer = { id: viewerId, displayName: 'Riley' }
 const issue = { id: 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd96', identifier: 'ENG-42', number: 42, title: 'Restore the Linear marker', url: address,
   createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z', state: { name: 'In progress', type: 'started' },
   team: { key: 'ENG' }, creator: { displayName: 'Kara' }, assignee: { email: 'riley@example.test' },
-  labels: { nodes: [{ name: 'Trace', color: '#123456' }] }, description: 'Mirror the **field marker** before publishing.' }
+  labels: { nodes: [{ name: 'Trace', color: '#123456' }] }, description: 'Mirror the **field marker** before publishing.' as string | null }
 const queries: Record<string, unknown>[] = []
 let rejected = false
 let wrongOrganization = false
+let denyText = false
+let loseTextResponse = false
+let hideSavedDescription = false
+let titleChangeOnPreflight = ''
+let textAuthorityReads = 0
+let textAttempts = 0
+const textWrites: Array<Record<string, string>> = []
+const originalDescription = issue.description
 let denyComment = false
 let loseCommentResponse = false
 let partialCommentResponse = false
@@ -64,6 +72,30 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   if (rejected) return Response.json({ errors: [{ message: secret }] }, { status: 403 })
   const organization = { urlKey: wrongOrganization ? 'another-workspace' : 'atlas' }
   if (query.includes('HarnessLinearViewer')) return Response.json({ data: { organization, viewer } })
+  if (query.includes('mutation HarnessLinearIssueUpdate')) {
+    textAttempts++
+    assert.equal(variables.id, issue.id)
+    assert.equal(Object.keys(variables.input).length, 1)
+    if (denyText) return Response.json({ errors: [{ path: ['issueUpdate'], extensions: { code: 'FORBIDDEN' } }] })
+    if (typeof variables.input.title === 'string') issue.title = variables.input.title
+    else {
+      assert.equal(typeof variables.input.description, 'string')
+      issue.description = variables.input.description || null
+    }
+    textWrites.push(variables.input)
+    if (loseTextResponse) throw new Error('fixture lost the Linear issue update response')
+    return Response.json({ data: { issueUpdate: { success: true, issue } } })
+  }
+  if (query.includes('query HarnessLinearTextAuthority(')) {
+    assert.equal(variables.id, 'ENG-42')
+    if (++textAuthorityReads === 2 && titleChangeOnPreflight) {
+      issue.title = titleChangeOnPreflight
+      titleChangeOnPreflight = ''
+    }
+    return Response.json({ data: { organization, viewer, issue: {
+      ...issue, description: hideSavedDescription ? originalDescription : issue.description,
+    } } })
+  }
   if (query.includes('mutation HarnessLinearCommentCreate')) {
     commentAttempts++
     if (denyComment) return Response.json({ errors: [{ extensions: { code: 'FORBIDDEN' } }] })
@@ -231,6 +263,87 @@ try {
   await page.locator(new URL(page.url()).hash).getByText('Recover a partial GraphQL reply.', { exact: true }).waitFor()
   partialCommentResponse = false
 
+  const textEditor = page.locator('[data-issue-text-editor]')
+  const textField = textEditor.locator('[name="text"]')
+  const savedTitle = 'Restore the revised Linear marker'
+  await page.getByRole('link', { name: 'Edit title' }).click()
+  assert.equal(await textField.inputValue(), issue.title)
+  await textField.fill(savedTitle)
+  textAuthorityReads = 0
+  titleChangeOnPreflight = 'Revised from Linear before save'
+  await textEditor.getByRole('button', { name: 'Save' }).click()
+  await textEditor.getByText('Revised from Linear before save', { exact: true }).waitFor()
+  assert.equal(await textField.inputValue(), savedTitle)
+  assert.equal(textAttempts, 0)
+  if (destination) await page.screenshot({ path: join(destination, 'linear-title-conflict-360x800.png') })
+  await textEditor.getByRole('button', { name: 'Keep my draft' }).click()
+  assert.equal(await textField.inputValue(), savedTitle)
+  await textEditor.getByRole('button', { name: 'Save' }).click()
+  await page.getByRole('heading', { name: savedTitle }).waitFor()
+  assert.deepEqual(textWrites, [{ title: savedTitle }])
+  assert.equal(issue.description, originalDescription)
+
+  const descriptionDraft = 'A **durable description** with a second paragraph.\n\nKeep the report.'
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.getByRole('link', { name: 'Edit description' }).click()
+  await textField.fill(descriptionDraft)
+  await textEditor.getByRole('button', { name: 'Preview' }).click()
+  await textEditor.getByText('durable description', { exact: true }).waitFor()
+  if (destination) await page.screenshot({ path: join(destination, 'linear-description-preview-1280x800.png') })
+  await textEditor.getByRole('button', { name: 'Write' }).click()
+  assert.equal(await textField.inputValue(), descriptionDraft)
+  denyText = true
+  await textEditor.getByRole('button', { name: 'Save' }).click()
+  await textEditor.getByText('This Linear account cannot edit this issue.', { exact: true }).waitFor()
+  assert.equal(await textField.inputValue(), descriptionDraft)
+  assert.equal(textWrites.length, 1)
+  denyText = false
+  await textEditor.getByRole('link', { name: 'Cancel' }).click()
+
+  await page.getByRole('link', { name: 'Edit description' }).click()
+  await textField.fill(descriptionDraft)
+  const textAction = new URL((await textEditor.getAttribute('action'))!, url).href
+  const review = {
+    field: 'body', text: descriptionDraft,
+    scope: await textEditor.locator('[name="scope"]').inputValue(),
+    before: await textEditor.locator('[name="before"]').inputValue(),
+    intent: await textEditor.locator('[name="intent"]').inputValue(),
+  }
+  loseTextResponse = true
+  hideSavedDescription = true
+  await textEditor.getByRole('button', { name: 'Save' }).click()
+  await textEditor.getByRole('button', { name: 'Check Linear' }).waitFor()
+  assert.ok(await textField.evaluate(element => (element as HTMLTextAreaElement).readOnly))
+  assert.equal(textWrites.length, 2)
+  assert.equal(issue.title, savedTitle)
+  host.stop()
+  host = await startHost(port)
+  hideSavedDescription = false
+  loseTextResponse = false
+
+  viewer = { id: alternateViewerId, displayName: 'Another account' }
+  const wrongTextAccount = await page.request.post(textAction, { form: review, headers: { Origin: url } })
+  assert.equal(wrongTextAccount.status(), 409)
+  assert.equal(textWrites.length, 2)
+  viewer = { id: viewerId, displayName: 'Riley' }
+  await textEditor.getByRole('button', { name: 'Check Linear' }).click()
+  await page.getByText('Issue text saved on Linear.', { exact: true }).waitFor()
+  await page.getByText('durable description', { exact: true }).waitFor()
+  const repeatedText = await page.request.post(textAction, { form: review, headers: { Origin: url }, maxRedirects: 0 })
+  assert.equal(repeatedText.status(), 303)
+  assert.deepEqual(textWrites, [{ title: savedTitle }, { description: descriptionDraft }])
+  assert.equal(textAttempts, 3)
+
+  await page.getByRole('link', { name: 'Edit description' }).click()
+  await textField.fill('')
+  await textEditor.getByRole('button', { name: 'Save' }).click()
+  await page.getByText('Issue text saved on Linear.', { exact: true }).waitFor()
+  await page.getByRole('link', { name: 'Edit description' }).click()
+  assert.equal(await textField.inputValue(), '')
+  assert.equal(issue.description, null)
+  assert.equal(textWrites.at(-1)?.description, '')
+  await textEditor.getByRole('link', { name: 'Cancel' }).click()
+
   assert.ok(!(await page.content()).includes(secret))
   assert.ok(!(await page.content()).includes(credentialFile))
   await draft.click()
@@ -255,7 +368,7 @@ try {
   await page.locator('[data-issue-detail]').getByText('The Linear account belongs to a different workspace.', { exact: true }).waitFor()
   assert.ok(!(await page.content()).includes('Mirror the'))
   assert.deepEqual(errors, [])
-  console.log(`Linear Issues and durable comments passed in ${engine.name()} ${colorScheme}`)
+  console.log(`Linear Issues, durable comments, and text edits passed in ${engine.name()} ${colorScheme}`)
 }
 finally {
   globalThis.fetch = previousFetch

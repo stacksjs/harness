@@ -381,7 +381,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   }
   const metadataFields = selected ? Object.fromEntries(savedViewDetail) : {}
   const metadataHref = selected ? href(metadataFields) : ''
-  const editableText = selected?.tracker === 'azure-devops' ? selected.editableText
+  const editableText = selected?.tracker === 'azure-devops' || selected?.tracker === 'linear' ? selected.editableText
     : hostedAuthority?.canEditText && hostedAuthority.text
       ? { ...hostedAuthority.text, scope: hostedAuthority.scope } : metadata?.editableText
   const textForge = issueForge[selection?.tracker ?? 'github']
@@ -550,7 +550,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
         ...row, href: href({ selected: row.sourceKey, issue: row.number }),
         // A Boards list can trail the revision returned in the selected work item.
         state: current && selected?.tracker === 'azure-devops' ? selected.state : row.state,
-        title: current && selected?.tracker === 'azure-devops' ? selected.title : row.title,
+        title: current && (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear') ? selected.title : row.title,
         dateLabel: row[scope.sort] ? dates.format(row[scope.sort]) : '',
         current,
       }

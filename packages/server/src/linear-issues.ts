@@ -64,7 +64,7 @@ type LinearComment = { id?: string, body?: string, createdAt?: string, url?: str
 type LinearIssue = {
   id?: string, identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
   state?: { type?: string, name?: string }, team?: { key?: string }, creator?: LinearUser, botActor?: { name?: string },
-  assignee?: LinearUser, labels?: Connection<{ name?: string, color?: string }>, description?: string, comments?: Connection<LinearComment>,
+  assignee?: LinearUser, labels?: Connection<{ name?: string, color?: string }>, description?: string | null, comments?: Connection<LinearComment>,
 }
 
 /** The host binds teams explicitly. Credential files are never sent to clients or loaded into process.env. */
@@ -204,15 +204,40 @@ type LinearIssueIdentity = { id?: string, identifier?: string, team?: { key?: st
 type LinearCommentIdentity = { id?: string, body?: string, user?: { id?: string }, issue?: LinearIssueIdentity }
 type LinearViewer = { viewer?: { id?: string } }
 
-function commentAuthority(repository: LinearIssueRepository, number: number, data: LinearViewer & { issue?: LinearIssueIdentity }) {
+function issueAuthority(repository: LinearIssueRepository, number: number, data: LinearViewer & { issue?: LinearIssueIdentity },
+  operation: 'comment' | 'text') {
   const { issue, viewer } = data
   if (!issue?.id || !uuid.test(issue.id) || !viewer?.id || !uuid.test(viewer.id)
     || issue.team?.key !== repository.team || issue.identifier !== repository.team + '-' + number) return null
   const scope = createHash('sha256').update(JSON.stringify([
-    'linear-issue-comment', repository.workspace.profileId, repository.workspace.id, repository.path,
+    'linear-issue-' + operation, repository.workspace.profileId, repository.workspace.id, repository.path,
     repository.key, number, issue.id, viewer.id,
   ])).digest('hex')
   return { scope, issueId: issue.id, viewer: viewer.id }
+}
+
+async function linearMutation<Field extends string, Payload>(
+  key: string, operation: Field, query: string, variables: Record<string, unknown>, signal: AbortSignal,
+) {
+  const response = await linearRequest(key, query, variables, signal).catch(() => null)
+  if (!response) return { denied: false, mutation: null }
+  if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel()
+    return { denied: true, mutation: null }
+  }
+  if (!response.ok && response.status !== 400 && response.status !== 422) {
+    await response.body?.cancel()
+    return { denied: false, mutation: null }
+  }
+  const result = await response.json().catch(() => null) as {
+    data?: Partial<Record<Field, Payload>>
+    errors?: { path?: string[], extensions?: { code?: string, type?: string } }[]
+  } | null
+  const mutation = result?.data?.[operation] ?? null
+  const denied = !mutation && Boolean(result?.errors?.some(error =>
+    (!error.path || error.path.length === 1 && error.path[0] === operation)
+    && (error.extensions?.code === 'FORBIDDEN' || error.extensions?.type === 'forbidden')))
+  return { denied, mutation: response.ok && !result?.errors?.length ? mutation : null }
 }
 
 export async function linearIssueCommentWriter(repository: LinearIssueRepository, number: number, signal: AbortSignal) {
@@ -224,7 +249,7 @@ export async function linearIssueCommentWriter(repository: LinearIssueRepository
       ${viewerIdentity}
       issue(id: $id) { id identifier team { key } }
     }`, { id: repository.team + '-' + number }, signal, key)
-  const authority = commentAuthority(repository, number, verified)
+  const authority = issueAuthority(repository, number, verified, 'comment')
   if (!authority) return null
   const { scope, issueId, viewer } = authority
   const matches = (comment: LinearCommentIdentity | undefined, body: string, intent: string) =>
@@ -234,27 +259,11 @@ export async function linearIssueCommentWriter(repository: LinearIssueRepository
   return {
     scope, blocked: '',
     async post(body: string, intent: string) {
-      const response = await linearRequest(key, commentMutation, { input: { id: intent, issueId, body } }, signal).catch(() => null)
-      if (!response) return null
-      if (response.status === 401 || response.status === 403) {
-        await response.body?.cancel()
-        return 'denied' as const
-      }
-      if (!response.ok && response.status !== 400 && response.status !== 422) {
-        await response.body?.cancel()
-        return null
-      }
-      const result = await response.json().catch(() => null) as {
-        data?: { commentCreate?: { success?: boolean, comment?: LinearCommentIdentity } }
-        errors?: { path?: string[], extensions?: { code?: string, type?: string } }[]
-      } | null
-      const mutation = result?.data?.commentCreate
-      if (response.ok && !result?.errors?.length && mutation?.success === true && matches(mutation.comment, body, intent))
-        return { id: intent }
-      if (!mutation && result?.errors?.some(error =>
-        (!error.path || error.path.length === 1 && error.path[0] === 'commentCreate')
-        && (error.extensions?.code === 'FORBIDDEN' || error.extensions?.type === 'forbidden')))
-        return 'denied' as const
+      const { mutation, denied } = await linearMutation<'commentCreate', { success?: boolean, comment?: LinearCommentIdentity }>(
+        key, 'commentCreate', commentMutation, { input: { id: intent, issueId, body } }, signal,
+      )
+      if (mutation?.success === true && matches(mutation.comment, body, intent)) return { id: intent }
+      if (denied) return 'denied' as const
       // A duplicate identifier can surface as a validation error after a committed write.
       // Check the identifier before deciding an ambiguous failure is a rejection.
       return null
@@ -265,6 +274,47 @@ export async function linearIssueCommentWriter(repository: LinearIssueRepository
         repository, recoverCommentQuery, { id: intent }, signal, key,
       )
       return trusted() && data.viewer?.id === viewer && matches(data.comment, body, intent) ? intent : null
+    },
+  }
+}
+
+type LinearIssueText = LinearIssueIdentity & { title?: string, description?: string | null }
+
+function linearText(issue: LinearIssueText | undefined) {
+  if (typeof issue?.title !== 'string' || (issue.description !== null && typeof issue.description !== 'string')) return null
+  return { title: issue.title, body: issue.description?.replace(/\r\n?/gu, '\n') ?? '' }
+}
+
+export async function linearIssueTextWriter(repository: LinearIssueRepository, number: number, signal: AbortSignal) {
+  const key = await linearCredential(repository)
+  const read = () => linearQuery<LinearViewer & { issue?: LinearIssueText }>(repository, `
+    query HarnessLinearTextAuthority($id: String!) {
+      ${identity}
+      ${viewerIdentity}
+      issue(id: $id) { id identifier team { key } title description }
+    }`, { id: repository.team + '-' + number }, signal, key)
+  const initial = await read()
+  const authority = issueAuthority(repository, number, initial, 'text')
+  const text = linearText(initial.issue)
+  if (!authority || !text) return null
+  return {
+    ...authority, text, canEditText: true,
+    async write(field: 'title' | 'body', value: string, trusted: () => boolean) {
+      const latest = await read().catch(() => null)
+      if (!latest) return 'unavailable' as const
+      if (!trusted() || issueAuthority(repository, number, latest, 'text')?.scope !== authority.scope
+        || linearText(latest.issue)?.[field] !== text[field]) return 'stale' as const
+      const { mutation, denied } = await linearMutation<'issueUpdate', { success?: boolean, issue?: LinearIssueText }>(
+        key, 'issueUpdate', `
+          mutation HarnessLinearIssueUpdate($id: String!, $input: IssueUpdateInput!) {
+            issueUpdate(id: $id, input: $input) { success issue { id identifier team { key } title description } }
+          }`, { id: authority.issueId, input: { [field === 'body' ? 'description' : 'title']: value } }, signal,
+      )
+      const saved = mutation?.issue
+      if (mutation?.success === true && saved?.id === authority.issueId && saved.team?.key === repository.team
+        && saved.identifier === repository.team + '-' + number && linearText(saved)?.[field] === value)
+        return 'updated' as const
+      return denied ? 'denied' as const : 'pending' as const
     },
   }
 }
@@ -283,9 +333,12 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
       author: comment.user?.displayName ?? comment.botActor?.name ?? '',
       url: row.url + '#comment-' + comment.id }]
   })
+  const text = linearText(issue)
+  const textAuthority = issueAuthority(repository, number, data, 'text')
   return {
     ...row, dateLabel: row.created ? dateLabel.format(row.created) : '', description: issue.description?.slice(0, 65_536) ?? '',
-    commentScope: commentAuthority(repository, number, data)?.scope ?? '',
+    commentScope: issueAuthority(repository, number, data, 'comment')?.scope ?? '',
+    editableText: text && textAuthority ? { ...text, scope: textAuthority.scope } : null,
     activity, reactions: null, activityAvailable: Array.isArray(issue.comments?.nodes), activityDegraded: false,
     commentTotal: activity.length, olderActivity: issue.comments?.pageInfo?.hasPreviousPage ? issueActivityCursor(issue.comments.pageInfo.startCursor) : '',
     newerActivity: '', commentPage: 0, moreComments: false, relatedRequests: [] as IssueRelatedRequest[],

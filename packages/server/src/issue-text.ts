@@ -6,6 +6,7 @@ import { azureDevOpsIssueTextWriter } from './azure-devops-issues'
 import { patchForgejoIssue, readForgejoIssueAuthority } from './forgejo-issues'
 import { gitLabIssueCredential, readGitLabIssueText, writeGitLabIssueText } from './gitlab-issues'
 import { issueReferenceForSelection, trustedIssueRepositories } from './issue-repositories'
+import { linearIssueTextWriter } from './linear-issues'
 import { issueWriteScope, readIssueMetadataAuthority } from './issue-metadata'
 import { repositoryGitHubCredential, repositoryGitHubRequest, RepositoryPullRequestError } from './repository-pull-request'
 
@@ -53,13 +54,13 @@ export async function submitIssueText(state: HarnessState, query: URLSearchParam
   const intent = values.get('intent') ?? ''
   const raw = values.get('text')
   const operation = values.get('operation') ?? 'save'
-  if (!reference || reference.tracker === 'linear' || !state.profiles.has(profile) || !field || !digestPattern.test(scope) || !digestPattern.test(before)
+  if (!reference || !state.profiles.has(profile) || !field || !digestPattern.test(scope) || !digestPattern.test(before)
     || !tokenPattern.test(intent) || raw === null || !['save', 'preview', 'write', 'rebase'].includes(operation)
     || (field === 'title' && (operation === 'preview' || operation === 'write'))) return null
   const text = raw.replace(/\r\n?/gu, '\n')
   const value = field === 'title' ? text.trim() : text
   const draft = { field, scope, before, intent, text }
-  const forge = { 'azure-devops': 'Azure DevOps', github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' }[reference.tracker]
+  const forge = { 'azure-devops': 'Azure DevOps', github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo', linear: 'Linear' }[reference.tracker]
   const finish = (result: Result, current?: string, nextDraft = draft) =>
     ({ result, field, draft: nextDraft, current, currentVersion: current === undefined ? '' : hash(current), message: messages[result].replaceAll('GitHub', forge) })
   if (text.length > issueTextLimits[field] || text.includes('\0') || (field === 'title' && (!value || /\n/u.test(value))))
@@ -71,7 +72,7 @@ export async function submitIssueText(state: HarnessState, query: URLSearchParam
   if (operation === 'save') writing.add(key)
   try {
     const repository = (await trustedIssueRepositories(state.workspaces.values(), profile, signal)).get(repositoryKey)
-    if (!repository || repository.tracker === 'linear' || repository.tracker !== reference.tracker) return finish('changed')
+    if (!repository || repository.tracker !== reference.tracker) return finish('changed')
     const trusted = () => {
       const workspace = state.workspaces.get(repository.workspace.id)
       return Boolean(workspace?.trusted && !workspace.scratch && workspace.profileId === profile && workspace.path === repository.workspace.path)
@@ -79,6 +80,10 @@ export async function submitIssueText(state: HarnessState, query: URLSearchParam
     const gitLab = repository.tracker === 'gitlab' ? { repository, credential: await gitLabIssueCredential(repository, signal) } : null
     const credential = repository.tracker === 'github' ? await repositoryGitHubCredential(repository.path, signal) : undefined
     const read = async () => {
+      if (repository.tracker === 'linear') {
+        const writer = await linearIssueTextWriter(repository, reference.number, signal)
+        return writer && { ...writer, write: (value: string) => writer.write(field, value, trusted) }
+      }
       if (repository.tracker === 'azure-devops') {
         const writer = await azureDevOpsIssueTextWriter(repository, reference.number, signal)
         return writer && { ...writer, write: (value: string) => writer.write(field, value) }
@@ -147,7 +152,7 @@ export async function submitIssueText(state: HarnessState, query: URLSearchParam
       receipts.confirm(intent, fingerprint)
       return finish('updated')
     }
-    if (outcome === 'denied' || outcome === 'refused') {
+    if (outcome === 'denied' || outcome === 'refused' || outcome === 'unavailable') {
       receipts.reject(intent, fingerprint)
       return finish(outcome)
     }
