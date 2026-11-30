@@ -32,7 +32,7 @@ import { createIssue, issueTemplates } from './issue-create'
 import { submitIssueText } from './issue-text'
 import { submitIssueComment } from './issue-comment'
 import { updateIssueMetadata } from './issue-metadata'
-import { issueThreadUpdate, issueWorkspace, renderIssueMarkdown } from './issue-workspace'
+import { issueThreadUpdate, issueWorkspace, loadAzureIssueActivity, renderIssueActivityMarkdown, renderIssueMarkdown } from './issue-workspace'
 import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { trustedIssueRepositories } from './issue-repositories'
 import { ComposerAttachments } from './composer-attachments'
@@ -2854,12 +2854,24 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           .catch(() => Response.json({ error: 'workflow-storage-unavailable' }, { status: 503 }))
       }
 
-      if (['/issues', '/issues/threads', '/issues/metadata', '/issues/comments', '/issues/text', '/issues/reactions', '/issues/templates', '/issues/create'].includes(url.pathname)) {
+      if (['/issues', '/issues/activity', '/issues/threads', '/issues/metadata', '/issues/comments', '/issues/text', '/issues/reactions', '/issues/templates', '/issues/create'].includes(url.pathname)) {
         const headers = { 'cache-control': 'private, no-store', 'content-type': 'text/html; charset=utf-8',
           'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin' }
         const site = request.headers.get('sec-fetch-site')
         if (!canUseHostPrivileges(request, url) || !isLoopbackHost(srv.requestIP(request)?.address ?? '')
           || site === 'cross-site' || site === 'same-site') return new Response(null, { status: 403, headers })
+        if (url.pathname === '/issues/activity') {
+          const jsonHeaders = { ...headers, 'content-type': 'application/json' }
+          if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...jsonHeaders, allow: 'GET' } })
+          srv.timeout(request, 70)
+          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(60_000)])
+          return loadAzureIssueActivity(engine.current, url.searchParams, signal).then(async (page) => {
+            if (!page) return Response.json({ error: 'issue-unavailable' }, { status: 404, headers: jsonHeaders })
+            const fragment = await renderHarnessTemplate(join(process.cwd(), 'resources/partials/harness-issue-activity-rows.stx'),
+              { activityRows: page.activityRows, textForge: 'Azure DevOps' }, { autoShell: false })
+            return Response.json({ html: renderIssueActivityMarkdown(fragment, page.activityRows), olderHref: page.olderHref }, { headers: jsonHeaders })
+          }).catch(() => Response.json({ error: 'activity-unavailable' }, { status: 503, headers: jsonHeaders }))
+        }
         if (url.pathname === '/issues/threads') {
           if (request.method !== 'POST') return new Response(null, { status: 405, headers: { ...headers, allow: 'POST' } })
           if (request.headers.get('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded')

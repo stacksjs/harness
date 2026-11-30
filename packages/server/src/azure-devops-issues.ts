@@ -291,58 +291,79 @@ async function readRevisionHistory(repository: AzureDevOpsIssueRepository, workI
   return { events, available, incomplete: false, limited: true }
 }
 
-export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
-  const route = ['workItemId=' + number]
+async function readWorkItem(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
+  const item = await runAzure(repository, signal, ['boards', 'work-item', 'show', '--detect', 'false',
+    '--organization', 'https://dev.azure.com/' + repository.organization, '--id', String(number), '--expand', 'relations'])
+  const fields = record(item?.fields)
+  if (item?.id !== number || typeof fields?.['System.TeamProject'] !== 'string'
+    || fields['System.TeamProject'].toLowerCase() !== repository.project.toLowerCase())
+    throw new RepositoryPullRequestError('This work item is unavailable in the selected Azure DevOps project.')
+  return { fields, relations: item.relations }
+}
+
+async function readDiscussion(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
   const window = /^az-(\d{1,15}):(.+)$/u.exec(cursor)
   const continuation = window?.[2] ?? cursor
   const upper = window ? Number(window[1]) : 0
-  const [states, item] = await Promise.all([
-    workItemStates(repository, signal),
-    runAzure(repository, signal, ['boards', 'work-item', 'show', '--detect', 'false',
-      '--organization', 'https://dev.azure.com/' + repository.organization, '--id', String(number), '--expand', 'relations']),
-  ])
-  const closed = new Set(states.map(state => state.toLowerCase()))
-  const issue = issueRow(repository, item, closed)
-  if (!issue || issue.number !== number) throw new RepositoryPullRequestError('This work item is unavailable in the selected Azure DevOps project.')
-  const raw = (item as RawItem).fields!
-  const [comments, relatedRequests, history] = await Promise.all([
-    invoke(repository, signal, 'comments', {
-      version: '7.1-preview',
-      route,
-      query: ['$top=20', 'order=desc', 'api-version=7.1-preview.4', ...(continuation ? ['continuationToken=' + continuation] : [])],
-    }).catch(() => null),
-    relatedPullRequests(repository, item?.relations, signal),
-    readRevisionHistory(repository, number, closed, signal),
-  ])
-  signal.throwIfAborted()
-  const entries = comments?.comments
-  const commentsAvailable = Array.isArray(entries) || (comments !== null && (entries === null || comments.count === 0))
-  const discussion = Array.isArray(entries) ? (entries as Comment[]).slice(0, 20).flatMap((comment): TimedActivity[] => {
+  const result = await invoke(repository, signal, 'comments', {
+    version: '7.1-preview',
+    route: ['workItemId=' + number],
+    query: ['$top=20', 'order=desc', 'api-version=7.1-preview.4', ...(continuation ? ['continuationToken=' + continuation] : [])],
+  })
+  const entries = result?.comments
+  const available = Array.isArray(entries) || (result !== null && (entries === null || result.count === 0))
+  const items = Array.isArray(entries) ? (entries as Comment[]).slice(0, 20).flatMap((comment): TimedActivity[] => {
     if (!comment || comment.isDeleted || !positive(comment.id) || comment.workItemId !== number || typeof comment.text !== 'string') return []
     const at = time(comment.createdDate)
     return [{ kind: 'comment', id: comment.id, at, dateLabel: dateLabel(at),
       author: identity(comment.createdBy, 'displayName'), body: azureText(comment.text, 32_768) }]
   }).reverse() : []
-  const token = comments?.continuationToken
+  const token = result?.continuationToken
   const more = typeof token === 'string' && /^[A-Za-z0-9_+/=:-]{1,1000}$/u.test(token) && token !== continuation ? token : ''
-  // Carry the oldest date into the next page. Revisions between two pages of
-  // comments belong to the earlier page, with equal timestamps kept together.
-  const oldest = discussion.reduce((earliest, comment) => comment.at && (!earliest || comment.at < earliest) ? comment.at : earliest, 0)
-  const lower = more ? oldest : 0
-  const activity = [...discussion, ...history.events.filter(event => (!upper || event.at < upper) && (!lower || event.at >= lower))]
-    .sort((left, right) => left.at - right.at)
+  const oldest = items.reduce((earliest, item) => item.at && (!earliest || item.at < earliest) ? item.at : earliest, 0)
+  return { items, available, upper, lower: more ? oldest : 0, older: more ? 'az-' + oldest + ':' + more : '' }
+}
+
+export async function readAzureDevOpsOlderComments(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
+  await readWorkItem(repository, number, signal)
+  const result = await readDiscussion(repository, number, cursor, signal)
+  if (!result.available) throw new RepositoryPullRequestError('Azure DevOps did not return readable comments.')
+  return result
+}
+
+export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
+  const [states, item] = await Promise.all([
+    workItemStates(repository, signal),
+    readWorkItem(repository, number, signal),
+  ])
+  const closed = new Set(states.map(state => state.toLowerCase()))
+  const issue = issueRow(repository, { id: number, fields: item.fields }, closed)
+  if (!issue) throw new RepositoryPullRequestError('Azure DevOps did not return a readable work item.')
+  const [discussion, relatedRequests, history] = await Promise.all([
+    readDiscussion(repository, number, cursor, signal).catch(() => null),
+    relatedPullRequests(repository, item.relations, signal),
+    readRevisionHistory(repository, number, closed, signal),
+  ])
+  signal.throwIfAborted()
+  // The live timeline starts with all saved revisions. Direct links to older
+  // pages show only revisions in that page's comment window.
+  const windowEvents = cursor && discussion
+    ? history.events.filter(event => (!discussion.upper || event.at < discussion.upper) && (!discussion.lower || event.at >= discussion.lower))
+    : history.events
+  const activity = [...(discussion?.items ?? []), ...windowEvents].sort((left, right) => left.at - right.at)
+  const commentCount = item.fields['System.CommentCount']
   return {
     ...issue,
-    description: azureText(raw['System.Description'] ?? raw['Microsoft.VSTS.TCM.ReproSteps'], 65_536),
+    description: azureText(item.fields['System.Description'] ?? item.fields['Microsoft.VSTS.TCM.ReproSteps'], 65_536),
     dateLabel: dateLabel(issue.created),
     activity,
-    activityAvailable: commentsAvailable || history.available,
-    activityDegraded: history.incomplete || !commentsAvailable,
+    activityAvailable: Boolean(discussion?.available || history.available),
+    activityDegraded: history.incomplete || !discussion?.available,
     activityLimited: history.limited,
-    commentTotal: positive(raw['System.CommentCount']) ? raw['System.CommentCount'] : discussion.length,
+    commentTotal: positive(commentCount) ? commentCount : discussion?.items.length ?? 0,
     commentPage: 0,
     moreComments: false,
-    olderActivity: more ? 'az-' + oldest + ':' + more : '',
+    olderActivity: discussion?.older ?? '',
     newerActivity: '',
     reactions: null,
     relatedRequests,

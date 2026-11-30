@@ -8,7 +8,7 @@ import type { IssueCommentSubmission } from './issue-comment'
 import type { IssueTextSubmission } from './issue-text'
 import type { IssueMetadataEditor, IssueMetadataForm, IssueMetadataKind } from './issue-metadata'
 import type { IssueReactionForm } from './issue-reactions'
-import { listAzureDevOpsIssues, readAzureDevOpsIssue } from './azure-devops-issues'
+import { listAzureDevOpsIssues, readAzureDevOpsIssue, readAzureDevOpsOlderComments } from './azure-devops-issues'
 import { listForgejoIssues, readForgejoIssue } from './forgejo-issues'
 import { readForgejoIssueReactions } from './forgejo-issue-reactions'
 import { readGitLabIssueReactions } from './gitlab-issue-reactions'
@@ -192,6 +192,20 @@ export async function issueThreadUpdate(
     if (!repositories.has(issueRepositoryKey(issue))) return null
   }
   return { type: 'thread.issue.set', sessionId, issue, linked: action === 'link' }
+}
+
+export async function loadAzureIssueActivity(state: HarnessState, query: URLSearchParams, signal: AbortSignal) {
+  const profile = positiveInteger(query.get('profile'))
+  const issue = issueReferenceForSelection(query.get('selected'), positiveInteger(query.get('issue')))
+  const cursor = issueActivityCursor(query.get('activityBefore'))
+  if (issue?.tracker !== 'azure-devops' || !state.profiles.has(profile) || !cursor) return null
+  const repositories = await trustedIssueRepositories(state.workspaces.values(), profile, signal)
+  const repository = repositories.get(issueRepositoryKey(issue))
+  if (repository?.tracker !== 'azure-devops') return null
+  const discussion = await readAzureDevOpsOlderComments(repository, issue.number, cursor, signal)
+  const next = new URLSearchParams(query)
+  next.set('activityBefore', discussion.older)
+  return { activityRows: discussion.items, olderHref: discussion.older ? '/issues?' + next + '#issue-comments' : '' }
 }
 
 export async function issueWorkspace(state: HarnessState, query: URLSearchParams, signal: AbortSignal,
@@ -519,13 +533,17 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   }
 }
 
-export function renderIssueMarkdown(html: string, view: Awaited<ReturnType<typeof issueWorkspace>>) {
-  if (!view.selected) return html
-  const bodies = new Map(view.selected.activity.flatMap(item => item.kind === 'comment' && item.body ? [[String(item.id), item.body]] : []))
-  bodies.set('description', view.selected.description)
-  if (view.textPreview && view.textDraft?.text.trim()) bodies.set('preview', view.textDraft.text)
+export function renderIssueActivityMarkdown(html: string, items: IssueActivityItem[], description?: string, preview?: string) {
+  const bodies = new Map(items.flatMap(item => item.kind === 'comment' && item.body ? [[String(item.id), item.body]] : []))
+  if (description) bodies.set('description', description)
+  if (preview) bodies.set('preview', preview)
   return new HTMLRewriter().on('[data-issue-markdown]', { element(element) {
     const text = bodies.get(element.getAttribute('data-issue-markdown') ?? '')
     if (text) element.setInnerContent(renderPullRequestCommentMarkdown(text), { html: true })
   } }).transform(html)
+}
+
+export function renderIssueMarkdown(html: string, view: Awaited<ReturnType<typeof issueWorkspace>>) {
+  if (!view.selected) return html
+  return renderIssueActivityMarkdown(html, view.selected.activity, view.selected.description, view.textPreview ? view.textDraft?.text : undefined)
 }

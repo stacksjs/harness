@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { readAzureDevOpsIssue } from '../src/azure-devops-issues'
+import { readAzureDevOpsIssue, readAzureDevOpsOlderComments } from '../src/azure-devops-issues'
 import type { AzureDevOpsIssueRepository } from '../src/issue-repositories'
 import { fixtureAzureCli } from './fixtures/azure-cli'
 
@@ -19,22 +19,28 @@ test('orders Azure work item revisions with comments, keeps page boundaries, and
   try {
     const issue = await readAzureDevOpsIssue(target, 42, '', AbortSignal.timeout(30_000))
     expect(issue.activity.map(item => item.body ?? item.label)).toEqual([
-      'Latest board note.', 'closed the work item as Shipped', 'renamed the work item to Restore field notes',
+      'changed status to Doing', 'Latest board note.', 'closed the work item as Shipped', 'renamed the work item to Restore field notes',
       'reopened the work item as Doing', 'removed label Draft', 'added label Mobile', 'unassigned Sam', 'assigned Riley',
     ])
-    expect(issue.activity[1]?.dateLabel).toBe('Nov 20, 2026')
-    expect(issue.activity[1]?.author).toBe('Fixture Editor')
+    expect(issue.activity[2]?.dateLabel).toBe('Nov 20, 2026')
+    expect(issue.activity[2]?.author).toBe('Fixture Editor')
     expect(issue.activityDegraded).toBe(false)
 
     const previous = await readAzureDevOpsIssue(target, 42, issue.olderActivity, AbortSignal.timeout(30_000))
     expect(previous.activity.map(item => item.body ?? item.label)).toEqual(['Earlier board note.', 'changed status to Doing'])
     expect(previous.olderActivity).toBe('')
 
+    const fragment = await readAzureDevOpsOlderComments(target, 42, issue.olderActivity, AbortSignal.timeout(30_000))
+    expect(fragment.items.map(item => item.body)).toEqual(['Earlier board note.'])
+    expect(fragment.older).toBe('')
+    await expect(readAzureDevOpsOlderComments(target, 99, issue.olderActivity, AbortSignal.timeout(30_000)))
+      .rejects.toThrow('unavailable in the selected Azure DevOps project')
+
     writeFileSync(historyFailure, '')
     const partial = await readAzureDevOpsIssue(target, 42, '', AbortSignal.timeout(30_000))
     expect(partial.activityAvailable).toBe(true)
     expect(partial.activityDegraded).toBe(true)
-    expect(partial.activity.map(item => item.body ?? item.label)).toEqual(['Latest board note.'])
+    expect(partial.activity.map(item => item.body ?? item.label)).toEqual(['changed status to Doing', 'Latest board note.'])
   }
   finally {
     process.env.PATH = before

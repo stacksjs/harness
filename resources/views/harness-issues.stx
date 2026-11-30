@@ -93,6 +93,7 @@ export const newerActivityHref = $props.newerActivityHref
 export const states = [{ value: 'open', name: 'Open' }, { value: 'closed', name: 'Closed' }, { value: 'all', name: 'All states' }]
 </script>
 <script client>
+import { loadOlderAzureComments } from '../client/issue-activity'
 import { initialSavedViews, issueViews, savedViewsMenu } from '../client/saved-views'
 
 const issueScope = @json(savedViewScope)
@@ -581,7 +582,12 @@ function closeIssueFilters(event) {
             <h3 id="issue-comments" tabindex="-1">Activity@if(selected.commentTotal) ({{ selected.commentTotal }})@endif</h3>
             @if(olderActivityHref || olderCommentsHref)
               <nav data-issue-pages aria-label="Earlier activity">
-                @if(olderActivityHref)<a data-issue-button href="{{ olderActivityHref }}">@if(selected.tracker === 'azure-devops')Load older comments@else Older activity@endif</a>@endif
+                @if(olderActivityHref && selected.tracker === 'azure-devops')
+                  <a data-issue-button href="{{ olderActivityHref }}" @click="loadOlderAzureComments">Load older comments</a>
+                  <p data-issue-activity-status role="status" hidden></p>
+                @elseif(olderActivityHref)
+                  <a data-issue-button href="{{ olderActivityHref }}">Older activity</a>
+                @endif
                 @if(olderCommentsHref)<a data-issue-button href="{{ olderCommentsHref }}">Older comments</a>@endif
               </nav>
             @endif
@@ -603,36 +609,11 @@ function closeIssueFilters(event) {
             @if(!selected.activityAvailable)
               <p role="status">{{ textForge }} could not load activity. Refresh to try again.</p>
             @elseif(!activityRows.length)
-              <p>No activity on this page.</p>
-            @else
-              @foreach(activityRows as item)
-                @if(item.kind === 'comment')
-                  <article id="issue-comment-{{ item.id }}" tabindex="-1">
-                    <header>
-                      <strong>{{ item.author || textForge + ' user' }}</strong>
-                      @if(item.url)
-                        <a href="{{ item.url }}" target="_blank" rel="noreferrer" aria-label="View comment {{ item.id }} on {{ textForge }}">{{ item.dateLabel || 'View on ' + textForge }}</a>
-                      @elseif(item.dateLabel)
-                        <span>{{ item.dateLabel }}</span>
-                      @endif
-                    </header>
-                    <div data-issue-markdown="{{ item.id }}" class="transcript-markdown"></div>
-                    @if(item.reactions)
-                      @include('../partials/harness-issue-reactions', { bar: item.reactions, barLabel: 'Comment ' + item.id + ' reactions' })
-                    @endif
-                  </article>
-                @else
-                  <div data-issue-event>
-                    @if(item.author)<strong>{{ item.author }}</strong>@endif
-                    <span>{{ item.label }}</span>
-                    @if(item.href)
-                      <a href="{{ item.href }}" @if(item.external)target="_blank" rel="noreferrer"@endif>{{ item.linkLabel }}</a>
-                    @endif
-                    <span>{{ item.dateLabel }}</span>
-                  </div>
-                @endif
-              @endforeach
+              <p data-issue-activity-empty>No activity on this page.</p>
             @endif
+            <div data-issue-activity-rows>
+              @include('../partials/harness-issue-activity-rows')
+            </div>
             @if(newerActivityHref || newerCommentsHref)
               <nav data-issue-pages aria-label="Later activity">
                 @if(newerActivityHref)<a data-issue-button href="{{ newerActivityHref }}">@if(selected.tracker === 'azure-devops')Latest comments@else Newer activity@endif</a>@endif
