@@ -12,6 +12,7 @@ import { Database } from 'bun:sqlite'
 import { Terminal } from '@harness/ansi'
 import { decode, encode, environmentDescriptorPath } from '@harness/contract'
 import { derivedId } from '@harness/engine'
+import { openPreviewForward, pairPreviewForward } from '../../../app/Support/preview-forward'
 import * as clientBundle from '../src/client-bundle'
 import { describeEnvironment } from '../src/environment-identity'
 import { issueWorkspace } from '../src/issue-workspace'
@@ -3446,6 +3447,89 @@ describe('environment identity and device administration', () => {
     }
   })
 })
+
+it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwards a paired thread preview and disconnects it on revocation', async () => {
+  const databasePath = join(dir, 'preview-forward.sqlite')
+  prepareDatabase(databasePath)
+  const remote = await serve({ port: 0, remote: true, databasePath, localTokenPath: join(dir, 'preview-forward-token') })
+  const external = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('Unrelated listener') })
+  let admin: TestClient | undefined
+  let local: Awaited<ReturnType<typeof openPreviewForward>> | undefined
+  let hotReload: WebSocket | undefined
+  try {
+    const origin = `http://127.0.0.1:${remote.server.port}`
+    const token = remote.access!.localToken
+    const code = await fetch(origin + '/pair/new', { method: 'POST', headers: { authorization: `Bearer ${token}` } })
+      .then(response => response.json()).then(result => result.code)
+    const paired = await pairPreviewForward(origin, code)
+    const deviceId = [...remote.engine.current.devices.keys()][0]!
+    const workspaceId = derivedId('forward-project')
+    const sessionId = derivedId('forward-thread')
+    const siblingId = derivedId('forward-sibling')
+    const dispatch = (id: string, command: CommandEnvelope['command']) => remote.engine.dispatch({ id, at: Date.now(), command })
+    await dispatch('forward-project', { type: 'workspace.register', path: realpathSync(dir), trusted: true })
+    await dispatch('forward-thread', { type: 'session.create', workspaceId, driverKind: 'codex' })
+    await dispatch('forward-sibling', { type: 'session.create', workspaceId, driverKind: 'codex' })
+    const script = join(dir, 'forward-fixture.ts')
+    const portFile = join(dir, 'forward-port')
+    writeFileSync(script, `
+      const dev = Bun.serve({
+        hostname: '127.0.0.1', port: 0,
+        fetch(request, server) {
+          if (new URL(request.url).pathname === '/reload') {
+            if (server.upgrade(request)) return
+          }
+          return new Response('Dev service from the paired thread')
+        },
+        websocket: { message(socket, message) { socket.send(message) } },
+      })
+      await Bun.write(${JSON.stringify(portFile)}, String(dev.port))
+    `)
+    admin = await TestClient.connect(origin.replace('http:', 'ws:') + '/ws', token)
+    admin.send({ t: 'term-open', workspaceId, sessionId })
+    const terminal = await admin.until('term-opened', 'term-error')
+    expect(terminal.t).toBe('term-opened')
+    admin.send({ t: 'term-input', termId: terminal.termId, data: `${JSON.stringify(process.execPath)} --config=/dev/null ${JSON.stringify(script)}\n` })
+    const deadline = Date.now() + 12_000
+    while (!existsSync(portFile) && Date.now() < deadline) await Bun.sleep(100)
+    const port = Number(readFileSync(portFile, 'utf8'))
+    const endpoint = (thread: number, target: number) => `${origin}/s/${thread}/preview-tunnel?port=${target}`
+    const headers = { authorization: `Bearer ${paired}` }
+    expect((await fetch(endpoint(sessionId, port))).status).toBe(401)
+    expect((await fetch(endpoint(sessionId, port), { headers: { cookie: `harness_token=${paired}` } })).status).toBe(403)
+    expect((await fetch(endpoint(sessionId, port), { headers: { ...headers, origin: 'https://outside.invalid' } })).status).toBe(403)
+    expect((await fetch(endpoint(siblingId, port), { headers })).status).toBe(404)
+    expect((await fetch(endpoint(sessionId, external.port), { headers })).status).toBe(404)
+    local = await openPreviewForward({ origin, sessionId, port, token: paired })
+    expect(new URL(local.url).hostname.endsWith('.localhost')).toBe(true)
+    const localOrigin = `http://127.0.0.1:${local.port}`
+    expect(await fetch(localOrigin).then(response => response.text())).toBe('Dev service from the paired thread')
+    hotReload = new WebSocket(localOrigin.replace('http:', 'ws:') + '/reload')
+    const socket = hotReload
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true })
+      socket.addEventListener('error', () => reject(new Error('Preview reload socket did not open.')), { once: true })
+    })
+    const echo = new Promise(resolve => socket.addEventListener('message', event => resolve(event.data), { once: true }))
+    socket.send('reload:css')
+    expect(await echo).toBe('reload:css')
+    const disconnected = new Promise(resolve => socket.addEventListener('close', resolve, { once: true }))
+    admin.send({ t: 'dispatch', envelope: { id: 'forward-revoke', at: Date.now(), command: { type: 'device.revoke', deviceId } } })
+    expect(await admin.until('dispatched')).toMatchObject({ id: 'forward-revoke' })
+    expect(await disconnected).toBeDefined()
+    expect((await fetch(endpoint(sessionId, port), { headers })).status).toBe(401)
+    expect(await fetch(localOrigin).then(() => true, () => false)).toBe(false)
+    await local.close()
+    expect(await fetch(localOrigin).then(() => true, () => false)).toBe(false)
+  }
+  finally {
+    await local?.close()
+    hotReload?.close()
+    admin?.close()
+    external.stop(true)
+    remote.stop()
+  }
+}, 40_000)
 
 describe('harness serve — HTTP', () => {
   it('exports an allowlisted, host-only diagnostics report', async () => {

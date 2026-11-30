@@ -42,6 +42,8 @@ import { trustedIssueRepositories } from './issue-repositories'
 import { ComposerAttachments } from './composer-attachments'
 import { buildClientCodec, buildNativeProbe } from './client-bundle'
 import { readPreviewServers } from './preview-servers'
+import type { PreviewTunnelTarget } from './preview-tunnel'
+import { PreviewTunnels, previewTunnelDestination } from './preview-tunnel'
 import { ProjectClones } from './project-clones'
 import type { ProjectScript } from './project-scripts'
 import { ProjectScripts, respondProjectScripts, scriptIdPattern } from './project-scripts'
@@ -167,6 +169,7 @@ interface SocketData {
    * while leaving the connection it already had free to keep dispatching.
    */
   deviceId: string | null
+  previewTunnel?: PreviewTunnelTarget
   canUseHostPrivileges: boolean
   canManageDevices: boolean
   /** Sessions this socket has subscribed to. Empty means "not subscribed". */
@@ -1481,6 +1484,29 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const resumableAttentionSockets = new Map<HarnessSocket, number>()
   const terminals = new WorkspaceTerminals<HarnessSocket>(send, new TerminalHistoryStore(databasePath))
   const previewScans = new Map<string, ReturnType<typeof readPreviewServers>>()
+  const previewTunnels = new PreviewTunnels<HarnessSocket>()
+
+  function previewScopeAvailable(workspaceId: number, sessionId: number): boolean {
+    const session = engine.current.sessions.get(sessionId)
+    return Boolean(session && session.workspaceId === workspaceId && session.state !== 'stopped'
+      && !session.navigation?.archivedAt && engine.current.workspaces.get(workspaceId)?.trusted)
+  }
+
+  async function threadPreviewServers(workspaceId: number, sessionId: number) {
+    const scope = { workspaceId, sessionId }
+    const roots = terminals.processIds(scope)
+    const rootKey = roots.join(',')
+    const key = `${sessionId}:${rootKey}`
+    let scan = previewScans.get(key)
+    if (!scan) {
+      scan = readPreviewServers(roots, previewOwner(sessionId)).finally(() => previewScans.delete(key))
+      previewScans.set(key, scan)
+    }
+    const result = await scan
+    const servers = rootKey === terminals.processIds(scope).join(',') ? result.servers : []
+    return { ...result, servers }
+  }
+
   const terminalScopeExists = (scope: TerminalScope) => engine.current.workspaces.has(scope.workspaceId)
     && (scope.sessionId === undefined || engine.current.sessions.get(scope.sessionId)?.workspaceId === scope.workspaceId)
   terminals.prune(terminalScopeExists)
@@ -1856,7 +1882,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
    * relevant to every open client, and none of them subscribe to it.
    */
   function broadcast(events: Awaited<ReturnType<Engine['dispatch']>>['events']): void {
-    if (events.length > 0) invalidateRenders()
+    if (events.length > 0) {
+      invalidateRenders()
+      previewTunnels.endMatching(target => !previewScopeAvailable(target.workspaceId, target.sessionId), 'Preview scope closed.')
+    }
     const changedProfiles = new Set<number>()
     let reschedule = false
     for (const event of events) {
@@ -1883,6 +1912,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       if (event.payload.type === 'device.revoked' || event.payload.type === 'device.renewed') {
         const { deviceId } = event.payload
         const reason = event.payload.type === 'device.revoked' ? 'access revoked' : 'access renewed'
+        previewTunnels.endMatching(target => target.deviceId === deviceId, reason)
         for (const socket of sockets) {
           if (socket.data.deviceId !== deviceId) continue
           attentionSockets.delete(socket)
@@ -3062,21 +3092,48 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
         const session = engine.current.sessions.get(Number(previewServersRoute[1]))
         if (!session || !engine.current.workspaces.has(session.workspaceId)) return new Response(null, { status: 404, headers })
-        const scope = { workspaceId: session.workspaceId, sessionId: session.id }
-        const roots = terminals.processIds(scope)
-        const rootKey = roots.join(',')
-        const key = `${scope.sessionId}:${rootKey}`
-        let scan = previewScans.get(key)
-        if (!scan) {
-          scan = readPreviewServers(roots, previewOwner(session.id)).finally(() => previewScans.delete(key))
-          previewScans.set(key, scan)
-        }
-        return scan.then(result => {
-          const current = engine.current.sessions.get(scope.sessionId)
-          if (!current || current.workspaceId !== scope.workspaceId) return new Response(null, { status: 404, headers })
-          const servers = rootKey === terminals.processIds(scope).join(',') ? result.servers : []
-          return Response.json({ ...result, servers }, { headers })
+        const result = await threadPreviewServers(session.workspaceId, session.id)
+        const current = engine.current.sessions.get(session.id)
+        if (!current || current.workspaceId !== session.workspaceId) return new Response(null, { status: 404, headers })
+        return Response.json(result, { headers })
+      }
+
+      const previewTunnelRoute = /^\/s\/([1-9]\d*)\/preview-tunnel$/u.exec(url.pathname)
+      if (previewTunnelRoute) {
+        const headers = { 'cache-control': 'private, no-store' }
+        // Only a paired client presenting a bearer can request a raw forward.
+        // Browser cookies alone can never open one.
+        const bearer = request.headers.get('authorization')
+        const origin = request.headers.get('origin')
+        if (!access || !bearer?.startsWith('Bearer ') || (origin !== null && origin !== url.origin))
+          return new Response(null, { status: 403, headers })
+        const deviceId = access.authenticate(request).deviceId
+        if (!deviceId) return new Response(null, { status: 401, headers })
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+        const rawPort = url.searchParams.get('port') ?? ''
+        const port = Number(rawPort)
+        if (!/^\d{1,5}$/u.test(rawPort) || port < 1 || port > 65535) return new Response(null, { status: 400, headers })
+        const id = Number(previewTunnelRoute[1])
+        const session = engine.current.sessions.get(id)
+        if (!session || !previewScopeAvailable(session.workspaceId, id)) return new Response(null, { status: 404, headers })
+        const result = await threadPreviewServers(session.workspaceId, id)
+        if (access.authenticate(request).deviceId !== deviceId) return new Response(null, { status: 401, headers })
+        if (!previewScopeAvailable(session.workspaceId, id)) return new Response(null, { status: 404, headers })
+        const target = result.servers.map(server => previewTunnelDestination(server.url, port)).find(Boolean)
+        if (!target) return Response.json({ error: 'This port is not a running preview for the selected thread.' }, { status: 404, headers })
+        if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response(null, { status: 204, headers })
+        const upgraded = srv.upgrade(request, {
+          data: {
+            previewTunnel: { ...target, workspaceId: session.workspaceId, sessionId: id, deviceId, tokenHash: engine.current.devices.get(deviceId)?.tokenHash },
+            deviceId,
+            canUseHostPrivileges: false,
+            canManageDevices: false,
+            subscriptions: new Set<number>(),
+            catchingUp: new Map<number, HarnessEvent[]>(),
+            cursors: new Map<number, number>(),
+          },
         })
+        return upgraded ? undefined : new Response(null, { status: 426, headers })
       }
 
       // Shared page assets. Checked before the page routes because their
@@ -3974,16 +4031,37 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
     websocket: {
       open(socket) {
+        const preview = socket.data.previewTunnel
+        if (preview) {
+          const activeDevice = engine.current.devices.get(preview.deviceId)
+          if (preview.deviceId !== 'local' && (!activeDevice || activeDevice.tokenHash !== preview.tokenHash)) {
+            socket.close(4001, 'Preview access changed.')
+          }
+          else if (previewScopeAvailable(preview.workspaceId, preview.sessionId)) previewTunnels.open(socket, preview)
+          else socket.close(4001, 'Preview scope closed.')
+          return
+        }
         sockets.add(socket)
         send(socket, { t: 'ready', profiles: engine.current.profiles.size })
       },
       close(socket) {
+        if (socket.data.previewTunnel) {
+          previewTunnels.disconnect(socket)
+          return
+        }
         sockets.delete(socket)
         attentionSockets.delete(socket)
         resumableAttentionSockets.delete(socket)
         terminals.disconnect(socket)
       },
+      drain(socket) {
+        if (socket.data.previewTunnel) previewTunnels.drain(socket)
+      },
       message(socket, message) {
+        if (socket.data.previewTunnel) {
+          previewTunnels.write(socket, message)
+          return
+        }
         // Text frames are not part of the protocol: the contract is CBOR, and
         // silently accepting JSON would let two encodings drift apart.
         if (typeof message === 'string') {
@@ -4059,6 +4137,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       void runtime.stopAll()
       settlementAbort.abort()
       terminals.shutdown()
+      previewTunnels.endMatching(() => true, 'Host is closing.')
       server.stop(true)
       savedProviders.close()
       projectScripts.close()
