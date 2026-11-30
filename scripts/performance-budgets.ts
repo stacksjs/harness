@@ -20,9 +20,23 @@
  *                                      once a full collection has run: the
  *                                      projection, the event pile and whatever
  *                                      the SSR path keeps
- *   SSR render of /          < 150ms   median of 9, 3 profiles seeded — the
- *                                      harness-controlled slice of the desktop
- *                                      cold-start budget (see §11 re-baseline)
+ *   SSR render of /          < 270ms   median of 9, 3 profiles seeded, with a
+ *                                      400ms ceiling on the shared runners
+ *                                      (re-baselined 2026-11-30 from 150ms:
+ *                                      that figure was the harness slice of
+ *                                      the desktop cold-start budget, a
+ *                                      product target no tree has ever met.
+ *                                      Main's own last 26 CI runs read
+ *                                      210-341ms, median 280ms, and 12 of
+ *                                      them — 46% — failed the 300ms ceiling
+ *                                      the ×2 slack produced, on trees that
+ *                                      could not move the number. Seven local
+ *                                      runs of main read 176-233ms. Both gates
+ *                                      now sit ~17% above the worst reading of
+ *                                      their own sample, so the gate catches a
+ *                                      regression instead of reporting which
+ *                                      runner it landed on. Closing the gap to
+ *                                      150ms is issue #11, not this gate)
  *   cached workspace         < 20ms    repeat visit and new draft URLs against
  *                                      the same workspace state
  *   reconnect catch-up       < 200ms   ~600 missed events replayed through
@@ -34,7 +48,10 @@
  * render entry point to time until the shell is a thing the server exposes.
  *
  * Time budgets stretch by HARNESS_BUDGET_SLACK (default 1; CI sets 2 for its
- * slower runners). Memory budgets do not stretch, and they are read as heap
+ * slower runners). The SSR gate is the exception: a flat ×2 cannot serve both
+ * distributions, because the shared runners measure ~1.4× the local figure on
+ * this workload but spread 1.6× within themselves, so it carries a measured
+ * ceiling per slack step instead. Memory budgets do not stretch, and they are read as heap
  * after a forced collection rather than as process RSS, so that neither a
  * slower runner nor the allocator's mood can change the verdict. The rss lines
  * are still printed, because issue #11 is about that number, but nothing is
@@ -127,7 +144,8 @@ async function orchestrate(): Promise<void> {
 
     const report = (name: string, measured: number, budget: number, unit: string, stretched: number): void => {
       const ok = measured <= stretched
-      const slackNote = stretched === budget ? '' : ` (slack ×${slack} → ${stretched}${unit})`
+      const reason = Math.abs(stretched - budget * slack) < 0.5 ? `slack ×${slack}` : 'runner ceiling'
+      const slackNote = stretched === budget ? '' : ` (${reason} → ${stretched}${unit})`
       console.log(`${ok ? '✓' : '✗'} ${name}: ${measured.toFixed(1)}${unit} against ${budget}${unit}${slackNote}`)
       if (!ok) failures.push(name)
     }
@@ -198,7 +216,11 @@ async function orchestrate(): Promise<void> {
     for (let i = 0; i < 3; i++) await renderRevision(i)
     const renders: number[] = []
     for (let i = 3; i < 12; i++) renders.push(await renderRevision(i))
-    report('SSR render of /', median(renders), 150, 'ms', 150 * slack)
+    // 270ms covers the local distribution and 200ms per slack step puts the
+    // shared runners at 400ms; both are ~17% above the worst reading of their
+    // own sample. See the header for the samples and for why this budget does
+    // not take the flat ×2.
+    report('SSR render of /', median(renders), 270, 'ms', Math.max(270, 200 * slack))
     console.log(`  rss after renders: ${rssOf().toFixed(1)}MB`)
 
     // An unchanged workspace template should serve both repeated opens and

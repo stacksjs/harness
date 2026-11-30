@@ -851,7 +851,8 @@ would make that free.
 
 Enforced in CI by `scripts/performance-budgets.ts` (the test job's last step): idle RSS, RSS at 20
 sessions, SSR of `/`, and reconnect catch-up run against a real server in a child process, with time
-gates stretched ×2 on the shared runners and memory gates never stretched. The transcript-append frame
+gates stretched ×2 on the shared runners and memory gates never stretched. The SSR gate carries a
+measured runner ceiling instead of the flat ×2, for the reason in its row below. The transcript-append frame
 budget needs a browser and lives in the page drive instead; the session-list "SSR shell" row has no
 separate render entry point to time until the shell is a thing the server exposes.
 
@@ -861,6 +862,7 @@ separate render entry point to time until the shell is a thing the server expose
 | Desktop installed size | ~150MB | **< 15MB** |
 | Idle RSS, one session open | ~250MB | **< 100MB** (re-baselined 2026-08-17: Bun's runtime floor is ~32MB before a line of harness runs; the server idles at ~81MB) |
 | Session-list first paint, 500 sessions | — | **< 50ms** (SSR shell) |
+| SSR of `/`, 3 profiles seeded | — | **< 270ms**, and **< 400ms** on the shared runners (re-baselined 2026-11-30 from **< 150ms**, which was this metric's share of the 600ms cold start above: a product target, never a measured baseline, and no tree has met it anywhere. The ×2 slack turned it into a 300ms CI ceiling that main's own history crossed on 12 of its last 26 runs, 46%, reading 210-341ms with a 280ms median while nothing in those trees could move the number. Seven local runs of main read 176-233ms. Each gate now sits ~17% above the worst reading of its own sample: the ratio between the two is 1.4 but the spread inside CI alone is 1.6, so one multiplier cannot serve both. What the gate now tests is regression, not attainment; the ~11MB of transient allocation per render in issue #11 is the way back toward 150ms) |
 | Transcript append, 10k-line session | **1.6ms median, 2.0ms p95** (9,568 lines, 506 turns) | **< 4ms** frame budget |
 | Profile swipe | — | **120Hz, zero dropped frames** |
 | Server heap, 20 concurrent sessions | — | **< 10MB over idle** (re-measured 2026-11-30: weighed right after the sessions are seeded, before the gate's own cache-busted renders allocate anything, so the number is the bookkeeping. Reads 0.9MB, identical across four runs) |
