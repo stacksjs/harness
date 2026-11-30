@@ -48,7 +48,7 @@ import { projectWorktreeLayout, resolveProjectRepository, scanProjectRepositorie
 import { findPromptLinkProject, linkedProject, promptLinkProjects } from './prompt-link-projects'
 import { parsePullRequest, promptLinkKeys } from './prompt-links'
 import { fetchPullRequest, findPullRequestThread } from './pull-request-links'
-import { CommitGenerationError, createRepositoryCommit, generatedCommitMessage, prepareRepositoryCommit, readRepositoryBody, readRepositorySubmission, RepositoryCommitError, reviewedCommitPatch, sameRepositoryCommitFiles, verifyRepositoryCommit } from './repository-commit'
+import { CommitGenerationError, createRepositoryCommit, generatedCommitMessage, prepareRepositoryCommit, readRepositoryBody, readRepositoryInput, readRepositorySubmission, RepositoryCommitError, reviewedCommitPatch, sameRepositoryCommitFiles, verifyRepositoryCommit } from './repository-commit'
 import { planRepositoryBranch, reconcileRepositoryBranch, startRepositoryBranch } from './repository-feature-branch'
 import type { PublicationReceipt } from './repository-publications'
 import { previewCommitPublication, publicationKey, publicationMarker, RepositoryPublications } from './repository-publications'
@@ -72,7 +72,8 @@ import { usageWorkspace } from './usage'
 import { renderSubagentAnswers, subagentTranscript } from './subagent-transcript'
 import type { HistoryProvider, NativeUsageFeed } from './native-usage'
 import { NativeUsageHistory } from './native-usage'
-import { searchThreadMentions, searchThreads } from './thread-search'
+import { searchThreadMentions, searchThreads, threadSearchPickQuery } from './thread-search'
+import { ThreadSearchHistory } from './thread-search-history'
 import { respondWorkspaceEditor } from './workspace-editors'
 import { createWorkspaceFileSearch } from './workspace-file-search'
 import { respondWorkspaceFile } from './workspace-files'
@@ -257,6 +258,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const deletionWorktrees = new WeakMap<CommandEnvelope, DoomedWorktree[]>()
   const scratchDirectory = resolve(options.scratchDirectory ?? join(homedir(), '.harness', 'scratch'))
   const store = new SqliteStore(databasePath)
+  const threadSearchHistory = new ThreadSearchHistory(databasePath)
   const reviewReplies = new PullRequestReplyReceipts(databasePath)
   const publications = new RepositoryPublications(databasePath)
   const previewDatabase = await realpath(databasePath).catch(() => resolve(databasePath))
@@ -1637,6 +1639,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       if (event.payload.type === 'profile.deleted') {
         terminals.prune(terminalScopeExists)
         projectSetup.prune(terminalScopeExists)
+        try { threadSearchHistory.clearProfile(event.payload.profileId) }
+        catch { console.warn('Could not clear thread search history for a deleted profile.') }
         changedProfiles.add(event.payload.profileId)
       }
       if (event.payload.type === 'session.permission-changed')
@@ -2723,7 +2727,30 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         return response.catch(() => Response.json({ error: 'Could not read workspace files.' }, { status: 503, headers }))
       }
 
+      if (url.pathname === '/threads/open' && request.method === 'POST') {
+        const headers = { 'cache-control': 'private, no-store' }
+        const origin = request.headers.get('origin')
+        const site = request.headers.get('sec-fetch-site')
+        if (site === 'cross-site' || site === 'same-site' || (origin !== null && origin !== url.origin)
+          || (!access && (!canUseHostPrivileges(request, url) || !isLoopbackHost(srv.requestIP(request)?.address ?? ''))))
+          return new Response(null, { status: 403, headers })
+        const input = await readRepositoryInput(request, 2048)
+        const profileId = input?.profileId
+        const sessionId = input?.sessionId
+        if (typeof profileId !== 'number' || !Number.isSafeInteger(profileId)
+          || typeof sessionId !== 'number' || !Number.isSafeInteger(sessionId)
+          || (input?.query !== undefined && (typeof input.query !== 'string' || input.query.length > 120)))
+          return new Response(null, { status: 400, headers })
+        if (access && !access.authenticate(request).ok) return new Response(null, { status: 401, headers })
+        const session = engine.current.sessions.get(sessionId)
+        if (!session || session.navigation?.archivedAt || engine.current.workspaces.get(session.workspaceId)?.profileId !== profileId)
+          return new Response(null, { status: 404, headers })
+        threadSearchHistory.record(profileId, sessionId, Date.now(), threadSearchPickQuery(typeof input?.query === 'string' ? input.query : ''))
+        return new Response(null, { status: 204, headers })
+      }
+
       if (url.pathname === '/threads/search' && request.method === 'GET') {
+        if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403 })
         const profileId = Number(url.searchParams.get('profile'))
         const query = url.searchParams.get('q') ?? ''
         const current = Number(url.searchParams.get('session')) || undefined
@@ -2731,7 +2758,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const scopedProfile = session && engine.current.workspaces.get(session.workspaceId)?.profileId
         const results = url.searchParams.get('mode') === 'mention'
           ? (current === undefined || scopedProfile === profileId ? searchThreadMentions(engine.current, profileId, query, current) : [])
-          : searchThreads(engine.current, profileId, query)
+          : searchThreads(engine.current, profileId, query, engine.current.profiles.has(profileId) && query.trim()
+            ? threadSearchHistory.read(profileId) : undefined)
         return Response.json({ results }, {
           headers: { 'cache-control': 'no-store' },
         })
@@ -3575,6 +3603,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       projectSetup.close()
       projectClones.close()
       workflows?.stop()
+      threadSearchHistory.close()
       store.close()
       throw error
     }
@@ -3620,6 +3649,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       projectSetup.close()
       projectClones.close()
       workflows?.stop()
+      threadSearchHistory.close()
       store.close()
     },
   }

@@ -5901,12 +5901,27 @@ defineClientPayload({
     }
   }
 
-  function chooseThreadSearchResult(result) {
+  async function chooseThreadSearchResult(result) {
     if (!result) return
+    const query = shareSearch()
     closeThreadSearch()
     if (result.focusDirection) { moveWorkspaceFocus(result.focusDirection); return }
+    await recordThreadOpen(result.id, query)
     navigate(`/s/${result.id}${result.turnId ? `#turn-${result.turnId}` : ''}`)
   }
+
+  function recordThreadOpen(id, query) {
+    if (!id || !Number(activeProfile)) return
+    return fetch('/threads/open', {
+      method: 'POST', signal: AbortSignal.timeout(1500),
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ profileId: Number(activeProfile), sessionId: Number(id), query }),
+    }).catch(() => {})
+  }
+
+  onMount(() => {
+    if (sessionId && !initialNavigation.archivedAt) void recordThreadOpen(sessionId)
+  })
 
   function threadSearchKeydown(event) {
     if (event.isComposing) return

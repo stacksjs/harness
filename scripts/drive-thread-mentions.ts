@@ -27,7 +27,7 @@ const received: string[] = []
 const sourceReply = 'The build needs a signed manifest before rollout.'
 const foreignReply = 'Only the other profile has this fixture answer.'
 const revokedReply = 'This fixture answer belongs to the former trusted project.'
-const host = await serve({ port: 0, databasePath, resolveDriver: () => ({
+const startHost = () => serve({ port: 0, databasePath, resolveDriver: () => ({
   kind: 'codex',
   async probe() { return { status: 'ready' } },
   async create() {
@@ -43,6 +43,7 @@ const host = await serve({ port: 0, databasePath, resolveDriver: () => ({
     }
   },
 }) })
+let host = await startHost()
 const engine = process.env.HARNESS_BROWSER === 'webkit' ? webkit : chromium
 const colorScheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
 const output = process.env.HARNESS_SCREENSHOT_DIR
@@ -216,6 +217,41 @@ try {
   assert.equal(await last.getAttribute('aria-selected'), 'true')
   assert.equal((await query.boundingBox())?.y, position?.y)
   if (output) await page.screenshot({ path: join(output, 'thread-search-scroll-390x520.png'), animations: 'disabled' })
+
+  const pickedId = Number((await last.getAttribute('id'))?.replace('thread-search-result-', ''))
+  assert.ok(pickedId)
+  await query.press('Enter')
+  await page.waitForURL(base + '/s/' + pickedId)
+  const otherClient = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme })
+  try {
+    await otherClient.goto(base + '/s/' + destination)
+    await otherClient.keyboard.press('Control+k')
+    const palette = otherClient.getByRole('dialog', { name: 'Search threads' })
+    await palette.getByRole('combobox').fill('Crowded search')
+    const first = palette.getByRole('option').first()
+    await first.waitFor()
+    assert.equal(await first.getAttribute('id'), 'thread-search-result-' + pickedId)
+    if (output) await otherClient.screenshot({ path: join(output, 'thread-search-prior-pick.png'), animations: 'disabled' })
+  }
+  finally { await otherClient.close() }
+  const rejected = await page.request.post(base + '/threads/open', {
+    headers: { origin: base },
+    data: { profileId: foreignProfile, sessionId: pickedId, query: 'Crowded search' },
+  })
+  assert.equal(rejected.status(), 404)
+  const crossSite = await page.request.post(base + '/threads/open', {
+    headers: { origin: 'https://fixture.invalid' },
+    data: { profileId: profile, sessionId: pickedId, query: 'Crowded search' },
+  })
+  assert.equal(crossSite.status(), 403)
+  host.stop()
+  host = await startHost()
+  const restartedBase = 'http://127.0.0.1:' + host.server.port
+  const afterRestart = await page.request.get(restartedBase + '/threads/search?' + new URLSearchParams({
+    profile: String(profile), q: 'Crowded search',
+  }))
+  assert.equal(afterRestart.status(), 200)
+  assert.equal((await afterRestart.json()).results[0]?.id, pickedId)
   assert.deepEqual(errors, [])
   console.log(`THREAD MENTIONS PASS ${engine.name()} ${colorScheme}`)
 }

@@ -1,8 +1,11 @@
 import type { HarnessState, ProfileState, SessionState, TurnState } from '@harness/engine'
 import { describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, emptyState } from '@harness/engine'
-import { searchThreadMentions, searchThreads } from '../src/thread-search'
+import { searchThreadMentions, searchThreads, threadSearchPickQuery } from '../src/thread-search'
+import { THREAD_SEARCH_PICK_WINDOW_MS, ThreadSearchHistory } from '../src/thread-search-history'
 import { renderHarnessTemplate, renderHarnessView, viewProps } from '../src/views'
 
 /**
@@ -148,6 +151,42 @@ it('server-renders a legacy handoff model label as literal text', async () => {
 })
 
 describe('thread search', () => {
+  it('ranks a prior selection with the same query after restart and expires that preference', () => {
+    const state = stateWith()
+    const now = Date.parse('2026-11-30T12:00:00Z')
+    state.sessions.set(100, session({ lastActivityAt: now - 28 * 86_400_000, navigation: { title: 'École notes' } }))
+    state.sessions.set(101, session({ id: 101, lastActivityAt: now, navigation: { title: 'École planning' } }))
+    const directory = mkdtempSync(join(tmpdir(), 'harness-thread-search-history-'))
+    const path = join(directory, 'history.sqlite')
+    let history = new ThreadSearchHistory(path)
+    const order = (query: string, at: number) => searchThreads(state, 1, query, history.read(1), at).map(result => result.id)
+    try {
+      expect(order('ecole', now)).toEqual([101, 100])
+      history.record(1, 100, now, '')
+      history.record(1, 100, now + 500, threadSearchPickQuery(' ÉCOLE '))
+      expect(history.read(1).get(100)?.score).toBe(1)
+      expect(order('ecole', now + 500)).toEqual([100, 101])
+      history.close()
+      history = new ThreadSearchHistory(path)
+      expect(order('éco', now + 1000)).toEqual([100, 101])
+      expect(history.read(2).size).toBe(0)
+      expect(order('École', now + 501 + THREAD_SEARCH_PICK_WINDOW_MS)).toEqual([101, 100])
+      history.clearProfile(1)
+      expect(history.read(1).size).toBe(0)
+      state.sessions.set(100, session({ lastActivityAt: now, navigation: { title: 'École notes' } }))
+      history.record(1, 100, now, '')
+      history.record(1, 100, now + 60_000, '')
+      expect(history.read(1).get(100)?.score).toBe(1)
+      history.record(1, 100, now + 600_000, '')
+      expect(history.read(1).get(100)?.score).toBeGreaterThan(1)
+      expect(order('ecole', now + 600_000)).toEqual([100, 101])
+    }
+    finally {
+      history.close()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('ranks titles, projects and branches ahead of message hits within one profile', () => {
     const state = stateWith()
     state.sessions.set(101, session({ id: 101, workspaceId: 11, turns: [turn({ prompt: 'Investigation notes', response: 'parser issue is reproduced' })] }))

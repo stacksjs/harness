@@ -1,8 +1,10 @@
 import type { RepositoryPullRequest } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
+import type { ThreadSearchUsage } from './thread-search-history'
 import { assistantPromptText, threadDisplayTitle } from '@harness/contract'
 import { basename } from 'node:path'
 import { parsePullRequest } from './prompt-links'
+import { THREAD_SEARCH_PICK_WINDOW_MS, threadSearchDecay } from './thread-search-history'
 
 interface ThreadSearchDetail {
   label: 'You' | 'Agent' | 'Branch'
@@ -31,6 +33,24 @@ function foldSearchText(text: string, removed?: Array<[offset: number, length: n
     if (length > 0) removed?.push([offset + folded.length, length])
     return folded
   })
+}
+
+export function threadSearchPickQuery(query: string): string {
+  const cut = foldSearchText(query.trim()).toLowerCase().replace(/\s+/g, ' ').slice(0, 32)
+  return (/[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut).trim()
+}
+
+function threadSearchRank(session: SessionState, usage: ThreadSearchUsage | undefined, query: string, now: number) {
+  let exact = 0
+  let prefix = 0
+  for (const pick of usage?.picks ?? []) {
+    if (now - pick.at > THREAD_SEARCH_PICK_WINDOW_MS) continue
+    if (pick.query === query) exact = Math.max(exact, pick.at)
+    else if (query.length >= 3 && pick.query.startsWith(query)) prefix = Math.max(prefix, pick.at)
+  }
+  const recency = session.lastActivityAt === undefined ? 0 : threadSearchDecay(now - session.lastActivityAt)
+  const opens = usage ? usage.score * threadSearchDecay(now - usage.openedAt) : 0
+  return { exact, prefix, score: Math.min(2.5, 1 + recency + 0.5 * Math.log2(1 + opens)) }
 }
 
 function originalSearchOffset(offset: number, removed: ReadonlyArray<[number, number]>): number {
@@ -121,7 +141,13 @@ export function searchThreadMentions(state: HarnessState, profileId: number, que
     .slice(0, MENTION_LIMIT).map(({ id, title, project }) => ({ id, title, project }))
 }
 
-export function searchThreads(state: HarnessState, profileId: number, query: string): ThreadSearchMatch[] {
+export function searchThreads(
+  state: HarnessState,
+  profileId: number,
+  query: string,
+  history?: ReadonlyMap<number, ThreadSearchUsage>,
+  now = Date.now(),
+): ThreadSearchMatch[] {
   const subject = query.trim().slice(0, 120)
   const terms = foldSearchText(subject).split(/\s+/).filter(Boolean).slice(0, 12)
   if (!state.profiles.has(profileId) || terms.length === 0) return []
@@ -141,9 +167,17 @@ export function searchThreads(state: HarnessState, profileId: number, query: str
   const threads: ThreadSearchMatch[] = []
   const messages: ThreadSearchMatch[] = []
 
+  const pickQuery = threadSearchPickQuery(subject)
+  const candidates = []
   for (const session of [...state.sessions.values()].reverse()) {
     const workspace = state.workspaces.get(session.workspaceId)
     if (workspace?.profileId !== profileId || session.navigation?.archivedAt) continue
+    candidates.push({ session, workspace, rank: threadSearchRank(session, history?.get(session.id), pickQuery, now) })
+  }
+  candidates.sort((left, right) =>
+    right.rank.exact - left.rank.exact || right.rank.prefix - left.rank.prefix || right.rank.score - left.rank.score)
+
+  for (const { session, workspace } of candidates) {
     const title = threadTitle(session)
     const project = workspace.scratch ? 'No project' : basename(workspace.path) || workspace.path
     const thread = { id: session.id, title, project }
