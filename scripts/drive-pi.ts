@@ -5,13 +5,13 @@
  *   bun --config=/dev/null scripts/drive-pi.ts
  */
 import type { Locator } from 'playwright-core'
-import type { Driver } from '../packages/drivers/src/types'
+import type { Driver, ProviderEvent } from '../packages/drivers/src/types'
 import type { ServeOptions } from '../packages/server/src/server'
 import { Database } from 'bun:sqlite'
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, webkit } from 'playwright-core'
@@ -37,6 +37,11 @@ const home = join(root, 'agent')
 let endpointCalls = 0
 const summary = 'Native compaction kept fixture-marker-4Z7Q.\nTreat <strong> and {{marker}} as literal source text.'
 const summaryPrompts: string[] = []
+const restartPrompt = 'Begin a harmless check and hold this response for a host restart.'
+const restartPartial = 'Partial response before the host restarted.'
+const restartReply = 'Recovered in the original Pi conversation.'
+const restartRequests: string[] = []
+const releasedRestart = Promise.withResolvers<void>()
 const forkPrompts: Array<{ prompt: string, history: string, input: string }> = []
 let sawNativeSummary = false
 let autoCompactionPending = false
@@ -57,6 +62,9 @@ const server = Bun.serve({
     const compacting = prompt.includes('a conversation to summarize') || prompt.includes('conversation messages to incorporate')
     const recall = prompt.includes('Recall the compacted marker.')
     const streamingUsage = prompt.includes('Stream a context sample.')
+    const restarting = prompt.includes(restartPrompt)
+    const recovered = prompt.includes('The Harness host restarted and interrupted')
+    if (restarting || recovered) restartRequests.push(JSON.stringify(body.messages))
     const autoCompactionTrigger = prompt.includes('Trigger automatic context compaction.')
     if (autoCompactionTrigger && !compacting) autoCompactionPending = true
     if (compacting) {
@@ -72,9 +80,9 @@ const server = Bun.serve({
     const continuing = prompt.includes('Continue after Stop.')
     const forkPrompt = Array.from(prompt.matchAll(/Pi fork fixture: ([^."]+)\./gu)).at(-1)?.[1]
     if (forkPrompt) forkPrompts.push({ prompt: forkPrompt, history: JSON.stringify(body.messages), input: prompt })
-    const end = continuing || compacting || recall || streamingUsage || autoCompactionTrigger || forkPrompt || body.messages.at(-1)?.role === 'tool'
+    const end = restarting || recovered || continuing || compacting || recall || streamingUsage || autoCompactionTrigger || forkPrompt || body.messages.at(-1)?.role === 'tool'
     const delta = end
-      ? { role: 'assistant', content: compacting ? summary
+      ? { role: 'assistant', content: restarting ? restartPartial : recovered ? restartReply : compacting ? summary
         : recall ? 'fixture-marker-4Z7Q'
           : streamingUsage ? 'Streaming a Pi context sample.'
             : continuing ? 'Continued on Pi.' : autoCompactionTrigger ? 'Context limit fixture.'
@@ -89,12 +97,12 @@ const server = Bun.serve({
       usage: streamingUsage ? { prompt_tokens: 117, completion_tokens: 13, total_tokens: 130 }
         : autoCompactionTrigger && !compacting ? { prompt_tokens: 7100, completion_tokens: 5, total_tokens: 7105 }
           : { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } })
-    if (streamingUsage) {
+    if (streamingUsage || restarting) {
       return new Response(new ReadableStream({
         start(controller) {
           const encode = new TextEncoder()
           controller.enqueue(encode.encode('data: ' + JSON.stringify(frame(delta, null)) + '\n\n'))
-          void releasedStream.promise.then(() => {
+          void (restarting ? releasedRestart : releasedStream).promise.then(() => {
             controller.enqueue(encode.encode('data: ' + JSON.stringify(frame({}, 'stop')) + '\n\ndata: [DONE]\n\n'))
             controller.close()
           }).catch(() => {})
@@ -190,7 +198,71 @@ const writePrompt = 'Please write the harmless fixture marker.'
 const reply = 'Fixture done.'
 const errors: string[] = []
 page.on('pageerror', error => errors.push(error.message))
-try {
+const send = page.getByRole('button', { name: 'Send', exact: true })
+const launchExtension = async (command: string) => {
+  await message.fill(command)
+  await send.click()
+}
+const openThread = async (id: number) => {
+  await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + id, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+  await page.locator('[data-composer][data-session-online="true"]').waitFor()
+}
+const sendForkPrompt = async (label: string) => {
+  await launchExtension(`Pi fork fixture: ${label}.`)
+  await page.getByText(`Pi saved ${label}.`, { exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
+}
+
+async function verifyRestartContinuation(): Promise<void> {
+  const recoveryId = derivedId('pi-recovery-thread')
+  await host.engine.dispatch({ id: 'pi-recovery-thread', at, command: {
+    type: 'session.create', workspaceId: workspace, driverKind: 'pi', providerInstanceId: 1, model: 'local-fixture/scratch',
+  } })
+  await page.setViewportSize(viewport)
+  await openThread(recoveryId)
+  await sendForkPrompt('a baseline before automatic restart')
+  await launchExtension(restartPrompt)
+  await page.getByText(restartPartial, { exact: true }).waitFor()
+  const beforeRestart = host.engine.current.sessions.get(recoveryId)!
+  const originalTurn = beforeRestart.turns.at(-1)!
+  const recoveryFile = beforeRestart.providerSessionId
+  assert.ok(existsSync(recoveryFile))
+  assert.equal(originalTurn.boundProviderSessionId, recoveryFile)
+  await page.goto('about:blank')
+  host.stop()
+  host = await serve(options)
+  await openThread(recoveryId)
+  await page.getByText(restartReply, { exact: true }).waitFor()
+  const recoveredThread = host.engine.current.sessions.get(recoveryId)!
+  assert.equal(recoveredThread.providerSessionId, recoveryFile)
+  assert.equal(recoveredThread.turns.at(-2)?.status, 'interrupted')
+  assert.equal(recoveredThread.turns.at(-1)?.restartedFromTurnId, originalTurn.id)
+  assert.equal(restartRequests.length, 2)
+  assert.ok(restartRequests[1]?.includes(restartPrompt))
+
+  const otherHome = join(root, 'restart-other-account')
+  const alias = join(otherHome, 'sessions', 'original.jsonl')
+  mkdirSync(join(otherHome, 'sessions'), { recursive: true })
+  await symlink(recoveryFile, alias)
+  const modelCalls = endpointCalls
+  const wrongAccount = await registry.pi.create({ binaryPath: binary, workspacePath: project, home: otherHome })
+  try {
+    for (const path of [recoveryFile, alias]) {
+      const events: ProviderEvent[] = []
+      for await (const event of wrongAccount.startTurn({
+        text: 'This request must remain outside the original account.',
+        providerSessionId: path, requireResume: true, restartContinuation: true,
+      })) events.push(event)
+      assert.deepEqual(events, [{ type: 'resume-unavailable' }])
+      assert.equal(endpointCalls, modelCalls)
+    }
+  }
+  finally { await wrongAccount.stop() }
+  await sizes('restart-continuation', page.locator('[data-restart-continuation]:visible'))
+
+}
+
+async function verifyPi(): Promise<void> {
   await host.engine.dispatch({ id: 'pi-fixture-profile', at, command: { type: 'profile.create', name: 'Pi parity' } })
   await host.engine.dispatch({ id: 'pi-fixture-workspace', at, command: { type: 'workspace.add', profileId: profile, path: project } })
   await host.engine.dispatch({ id: 'pi-fixture-trust', at, command: { type: 'workspace.trust', workspaceId: workspace, trusted: true } })
@@ -199,6 +271,13 @@ try {
     db.query('INSERT INTO provider_instances (id, profile_id, driver_kind, binary_path, resolved_home, config) VALUES (?, ?, ?, ?, ?, ?)')
       .run(1, profile, 'pi', binary, home, JSON.stringify({ name: 'Work' }))
   }
+  if (process.env.HARNESS_PI_SCENARIO === 'restart') {
+    await verifyRestartContinuation()
+    assert.deepEqual(errors, [])
+    console.log(JSON.stringify({ browserName, appearances, verifiedPiRestart: true, endpointCalls }))
+    return
+  }
+
   await page.goto(settingsUrl())
   await page.locator('[data-agent-row="pi"]').getByRole('button', { name: 'Open Pi', exact: true }).waitFor({ timeout: 10000 })
   await page.getByText('Use /login in Pi to connect a model provider.').waitFor()
@@ -261,11 +340,6 @@ try {
 
   const card = page.locator('[data-question-card]')
   const submitAnswer = card.getByRole('button', { name: 'Submit answer' })
-  const send = page.getByRole('button', { name: 'Send', exact: true })
-  const launchExtension = async (command: string) => {
-    await message.fill(command)
-    await send.click()
-  }
   const completeExtension = async (type: string) => {
     await send.waitFor()
     assert.equal(host.engine.current.sessions.get(sessionId)?.state, 'idle')
@@ -467,15 +541,6 @@ try {
   await host.engine.dispatch({ id: 'pi-native-fork-source', at, command: {
     type: 'session.create', workspaceId: forkWorkspace, driverKind: 'pi', providerInstanceId: 1, model: 'local-fixture/scratch', isolate: true,
   } })
-  const openThread = async (id: number) => {
-    await page.goto('http://127.0.0.1:' + host.server.port + '/s/' + id)
-    await page.locator('[data-composer][data-session-online="true"]').waitFor()
-  }
-  const sendForkPrompt = async (label: string) => {
-    await launchExtension(`Pi fork fixture: ${label}.`)
-    await page.getByText(`Pi saved ${label}.`, { exact: true }).waitFor()
-    await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
-  }
   const forkReply = async (label: string, parent: number) => {
     const response = page.locator('[data-turn]').filter({ hasText: `Pi saved ${label}.` })
     await response.getByRole('button', { name: 'Fork from this response' }).click()
@@ -618,11 +683,16 @@ export default function (pi) {
   assert.equal(host.engine.current.sessions.get(shared)?.providerSessionId, continuedFile)
   await sizes('pi-handoff-after-restart', page.getByText('Pi saved continue after native command.', { exact: true }))
 
+  await verifyRestartContinuation()
+
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone', 'native command during portable handoff', 'handoff labels survive account and catalog renames'], endpointCalls }))
+  console.log(JSON.stringify({ browserName, appearances, checks: ['signed-out', 'catalog selection', 'reasoning', 'deny', 'restart and resume', 'allow', 'stop and continue', 'extension select, input, editor and confirm', 'dialog timeout and decline', 'restart after a first command-only turn', 'streamed context usage', 'native compaction and resumed summary', 'interrupt native compaction', 'automatic threshold compaction', 'historical and inherited native forks', 'same-folder native clone', 'native command during portable handoff', 'handoff labels survive account and catalog renames', 'automatic restart continuation in the original Pi file'], endpointCalls }))
 }
+
+try { await verifyPi() }
 finally {
   releasedStream.resolve()
+  releasedRestart.resolve()
   releasedCompaction.resolve()
   releasedAutoCompaction.resolve()
   await browser.close()
