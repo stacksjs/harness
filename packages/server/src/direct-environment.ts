@@ -1,6 +1,7 @@
 export const environmentsPath = '/settings/environments'
 export const environmentReturnPath = environmentsPath + '/connected'
 export const environmentOpenPath = '/environment/open'
+export const environmentProbePath = '/environment/ready'
 export const environmentVerifyPath = environmentOpenPath + '/verified'
 
 export function isEnvironmentId(value: unknown): value is string {

@@ -22,7 +22,7 @@ import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
-import { directOrigin, environmentOpenPath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId } from './direct-environment'
+import { directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId } from './direct-environment'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -2669,6 +2669,20 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const loopback = isLoopbackHost(url.hostname) && isLoopbackHost(srv.requestIP(request)?.address ?? '')
         return respondWorkflowWebhook(workflows, request, url, allowWorkflowWebhooks, remote || loopback)
           .catch(() => Response.json({ error: 'internal_error' }, { status: 500, headers: { 'cache-control': 'no-store' } }))
+      }
+
+      // Availability alone is public. The selected address still has to
+      // authenticate the browser and verify its environment before entry.
+      if (access && url.pathname === environmentProbePath && request.method === 'GET') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'access-control-allow-origin': '*',
+            'access-control-expose-headers': 'x-harness-route-ready',
+            'x-harness-route-ready': '1',
+            'cache-control': 'no-store',
+          },
+        })
       }
 
       // Commit a document on this origin before entering the workspace so

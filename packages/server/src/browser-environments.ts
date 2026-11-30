@@ -1,4 +1,4 @@
-import { directOrigin, environmentOpenPath, environmentsPath, isEnvironmentId } from './direct-environment'
+import { directOrigin, environmentOpenPath, environmentProbePath, environmentsPath, isEnvironmentId } from './direct-environment'
 
 const directoryKey = 'harness.direct-environments.v1'
 const pendingKey = 'harness.environment-pairing.v1'
@@ -112,4 +112,30 @@ export function moveEnvironmentRoute(view: Window, id: string, origin: string, d
   entry.routes.splice(target, 0, origin)
   view.localStorage.setItem(directoryKey, JSON.stringify(entries))
   return true
+}
+
+export async function firstAvailableEnvironmentRoute(
+  view: Window,
+  routes: readonly string[],
+  signal: AbortSignal,
+  onAttempt: (origin: string) => void,
+): Promise<string | undefined> {
+  for (const origin of routes) {
+    if (signal.aborted) return undefined
+    onAttempt(origin)
+    try {
+      const response = await view.fetch(new URL(environmentProbePath, origin), {
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(1800)]),
+      })
+      if (!signal.aborted && response.status === 204 && response.headers.get('x-harness-route-ready') === '1')
+        return origin
+    }
+    catch { /* Network errors and timed-out routes leave the next route available. */ }
+  }
+  return undefined
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { chromium, webkit } from 'playwright-core'
 import { environmentDescriptorPath } from '@harness/contract'
+import { environmentProbePath } from '../packages/server/src/direct-environment'
 import { serve } from '../packages/server/src/server'
 
 const output = process.env.HARNESS_SCREENSHOT_DIR
@@ -28,6 +29,10 @@ const remote = await serve({ port: 0, remote: true, databasePath: fixtures('remo
 const origin = 'http://127.0.0.1:' + local.server.port
 const target = 'http://127.0.0.1:' + remote.server.port
 const alternate = 'http://localhost:' + remote.server.port
+// Give one address its own listener so it can go offline while the
+// environment itself and its other addresses stay available.
+const edge = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => remote.server.fetch(request) })
+const stoppable = 'http://localhost:' + edge.port
 const settings = origin + '/settings/environments'
 const browser = await engine.launch()
 try {
@@ -75,7 +80,7 @@ try {
   const rows = page.locator('[data-saved-route]')
   await rows.first().getByRole('link', { name: alternate, exact: true }).waitFor()
   await rows.nth(1).getByRole('link', { name: target, exact: true }).waitFor()
-  const preferred = page.getByRole('link', { name: /Open preferred route for/ })
+  const preferred = page.getByRole('link', { name: /Open environment / })
   assert.equal(new URL((await preferred.getAttribute('href'))!).origin, alternate)
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport)
@@ -101,10 +106,35 @@ try {
   await page.getByRole('link', { name: alternate, exact: true }).click()
   await page.waitForURL(alternate + '/')
   await page.locator('[data-harness-shell]').waitFor()
-  console.log('PASS', engine.name(), colorScheme, 'enrollment, route grouping and priority, identity validation, removal and navigation')
+  await page.goto(settings)
+  await input.fill(await newLink(stoppable)).catch(() => { throw new Error('Could not enter the stoppable route invitation.') })
+  await review.click({ noWaitAfter: true })
+  await page.getByText('After confirmation, return to ' + new URL(origin).host + ' to save this environment.').waitFor()
+  await page.getByRole('button', { name: /^(Pair|Renew) this device$/ }).click({ noWaitAfter: true })
+  await page.waitForURL(settings)
+  await page.getByRole('link', { name: stoppable, exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Move route up ' + stoppable, exact: true }).click()
+  await rows.first().getByRole('link', { name: stoppable, exact: true }).waitFor()
+  assert.equal(await (await fetch(stoppable + environmentProbePath)).status, 204)
+  edge.stop(true)
+  await preferred.click()
+  await page.waitForURL(alternate + '/')
+  await page.locator('[data-harness-shell]').waitFor()
+  assert.equal((await page.request.get(alternate + environmentDescriptorPath)).status(), 200)
+
+  await page.goto(settings)
+  remote.stop()
+  await preferred.click()
+  await page.getByRole('alert').filter({ hasText: 'No saved route answered.' }).waitFor()
+  assert.equal(page.url(), settings)
+  assert.equal(await page.getByRole('link', { name: stoppable, exact: true }).count(), 1)
+  assert.equal(await page.getByRole('link', { name: alternate, exact: true }).count(), 1)
+  if (output) await page.screenshot({ path: join(output, 'routes-unavailable.png') })
+  console.log('PASS', engine.name(), colorScheme, 'enrollment, route grouping and priority, identity validation, removal, navigation and failover')
 }
 finally {
   await browser.close()
+  edge.stop(true)
   local.stop()
   remote.stop()
   rmSync(directory, { recursive: true, force: true })

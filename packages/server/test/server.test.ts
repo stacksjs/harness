@@ -3277,6 +3277,15 @@ describe('environment identity and device administration', () => {
       const pairedHeaders = { authorization: `Bearer ${paired.token}` }
       expect(await (await readDescriptor(pairedHeaders)).json()).toEqual(initial)
 
+      const readiness = await fetch(base + '/environment/ready', { headers: { origin: 'https://directory.example' } })
+      expect(readiness.status).toBe(204)
+      expect(readiness.headers.get('access-control-allow-origin')).toBe('*')
+      expect(readiness.headers.get('access-control-allow-credentials')).toBeNull()
+      expect(readiness.headers.get('x-harness-route-ready')).toBe('1')
+      expect(readiness.headers.get('cache-control')).toBe('no-store')
+      expect(await readiness.text()).toBe('')
+      expect((await readDescriptor({ origin: 'https://directory.example' })).status).toBe(401)
+
       const verify = (environment: string, headers?: HeadersInit) => fetch(
         base + '/environment/open/verified?' + new URLSearchParams({ environment }),
         { headers, redirect: 'manual' },
