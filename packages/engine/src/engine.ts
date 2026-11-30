@@ -55,6 +55,8 @@ export interface EngineOptions {
   prepareClientCommand?: (command: Command, envelope: CommandEnvelope) => Promise<Command>
   /** Commit host-owned intents together with the events that authorize them. */
   commitCommand?: (envelope: CommandEnvelope, events: AppendableEvent[]) => Promise<HarnessEvent[]>
+  /** Observe committed, applied events without changing command outcomes. */
+  onApplied?: (events: readonly HarnessEvent[]) => void
 }
 
 export class Engine {
@@ -138,6 +140,7 @@ export class Engine {
       : await this.options.store.commitCommand({ commandId: envelope.id, at: envelope.at }, produced)
 
     for (const event of events) apply(this.state, event)
+    if (events.length) this.options.onApplied?.(events)
 
     return { events, replayed: false }
   }

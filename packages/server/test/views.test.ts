@@ -1,9 +1,11 @@
+import type { HarnessEvent } from '@harness/contract'
 import type { HarnessState, ProfileState, SessionState, TurnState } from '@harness/engine'
 import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, emptyState } from '@harness/engine'
+import { ThreadMessageIndex } from '../src/thread-message-index'
 import { recentSearchThreads, searchThreadMentions, searchThreads, threadSearchPickQuery } from '../src/thread-search'
 import { THREAD_SEARCH_PICK_WINDOW_MS, ThreadSearchHistory } from '../src/thread-search-history'
 import { renderHarnessTemplate, renderHarnessView, viewProps } from '../src/views'
@@ -151,6 +153,53 @@ it('server-renders a legacy handoff model label as literal text', async () => {
 })
 
 describe('thread search', () => {
+  it('shortlists indexed message threads while keeping changed transcripts and short queries searchable', async () => {
+    const state = stateWith()
+    state.sessions.set(100, session({ turns: [turn({ response: 'E\u0301cole fermée and John’s report with the literal "api" name' })] }))
+    state.sessions.set(101, session({ id: 101, turns: [turn({ response: 'Routine deployment notes' })] }))
+    state.sessions.set(200, session({ id: 200, workspaceId: 20, turns: [turn({ response: 'École report' })] }))
+    const index = new ThreadMessageIndex()
+    const candidates = (terms: readonly string[]) => index.candidates(state, terms)
+    try {
+      expect(candidates(['ecole'])?.size).toBe(3)
+      const until = async (condition: () => boolean) => {
+        const deadline = Date.now() + 2000
+        while (!condition() && Date.now() < deadline) await Bun.sleep(20)
+        expect(condition()).toBe(true)
+      }
+      await until(() => !candidates(['ecole'])?.has(101))
+      expect(candidates(['ecole'])).toEqual(new Set([100, 200]))
+      expect(searchThreads(state, 1, "ecole John's", undefined, 0, true, candidates))
+        .toEqual(searchThreads(state, 1, "ecole John's", undefined, 0, true))
+      expect(candidates(['"api"'])).toEqual(new Set([100]))
+      expect(candidates(['部署'])).toBeUndefined()
+      expect(candidates(['no matching prose'])).toEqual(new Set())
+
+      const delta = { seq: 2, sessionId: 101, commandId: 'message-index-delta', at: 2,
+        payload: { type: 'assistant.delta', turnId: 1, text: ' Recording the checksum now.' } } as const
+      apply(state, delta)
+      index.observe([delta])
+      expect(candidates(['checksum'])).toEqual(new Set([101]))
+      expect(searchThreads(state, 1, 'checksum', undefined, 0, true, candidates)[0]?.id).toBe(101)
+      await until(() => !candidates(['ecole'])?.has(101))
+      expect(candidates(['checksum'])).toEqual(new Set([101]))
+
+      const deleted: HarnessEvent = { seq: 3, sessionId: 0, commandId: 'message-index-delete', at: 3,
+        payload: { type: 'profile.deleted', profileId: 2, workspaceIds: [20], sessionIds: [200] } }
+      apply(state, deleted)
+      index.observe([deleted])
+      await until(() => !candidates(['ecole'])?.has(200))
+      expect(candidates(['ecole'])).toEqual(new Set([100]))
+
+      state.sessions.set(102, session({ id: 102, turns: [turn({ response: 'x'.repeat(256_000) + ' quartz marker' })] }))
+      index.observe([{ seq: 1, sessionId: 102, commandId: 'message-index-large', at: 4,
+        payload: { type: 'session.created', workspaceId: 10, driverKind: 'claude' } }])
+      await Bun.sleep(100)
+      expect(searchThreads(state, 1, 'quartz', undefined, 0, true, candidates)[0]?.id).toBe(102)
+    }
+    finally { index.close() }
+  })
+
   it('lists up to twelve recent threads by activity or saved open within the profile', () => {
     const state = stateWith()
     for (let id = 101; id <= 114; id++)
@@ -272,6 +321,50 @@ describe('thread search', () => {
       label: 'Branch',
       parts: [{ text: 'fix/' }, { text: 'parser', matched: true }],
     })
+  })
+
+  it('ranks whole message words above prefixes and picks the strongest matching turn', () => {
+    const state = stateWith()
+    state.sessions.clear()
+    state.sessions.set(100, session({ navigation: { title: 'Compiler review' }, turns: [
+      turn({ id: 1, prompt: 'Investigate Rust performance' }),
+      turn({ id: 2, response: 'We trust the measurements, and the new compiler is rusty.' }),
+    ] }))
+    state.sessions.set(101, session({ id: 101, navigation: { title: 'Weekly notes' }, lastActivityAt: 100, turns: [
+      turn({ id: 3, response: 'We trust the build' }),
+    ] }))
+    state.sessions.set(102, session({ id: 102, navigation: { title: 'Platform updates' }, turns: [
+      turn({ id: 4, response: 'Rust is ready' }),
+      turn({ id: 5, response: 'Review the Rust release' }),
+    ] }))
+    state.sessions.set(103, session({ id: 103, navigation: { title: 'Signature check' }, turns: [
+      turn({ id: 6, response: 'Inspect drafts and hash 7cafe52bb8' }),
+    ] }))
+    expect(searchThreads(state, 1, 'rust', undefined, 1_000_000_000).map(({ id, turnId }) => [id, turnId]))
+      .toEqual([[102, 5], [100, 1], [101, 3]])
+    expect(searchThreads(state, 1, 'fts')).toEqual([])
+    expect(searchThreads(state, 1, 'cafe')).toEqual([])
+    expect(searchThreads(state, 1, '7cafe')[0]?.turnId).toBe(6)
+  })
+
+  it('prefers a phrase and favors the user’s message when matches have equal quality', () => {
+    const state = stateWith()
+    state.sessions.clear()
+    state.sessions.set(100, session({ navigation: { title: 'Build checklist' }, turns: [
+      turn({ id: 1, prompt: 'Inspect the signed manifest before rollout' }),
+      turn({ id: 2, response: 'The signed manifest is ready' }),
+    ] }))
+    state.sessions.set(101, session({ id: 101, navigation: { title: 'Environment review' }, turns: [
+      turn({ id: 3, response: 'The manifest was signed this morning' }),
+      turn({ id: 4, response: 'Check whether the manifest was signed yesterday' }),
+    ] }))
+    state.sessions.set(102, session({ id: 102, navigation: { title: 'Draft record' }, turns: [
+      turn({ id: 5, response: 'See [the report](https://fixture.invalid/signed-manifest)' }),
+    ] }))
+    const results = searchThreads(state, 1, 'signed manifest')
+    expect(results.map(({ id, turnId }) => [id, turnId])).toEqual([[100, 1], [101, 4]])
+    expect(results[0]?.detail?.label).toBe('You')
+    expect(searchThreads(state, 1, 'the report')[0]?.excerpt).toBe('See the report')
   })
 
   it('matches search punctuation literally and requires longer words for message search', () => {

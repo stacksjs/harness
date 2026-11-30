@@ -1,5 +1,5 @@
 /*!
- * Thread metadata matching ported from T3 Code packages/shared/src/paletteSearch.ts
+ * Thread and message matching ported from T3 Code packages/shared/src/paletteSearch.ts
  * at 431da7f4e55b82b386e68a9f32c543fac2efedf5.
  *
  * MIT License
@@ -153,6 +153,108 @@ export function foldSearchQuery(query: string): string {
     .split(/\s+/)
     .filter((token) => token.length > 0)
     .join(' ');
+}
+
+const MESSAGE_TOKEN_MIN_LENGTH = 3;
+const MESSAGE_WORD_START_LENGTH = 4;
+export const MESSAGE_PREFIX = 0.8;
+const MESSAGE_PHRASE_BONUS = 0.25;
+const MESSAGE_NEAR_BONUS = 0.1;
+const MESSAGE_NEAR_SPAN = 60;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const HEX_ID = /^(?=[a-f]*\d)[0-9a-f]{7,}$/i;
+
+function messageWordStart(text: string, index: number): boolean {
+  const character = text[index]!;
+  // A token starting with punctuation brings its own boundary.
+  if (!ALPHANUMERIC.test(character) && !SYMBOL.test(character)) return true;
+  return isWordStart(text[index - 2] ?? '', text[index - 1] ?? '', character, text[index + 1] ?? '');
+}
+
+function findMessageToken(text: string, folded: string, token: string, firstOnly: boolean, potentiallyHex: boolean) {
+  let quality = 0;
+  let positions: number[] = [];
+  // Reuse an alphanumeric run for later hits in a long identifier.
+  let run = { start: 0, end: -1, hex: false };
+  for (let index = folded.indexOf(token); index !== -1; index = folded.indexOf(token, index + 1)) {
+    const endOfMatch = index + token.length;
+    const atStart = messageWordStart(text, index);
+    if (potentiallyHex && endOfMatch > run.end) {
+      let start = index;
+      let end = endOfMatch;
+      while (start > 0 && ALPHANUMERIC.test(text[start - 1]!)) start--;
+      while (end < text.length && ALPHANUMERIC.test(text[end]!)) end++;
+      run = { start, end, hex: HEX_ID.test(text.slice(start, end)) };
+    }
+    if (run.hex && run.start < index) continue;
+    const whole = atStart && (endOfMatch >= text.length || !ALPHANUMERIC.test(text[endOfMatch]!) || messageWordStart(text, endOfMatch));
+    const found = !atStart ? MID_WORD : whole ? 1 : MESSAGE_PREFIX;
+    if (found > quality) {
+      quality = found;
+      positions = [index];
+      if (firstOnly && quality === 1) break;
+    }
+    else if (!firstOnly && found === quality) positions.push(index);
+  }
+  return positions.length ? { quality, positions } : null;
+}
+
+function shortestSpan(places: readonly number[][]) {
+  const hits = places.flatMap((positions, word) => positions.map(index => ({ index, word })))
+    .sort((left, right) => left.index - right.index);
+  const counts = places.map(() => 0);
+  let covered = 0;
+  let left = 0;
+  let best = { start: hits[0]?.index ?? 0, length: Number.POSITIVE_INFINITY };
+  for (const hit of hits) {
+    if (++counts[hit.word]! === 1) covered++;
+    while (covered === places.length) {
+      const first = hits[left++]!;
+      if (hit.index - first.index < best.length)
+        best = { start: first.index, length: hit.index - first.index };
+      if (--counts[first.word]! === 0) covered--;
+    }
+  }
+  return best;
+}
+
+export function foldMessageMatchText(text: string): string {
+  return /[^\x00-\x7f]/.test(text) ? foldInPlace(text) : text.toLowerCase();
+}
+
+/** Scores already offset-normalized message text and returns the start of its best excerpt. */
+export function prepareMessageMatcher(terms: readonly string[]) {
+  const tokens = terms.map((text) => {
+    const length = Array.from(text).length;
+    const value = foldMessageMatchText(text);
+    return {
+      value,
+      potentiallyHex: /^[a-f0-9]+$/i.test(value),
+      grades: length >= MESSAGE_TOKEN_MIN_LENGTH || (length === 2 && CJK.test(text)),
+      mustStartWord: length < MESSAGE_WORD_START_LENGTH,
+    };
+  }).filter(token => token.value.length);
+  const long = tokens.filter(token => token.grades);
+  if (!long.length) return null;
+  const phrase = tokens.length > 1
+    ? new RegExp(`(?<![\\p{L}\\p{N}])${tokens.map(token => RegExp.escape(token.value)).join('\\s+')}(?![\\p{L}\\p{N}])`, 'u')
+    : null;
+  return (text: string) => {
+    const folded = foldMessageMatchText(text);
+    let quality = 1;
+    const positions: number[][] = [];
+    for (const token of tokens) {
+      const found = findMessageToken(text, folded, token.value, tokens.length === 1, token.potentiallyHex);
+      if (!found || (found.quality === MID_WORD && token.mustStartWord)) return null;
+      if (token.grades) quality = Math.min(quality, found.quality);
+      positions.push(found.positions);
+    }
+    const together = phrase?.exec(folded);
+    if (together) return { quality: quality + MESSAGE_PHRASE_BONUS, offset: together.index };
+    if (positions.length === 1) return { quality, offset: positions[0]![0]! };
+    const near = shortestSpan(positions);
+    return { quality: quality + (long.length > 1 && near.length <= MESSAGE_NEAR_SPAN ? MESSAGE_NEAR_BONUS : 0), offset: near.start };
+  };
 }
 
 function wordEnd(field: SearchField, index: number): number {
