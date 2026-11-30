@@ -83,6 +83,37 @@ export function navigatePreviewTab(tab: PreviewTab, url: string): PreviewTab {
   return { ...tab, history, index: history.length - 1 }
 }
 
+interface PreviewCaptureRectangle {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export function previewCaptureRectangle(rect: Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>, width: number, height: number): PreviewCaptureRectangle | null {
+  if (width <= 0 || height <= 0) return null
+  const left = Math.max(0, rect.left)
+  const top = Math.max(0, rect.top)
+  const right = Math.min(width, rect.right)
+  const bottom = Math.min(height, rect.bottom)
+  if (right <= left || bottom <= top) return null
+  return { x: left / width, y: top / height, width: (right - left) / width, height: (bottom - top) / height }
+}
+
+export async function captureBrowserPreview(pane: HTMLElement, tabId: number, capture: (rect: PreviewCaptureRectangle) => Promise<string>): Promise<File> {
+  const frame = pane.querySelector<HTMLIFrameElement>(`iframe[data-preview-frame="${tabId}"]`)
+  const viewport = pane.ownerDocument.defaultView
+  const region = frame && !frame.hidden && viewport
+    ? previewCaptureRectangle(frame.getBoundingClientRect(), viewport.innerWidth, viewport.innerHeight)
+    : null
+  if (!region) throw new Error('Open a visible preview before taking a capture.')
+  const png = await capture(region)
+  if (typeof png !== 'string' || !png.startsWith('data:image/png;base64,'))
+    throw new Error('Craft did not return a preview image.')
+  const blob = await (await fetch(png)).blob()
+  return new File([blob], 'browser-preview.png', { type: 'image/png' })
+}
+
 export function reloadPreviewFrame(pane: HTMLElement | null, id: number): void {
   const frame = pane?.querySelector<HTMLIFrameElement>(`iframe[data-preview-frame="${id}"]`)
   if (frame) frame.src = frame.src

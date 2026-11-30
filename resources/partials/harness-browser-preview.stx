@@ -14,6 +14,7 @@
     <button type="button" class="harness-icon-button" aria-label="New browser tab" title="New tab" :disabled="!browserPreviewTools() || browserPreviewTabs().length >= browserPreviewTools().MAX_PREVIEW_TABS" @click="addPreviewTab">
       <span class="size-4 i-hugeicons-add-01" aria-hidden="true"></span>
     </button>
+    <button type="button" hidden :hidden="!browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview" class="px-2 min-h-9 text-xs" aria-label="Attach preview capture" title="Attach preview capture">Capture</button>
     <button type="button" class="harness-icon-button" aria-label="Close browser pane" title="Close browser" @click="closeBrowserPreview()">
       <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
     </button>
@@ -37,6 +38,7 @@
     </a>
   </form>
   <p role="alert" data-preview-error class="px-3 py-2 text-red-700 text-xs dark:text-red-300" hidden :hidden="!previewError()" :text="previewError()"></p>
+  <p role="status" class="px-3 py-2 text-xs" hidden :hidden="!browserPreviewCaptureStatus()" :text="browserPreviewCaptureStatus()"></p>
   <div data-preview-documents class="relative flex-1 min-h-0 min-w-0">
     <div data-preview-empty class="grid absolute inset-0 gap-1 place-content-center px-4 text-center" :hidden="Boolean(activePreviewUrl() || previewServerRows().length)">
       <p class="font-medium text-sm">New tab</p>

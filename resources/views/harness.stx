@@ -3221,6 +3221,11 @@ defineClientPayload({
   const browserPreviewOpen = state(false)
   const browserPreviewTools = state(null)
   const browserPreviewEmbedded = state(false)
+  const browserPreviewCaptureAvailable = state(false)
+  const browserPreviewCapturing = state(false)
+  const browserPreviewCaptureStatus = state('')
+  let browserPreviewCaptureGeneration = 0
+  onDestroy(() => { browserPreviewCaptureGeneration++ })
   const storedBrowserPreview = useLocalStorage(`harness.browser-preview.v1:${activeProfile || 0}:${promptScope}`, null, { listenToStorageChanges: false })
   const browserPreview = state(null)
   const browserPreviewTabs = derived(() => browserPreview()?.tabs || [])
@@ -4026,6 +4031,8 @@ defineClientPayload({
     diffTrigger = null
     browserPreviewOpen.set(true)
     previewError.set('')
+    browserPreviewCaptureStatus.set('')
+    browserPreviewCaptureAvailable.set(typeof desktop()?.screenCapture?.captureWebView === 'function')
     try {
       if (!browserPreviewTools()) browserPreviewTools.set(await import(codecUrl))
       browserPreviewEmbedded.set(browserPreviewTools().canEmbedBrowserPreview(browserPreviewPane.current?.ownerDocument.defaultView || null))
@@ -4273,6 +4280,7 @@ defineClientPayload({
   }
 
   function setBrowserPreview(tabs, active) {
+    browserPreviewCaptureStatus.set('')
     const next = { tabs, active }
     browserPreview.set(next)
     storedBrowserPreview.set(next)
@@ -4335,6 +4343,41 @@ defineClientPayload({
     const tab = activePreviewTab()
     if (!tab || !tab.history[tab.index + direction]) return
     setBrowserPreview(browserPreviewTabs().map(entry => entry.id === tab.id ? { ...tab, index: tab.index + direction } : entry), tab.id)
+  }
+
+  async function attachBrowserPreview() {
+    const platform = desktop()?.screenCapture
+    const tab = activePreviewTab()
+    const pane = browserPreviewPane.current
+    const actions = composerFileActions()
+    const url = activePreviewUrl()
+    if (!platform?.captureWebView || !tab || !pane || !actions || !url || browserPreviewCapturing()) return
+    const generation = ++browserPreviewCaptureGeneration
+    previewError.set('')
+    browserPreviewCaptureStatus.set('')
+    browserPreviewCapturing.set(true)
+    try {
+      const screenshot = await browserPreviewTools().captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect))
+      if (generation !== browserPreviewCaptureGeneration || !browserPreviewOpen() || activePreviewTab()?.id !== tab.id || activePreviewUrl() !== url) return
+      if (threadNavigation().archivedAt || startPending() || editingFollowUp())
+        throw new Error('This composer cannot accept files right now.')
+      const count = composerFiles().length
+      actions.add([screenshot])
+      if (composerFiles().length === count)
+        throw new Error(composerFilesError() || 'The capture could not be attached to the draft.')
+      if (wideWorkspace()) browserPreviewCaptureStatus.set('Capture added to draft.')
+      else {
+        closeBrowserPreview(false)
+        void nextTick(() => promptRef.current?.focus())
+      }
+    }
+    catch (error) {
+      if (generation === browserPreviewCaptureGeneration)
+        previewError.set(error.message || 'Could not capture this preview.')
+    }
+    finally {
+      if (generation === browserPreviewCaptureGeneration) browserPreviewCapturing.set(false)
+    }
   }
 
   function reloadBrowserPreview() {

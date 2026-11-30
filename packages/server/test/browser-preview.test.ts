@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, navigatePreviewTab, previewAddress, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, navigatePreviewTab, previewAddress, previewCaptureRectangle, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -9,6 +9,13 @@ describe('workspace browser addresses', () => {
     expect(canEmbedBrowserPreview({})).toBeTrue()
     expect(canEmbedBrowserPreview({ craft: { platform: 'ios' } })).toBeTrue()
     expect(canEmbedBrowserPreview({ CraftAndroid: {} })).toBeFalse()
+  })
+
+  it('clips a preview capture to the visible webview and normalizes its coordinates', () => {
+    expect(previewCaptureRectangle({ left: 500, top: 100, right: 1000, bottom: 640 }, 1000, 600))
+      .toEqual({ x: 0.5, y: 1 / 6, width: 0.5, height: 5 / 6 })
+    expect(previewCaptureRectangle({ left: 1001, top: 100, right: 1050, bottom: 200 }, 1000, 600)).toBeNull()
+    expect(previewCaptureRectangle({ left: 0, top: 0, right: 1, bottom: 1 }, 0, 0)).toBeNull()
   })
 
   it('uses HTTP for bare loopback addresses and HTTPS for web addresses', () => {
