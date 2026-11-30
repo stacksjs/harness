@@ -52,6 +52,7 @@ export const terminalHostIsMac = $props.terminalHostIsMac === true
 export const codecUrl = $props.codecUrl || ''
 export const nativeProbeUrl = $props.nativeProbeUrl || ''
 export const desktopEnvironmentSwitch = Boolean($props.desktopEnvironmentSwitch)
+export const desktopTailnet = $props.desktopTailnet || null
 // The sequence this render already contains. The socket resumes from here so a
 // load replays only what is missing.
 export const sinceSeq = $props.sinceSeq || 0
@@ -1667,6 +1668,38 @@ defineClientPayload({
           <p data-environment-label class="break-words text-neutral-600 text-xs dark:text-neutral-300">{{ environmentLabel }}</p>
         </div>
         @if(canManageDevices)
+          @if(desktopTailnet)
+            <form @submit="changeDesktopTailnet" aria-labelledby="desktop-tailscale-title" class="grid gap-2 mb-4 pb-4 border-b border-black/10 dark:border-white/15">
+              <div>
+                <p id="desktop-tailscale-title" class="font-medium text-[13px]">Tailscale HTTPS</p>
+                @if(desktopTailnet.origin)
+                  <p data-desktop-tailnet-address class="break-words text-neutral-600 text-xs dark:text-neutral-300">{{ desktopTailnet.origin }}</p>
+                @else
+                  <p class="text-neutral-600 text-xs dark:text-neutral-300">Share this host with paired devices on your tailnet.</p>
+                @endif
+              </div>
+              @if(!desktopTailnet.origin)
+                <div class="flex flex-wrap gap-2 items-center">
+                  <label for="desktop-tailnet-port" class="text-[12px]">HTTPS port</label>
+                  <input id="desktop-tailnet-port" name="port" type="number" min="1" max="65535" step="1" value="{{ desktopTailnet.port || 443 }}" required :disabled="desktopTailnetPending()" class="px-2 min-h-9 w-24 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+                </div>
+              @endif
+              <p id="desktop-tailnet-help" class="text-neutral-600 text-xs dark:text-neutral-300">Changing this setting restarts the local host and disconnects its clients.</p>
+              @if(desktopTailnet.error)
+                <p role="alert" class="break-words text-red-700 text-xs dark:text-red-300">{{ desktopTailnet.error }}</p>
+              @endif
+              <div class="flex flex-wrap gap-2">
+                @if(!desktopTailnet.origin)
+                  <button type="submit" name="action" value="enable" :disabled="desktopTailnetPending()" aria-describedby="desktop-tailnet-help" class="px-3 min-h-9 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Enable Tailscale HTTPS</button>
+                @endif
+                @if(desktopTailnet.port)
+                  <button type="submit" name="action" value="disable" formnovalidate :disabled="desktopTailnetPending()" aria-describedby="desktop-tailnet-help" class="px-3 min-h-9 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Disable Tailscale HTTPS</button>
+                @endif
+              </div>
+              <p role="status" :hidden="!desktopTailnetStatus()" :text="desktopTailnetStatus()" class="text-xs"></p>
+              <p role="alert" :hidden="!desktopTailnetError()" :text="desktopTailnetError()" class="text-red-700 text-xs dark:text-red-300"></p>
+            </form>
+          @endif
           @if(devices.length)
             <ul class="mb-2">
               @foreach(devices as device)
@@ -1692,7 +1725,7 @@ defineClientPayload({
           @if(remoteEnabled)
             <form @submit="startPairing" class="grid gap-2 mb-3">
               <label for="pair-address" class="font-medium text-[13px]">Connection address <span class="font-normal opacity-65">(optional)</span></label>
-              <input id="pair-address" name="address" type="text" inputmode="url" maxlength="300" placeholder="https://harness.example.net" aria-describedby="pair-address-hint" autocomplete="off" autocapitalize="none" spellcheck="false" class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+              <input id="pair-address" name="address" type="text" inputmode="url" maxlength="300" value="{{ desktopTailnet?.origin || '' }}" placeholder="https://harness.example.net" aria-describedby="pair-address-hint" autocomplete="off" autocapitalize="none" spellcheck="false" class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
               <p id="pair-address-hint" class="text-xs opacity-70">Use the host address the other device can reach to create a link and QR code.</p>
               <div class="flex flex-wrap gap-2 items-center">
                 <button type="submit" data-pair-device :disabled="pairingPending()" class="px-3 min-h-9 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Pair a device…</button>
@@ -1709,7 +1742,7 @@ defineClientPayload({
               <p role="status" :text="pairCopyStatus()" class="text-xs"></p>
             </div>
             <p role="alert" :hidden="!pairingError()" :text="pairingError()" class="mb-2 text-red-700 text-xs dark:text-red-300"></p>
-          @else
+          @elseif(!desktopTailnet)
             <p class="mb-3 text-[12px] opacity-60">Pairing needs the server started with <code>--remote</code>.</p>
           @endif
         @else
@@ -4486,6 +4519,9 @@ defineClientPayload({
   const pairCopyStatus = state('')
   let pairExpiry = null
   onDestroy(() => pairExpiry?.stop())
+  const desktopTailnetPending = state(false)
+  const desktopTailnetStatus = state('')
+  const desktopTailnetError = state('')
   const pairingPending = state(false)
   const pairingError = state('')
   const deviceRevocationId = state('')
@@ -6473,6 +6509,31 @@ defineClientPayload({
     catch {
       pairLinkBox.current?.select()
       pairCopyStatus.set('Select and copy the pairing link.')
+    }
+  }
+
+  async function changeDesktopTailnet(event) {
+    event.preventDefault()
+    if (desktopTailnetPending()) return
+    const port = event.submitter?.value === 'disable' ? null : Number(new FormData(event.currentTarget).get('port'))
+    desktopTailnetPending.set(true)
+    desktopTailnetStatus.set('')
+    desktopTailnetError.set('')
+    try {
+      const response = await fetch('/desktop/tailscale', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ port }),
+      })
+      if (!response.ok) {
+        const result = await response.json().catch(() => null)
+        throw new Error(result?.error || 'Could not change Tailscale access.')
+      }
+      desktopTailnetStatus.set('Restarting the local host…')
+    }
+    catch (error) {
+      desktopTailnetPending.set(false)
+      desktopTailnetError.set(error.message || 'Could not change Tailscale access.')
     }
   }
 

@@ -1,5 +1,6 @@
 import type { DesktopSshConnection } from '../Support/desktop-ssh'
 import type { DesktopStartup } from '../Support/desktop-startup'
+import type { DesktopTailnetState } from '@harness/server/direct-environment'
 import type { CLI } from '@stacksjs/types'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -12,7 +13,9 @@ import { directOrigin } from '@harness/server/direct-environment'
 import { ExitCode } from '@stacksjs/types'
 import { desktopSshConnection, openDesktopSsh, sshDestination, sshHarnessPort, sshProjectPath } from '../Support/desktop-ssh'
 import { readDesktopStartup, saveDesktopStartup } from '../Support/desktop-startup'
+import { readDesktopTailnetPort, saveDesktopTailnetPort } from '../Support/desktop-tailnet'
 import { lanAddress } from '../Support/network'
+import { openDesktopTailnet } from '../Support/tailscale'
 
 /**
  * The desktop surface: a Craft window over the same server the web app uses.
@@ -182,6 +185,8 @@ export default function (cli: CLI) {
         process.exit(ExitCode.FatalError)
       }
 
+      const tailnetPath = join(process.cwd(), 'storage/private/desktop-tailscale')
+      let reopenAccess = false
       const dimensions = ['--width', String(options.width ?? 1280), '--height', String(options.height ?? 820)]
       for (;;) {
         if (startup) {
@@ -193,19 +198,42 @@ export default function (cli: CLI) {
           if (!canReturn || code !== returnFromRemote) process.exit(code)
           if (!oneShot) await rm(preferencePath, { force: true })
           oneShot = false
+          startup = undefined
         }
 
         const port = Number(options.port ?? 3789)
+        const tailnet: DesktopTailnetState = {}
+        if (process.platform === 'darwin') {
+          try { tailnet.port = await readDesktopTailnetPort(tailnetPath) }
+          catch { tailnet.error = 'The saved Tailscale port is invalid. Choose a port to save it again.' }
+        }
         const { serve } = await import('@harness/server')
         let window: ReturnType<typeof openWindow> | undefined
         let destination: DesktopStartup | undefined
         const localLifetime = new AbortController()
         let sshSwitch: Promise<void> | undefined
         let restarting = false
+        let restartForTailnet = false
         let restartTimer: ReturnType<typeof setTimeout> | undefined
-        const { engine, access, markWindowSpawned, stop } = await serve({
+        const { server, engine, access, markWindowSpawned, stop } = await serve({
           port,
-          remote,
+          remote: remote || tailnet.port !== undefined,
+          desktopTailnet: process.platform === 'darwin' ? {
+            status: () => ({ ...tailnet }),
+            configure: async (httpsPort) => {
+              if (restarting || !window) throw new Error('The desktop window is restarting.')
+              restarting = true
+              try {
+                await saveDesktopTailnetPort(tailnetPath, httpsPort)
+                restartForTailnet = true
+                restartTimer = setTimeout(() => window?.close(), 250)
+              }
+              catch (error) {
+                restarting = false
+                throw error
+              }
+            },
+          } : undefined,
           craftExecutable: craftBin,
           switchDesktopEnvironment: process.platform === 'darwin' ? async (target) => {
             if (restarting || !window) throw new Error('The desktop window is restarting.')
@@ -249,23 +277,53 @@ export default function (cli: CLI) {
           // Bound to every interface only when there is something to let in.
           ...(remote ? { hostname: '0.0.0.0' } : {}),
         })
-        console.log(`harness server on http://127.0.0.1:${port} — ${engine.current.profiles.size} profile(s)`)
+        const localPort = server.port ?? port
+        let tailnetRoute: Awaited<ReturnType<typeof openDesktopTailnet>> | undefined
+        if (tailnet.port !== undefined) {
+          const interruptRouteStart = () => localLifetime.abort()
+          process.once('SIGINT', interruptRouteStart)
+          process.once('SIGTERM', interruptRouteStart)
+          try {
+            tailnetRoute = await openDesktopTailnet(localPort, tailnet.port, localLifetime.signal)
+            tailnet.origin = tailnetRoute.origin
+            void tailnetRoute.exited.then(() => {
+              tailnet.origin = undefined
+              tailnet.error = 'The Tailscale route closed. Enable it again to reconnect.'
+            })
+          }
+          catch (error) {
+            tailnet.error = error instanceof Error ? error.message : String(error)
+          }
+          finally {
+            process.off('SIGINT', interruptRouteStart)
+            process.off('SIGTERM', interruptRouteStart)
+          }
+          if (localLifetime.signal.aborted) {
+            stop()
+            await tailnetRoute?.close()
+            process.exit(0)
+          }
+        }
+        console.log(`harness server on http://127.0.0.1:${localPort} — ${engine.current.profiles.size} profile(s)`)
 
-        if (access) {
+        if (access && (remote || tailnet.origin)) {
           const { code } = access.openPairing()
           console.log('')
-          console.log(`  Pair a phone: open http://${lanAddress() ?? '127.0.0.1'}:${port}/ and enter  ${code}`)
+          const address = tailnet.origin ?? `http://${lanAddress() ?? '127.0.0.1'}:${localPort}`
+          console.log(`  Pair a phone: open ${address}/ and enter  ${code}`)
           console.log(`  Five minutes, once. Another: ./buddy harness:pair`)
         }
 
         // Marked immediately before the spawn, so the reported cold start covers
         // the window and its page — not this command's own startup, which the
         // user pays once and which tells us nothing about page weight.
+        const landing = `http://127.0.0.1:${localPort}${reopenAccess ? '/settings/access' : '/'}`
+        reopenAccess = false
         markWindowSpawned()
         window = openWindow(craftBin, [
           // The window authenticates through a one-time token in the URL; the
           // server swaps it for a cookie and redirects, so it does not linger.
-          '--url', access ? `http://127.0.0.1:${port}/?token=${access.localToken}` : `http://127.0.0.1:${port}/`,
+          '--url', access ? `${landing}?token=${access.localToken}` : landing,
           '--title', 'harness',
           // The menu bar's name (craft v0.0.77+). Before this flag existed the
           // same effect took a symlink named `harness` in a temp dir, so that
@@ -295,7 +353,12 @@ export default function (cli: CLI) {
           clearTimeout(restartTimer)
           localLifetime.abort()
           stop()
+          await tailnetRoute?.close()
           await sshSwitch?.catch(() => {})
+        }
+        if (restartForTailnet && !window.wasInterrupted()) {
+          reopenAccess = true
+          continue
         }
         if (!destination || window.wasInterrupted()) {
           await preparedSsh?.tunnel.close()

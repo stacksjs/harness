@@ -22,8 +22,8 @@ import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
-import type { EnvironmentRouteFailure } from './direct-environment'
-import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId, tailnetHttpsOrigin } from './direct-environment'
+import type { DesktopTailnetState, EnvironmentRouteFailure } from './direct-environment'
+import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, desktopTailnetPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId, tailnetHttpsOrigin } from './direct-environment'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -106,6 +106,10 @@ export interface ServeOptions {
   craftExecutable?: string
   switchDesktopEnvironment?: (origin: string) => Promise<void>
   switchDesktopSsh?: (input: unknown, signal: AbortSignal) => Promise<void>
+  desktopTailnet?: {
+    status: () => DesktopTailnetState
+    configure: (port?: number) => Promise<void>
+  }
   databasePath?: string
   /** Host-owned storage for projectless sessions. */
   scratchDirectory?: string
@@ -2718,6 +2722,25 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }
       }
 
+      if (url.pathname === desktopTailnetPath) {
+        const reply = (error: string, status: number) => Response.json({ error }, { status, headers: { 'cache-control': 'no-store' } })
+        if (!options.desktopTailnet) return reply('Tailscale controls are available on the local desktop.', 404)
+        if (request.method !== 'POST') return reply('Use POST.', 405)
+        if (request.headers.get('origin') !== url.origin || !canManageDevices(request, url, srv?.requestIP(request)?.address ?? ''))
+          return reply('Change Tailscale access on the Harness host.', 403)
+        const body = await request.json().catch(() => null)
+        const port = body?.port
+        if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535))
+          return reply('Enter a valid Tailscale HTTPS port.', 400)
+        try {
+          await options.desktopTailnet.configure(port ?? undefined)
+          return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
+        }
+        catch (error) {
+          return reply(error instanceof Error ? error.message : 'Could not change Tailscale access.', 400)
+        }
+      }
+
       if (url.pathname === desktopEnvironmentSwitchPath || url.pathname === desktopSshSwitchPath) {
         const ssh = url.pathname === desktopSshSwitchPath
         const reply = (message: string, status: number) => Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } })
@@ -3832,8 +3855,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           pageHeaders['cache-control'] = 'no-store'
           pageHeaders['referrer-policy'] = 'no-referrer'
         }
-        const canLaunchWorkspaceEditor = canUseHostPrivileges(request, url)
-          && (!remote || isLoopbackHost(srv?.requestIP(request)?.address ?? ''))
+        const peer = srv?.requestIP(request)?.address ?? ''
+        const manageDevices = canManageDevices(request, url, peer)
+        const canLaunchWorkspaceEditor = canUseHostPrivileges(request, url) && (!remote || isLoopbackHost(peer))
         const browser = await loadBrowserAssets()
         const viewOptions = {
           sessionId: id,
@@ -3852,9 +3876,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
           ...browser,
           remoteEnabled: access !== null,
-          canManageDevices: canManageDevices(request, url, srv?.requestIP(request)?.address ?? ''),
+          canManageDevices: manageDevices,
           environmentLabel: hostEnvironmentLabel,
-          desktopEnvironmentSwitch: Boolean(options.switchDesktopEnvironment) && canManageDevices(request, url, srv.requestIP(request)?.address ?? ''),
+          desktopEnvironmentSwitch: Boolean(options.switchDesktopEnvironment) && manageDevices,
+          desktopTailnet: manageDevices ? options.desktopTailnet?.status() : undefined,
           canLaunchWorkspaceEditor,
           canChangePermissions: canUseHostPrivileges(request, url),
           sleepInhibitorAvailable: Boolean(launchSleepInhibitor),

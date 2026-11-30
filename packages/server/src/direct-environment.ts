@@ -4,6 +4,13 @@ export const environmentOpenPath = '/environment/open'
 export const environmentProbePath = '/environment/ready'
 export const desktopEnvironmentSwitchPath = '/desktop/environment'
 export const desktopSshSwitchPath = '/desktop/environment/ssh'
+export const desktopTailnetPath = '/desktop/tailscale'
+
+export interface DesktopTailnetState {
+  port?: number
+  origin?: string
+  error?: string
+}
 export const environmentVerifyPath = environmentOpenPath + '/verified'
 
 export type EnvironmentRouteFailure = 'sign-in-refused' | 'different-environment' | 'identity-unavailable'

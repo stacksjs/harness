@@ -3138,6 +3138,36 @@ describe('environment identity and device administration', () => {
     finally { remote.stop() }
   })
 
+  it('changes the desktop Tailscale route only for the local owner', async () => {
+    const databasePath = join(dir, 'desktop-tailnet.sqlite')
+    prepareDatabase(databasePath)
+    const changes: Array<number | undefined> = []
+    const remote = await serve({
+      port: 0, remote: true, databasePath, localTokenPath: join(dir, 'desktop-tailnet-token'),
+      desktopTailnet: { status: () => ({}), configure: async (port) => { changes.push(port) } },
+    })
+    try {
+      const url = `http://127.0.0.1:${remote.server.port}`
+      const paired = await fetch(url + '/pair', {
+        method: 'POST', redirect: 'manual',
+        body: new URLSearchParams({ code: remote.access!.openPairing().code, name: 'Paired phone' }),
+      })
+      const cookie = paired.headers.get('set-cookie')!.split(';')[0]!
+      const request = (headers: Record<string, string>, body: unknown) => fetch(url + '/desktop/tailscale', {
+        method: 'POST', headers: { origin: url, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+      })
+      const owner = { authorization: `Bearer ${remote.access!.localToken}` }
+      expect((await request({ cookie }, { port: 443 })).status).toBe(403)
+      expect((await request({ ...owner, origin: 'https://elsewhere.example' }, { port: 443 })).status).toBe(403)
+      expect((await request(owner, { port: '443' })).status).toBe(400)
+      expect((await request(owner, {})).status).toBe(400)
+      expect((await request(owner, { port: 8443 })).status).toBe(204)
+      expect((await request(owner, { port: null })).status).toBe(204)
+      expect(changes).toEqual([8443, undefined])
+    }
+    finally { remote.stop() }
+  })
+
   it('only switches the desktop environment from the same-origin local owner', async () => {
     const databasePath = join(dir, 'desktop-switch.sqlite')
     prepareDatabase(databasePath)
