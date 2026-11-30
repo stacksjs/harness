@@ -46,17 +46,19 @@ async function probeBinary(binary: string, home?: string, environment = process.
     // A CLI that hangs on `--version` is not usable, and the probe runs at
     // startup for every driver — so it must not be able to stall boot.
     const timer = setTimeout(() => {
-      child.kill()
       finish({ status: 'failed', message: `${binary} --version did not return within 5s` })
+      child.kill()
+      child.stdout?.destroy()
     }, 5000)
 
     let out = ''
-    child.stdout?.on('data', (chunk: Buffer) => { out += chunk.toString() })
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { out += chunk })
     child.on('error', () => {
       clearTimeout(timer)
       finish({ status: 'unavailable', message: `${binary} is not installed` })
     })
-    child.on('exit', (code) => {
+    // The exit event can arrive before stdout has finished delivering data.
+    child.on('close', (code) => {
       clearTimeout(timer)
       if (code !== 0)
         return finish({ status: 'failed', message: `${binary} --version exited ${code}` })
@@ -80,10 +82,17 @@ export function runQuiet(binary: string, args: string[], home?: string, environm
       env: home ? { ...environment, HOME: home } : environment,
     })
     let output = ''
-    const timer = setTimeout(() => { child.kill(); resolve({ ok: false, output }) }, 5000)
-    child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString() })
+    const timer = setTimeout(() => {
+      resolve({ ok: false, output })
+      child.kill()
+      child.stdout?.destroy()
+    }, 5000)
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })
     child.on('error', () => { clearTimeout(timer); resolve({ ok: false, output }) })
-    child.on('exit', code => { clearTimeout(timer); resolve({ ok: code === 0, output }) })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve({ ok: code === 0, output })
+    })
   })
 }
 
