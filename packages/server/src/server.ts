@@ -1519,17 +1519,23 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 <style>
   :root { color-scheme: light dark; font-family: ui-sans-serif, -apple-system, system-ui, sans-serif }
   body { box-sizing: border-box; margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px }
-  form { width: 100%; max-width: 320px; display: grid; gap: 12px }
+  main { width: 100%; max-width: 320px }
+  form { display: grid; gap: 12px }
+  details { margin-top: 8px; font-size: 13px }
+  summary { box-sizing: border-box; min-height: 44px; width: fit-content; padding-block: 13px; cursor: pointer }
+  [data-pair-link-form] { margin-top: 12px; gap: 8px }
+  [data-pair-link-input] { font-size: 16px; letter-spacing: normal; text-align: start; text-transform: none }
   h1 { font-size: 17px; margin: 0 0 4px; font-weight: 600 }
   .hint, .err { font-size: 13px; margin: 0; opacity: .7; overflow-wrap: anywhere }
   .err { color: #d1453b; opacity: 1 }
   input { min-width: 0; font: inherit; font-size: 17px; letter-spacing: .12em; text-align: center; text-transform: uppercase;
     padding: 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
     background: transparent; color: inherit }
-  button { font: inherit; font-weight: 560; padding: 12px; border: 0; border-radius: 10px;
+  button { min-height: 44px; font: inherit; font-weight: 560; padding: 12px; border: 0; border-radius: 10px;
     background: #3b6ef5; color: #fff }
 </style>
-<form method="post" action="/pair">
+<main>
+<form data-pair-confirm method="post" action="/pair">
   <h1>Pair with Harness</h1>
   ${message}
   <p class="hint" hidden data-pair-link-confirmation></p>
@@ -1540,6 +1546,17 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   <input type="hidden" name="next" value="${escapeTranscriptText(destination)}">
   <button type="submit">Pair this device</button>
 </form>
+<details data-pair-link-entry hidden>
+  <summary>Use a pairing link</summary>
+  <form data-pair-link-form>
+    <label for="pairing-link">Pairing link from the host</label>
+    <input id="pairing-link" data-pair-link-input type="url" inputmode="url" autocomplete="off" autocapitalize="none"
+           autocorrect="off" spellcheck="false" maxlength="4096" required>
+    <button type="submit">Review link</button>
+    <p role="alert" class="err" data-pair-link-error hidden></p>
+  </form>
+</details>
+</main>
 <script>
   // Named after the device rather than "a device", without asking: the phone
   // already knows what it is, and one fewer field is one fewer reason to give up.
@@ -1549,21 +1566,58 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   if (next.value.startsWith('/s/') && /^#turn-[1-9][0-9]*$/.test(location.hash))
     next.value = next.value.split('#')[0] + location.hash
 
-  if (location.pathname === '/pair' && location.hash) {
-    const supplied = new URLSearchParams(location.hash.slice(1))
+  const linkEntry = document.querySelector('[data-pair-link-entry]')
+  const linkForm = document.querySelector('[data-pair-link-form]')
+  const linkInput = document.querySelector('[data-pair-link-input]')
+  const linkError = document.querySelector('[data-pair-link-error]')
+
+  function readPairingFields(fragment) {
+    const supplied = new URLSearchParams(fragment.slice(1))
     const code = supplied.get('code')
     const environment = supplied.get('environment')
-    history.replaceState(null, '', location.pathname + location.search)
-    if (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) && /^[a-f0-9-]{36}$/.test(environment)) {
-      document.querySelector('input[name=code]').value = code
-      document.querySelector('input[name=environment]').value = environment
-      const confirmation = document.querySelector('[data-pair-link-confirmation]')
-      confirmation.textContent = 'Pair this device with ' + location.host + '?'
-      confirmation.hidden = false
-      document.querySelector('p.hint:not([data-pair-link-confirmation])')?.setAttribute('hidden', '')
-      document.querySelector('button').focus()
-    }
+    if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) || !/^[a-f0-9-]{36}$/.test(environment)) return null
+    return { code, environment }
   }
+
+  function showPairingConfirmation(fields) {
+    document.querySelector('input[name=code]').value = fields.code
+    document.querySelector('input[name=environment]').value = fields.environment
+    const confirmation = document.querySelector('[data-pair-link-confirmation]')
+    confirmation.textContent = 'Pair this device with ' + location.host + '?'
+    confirmation.hidden = false
+    document.querySelector('p.hint:not([data-pair-link-confirmation])')?.setAttribute('hidden', '')
+    document.querySelector('[data-pair-confirm] button').focus()
+  }
+
+  function reviewPastedLink(event) {
+    event.preventDefault()
+    let address
+    try { address = new URL(linkInput.value.trim()) }
+    catch { address = null }
+    const fields = address?.pathname === '/pair' && !address.search && !address.username && !address.password
+      ? readPairingFields(address.hash)
+      : null
+    if (!fields || address.origin !== location.origin) {
+      linkError.textContent = fields ? 'This link points to a different host. Open it on that host first.' : 'Enter a complete Harness pairing link.'
+      linkError.hidden = false
+      return
+    }
+    linkInput.value = ''
+    linkError.hidden = true
+    linkEntry.open = false
+    showPairingConfirmation(fields)
+  }
+
+  linkForm.addEventListener('submit', reviewPastedLink)
+  linkEntry.hidden = false
+  function reviewLinkFragment() {
+    if (location.pathname !== '/pair' || !location.hash) return
+    const fields = readPairingFields(location.hash)
+    history.replaceState(null, '', location.pathname + location.search)
+    if (fields) showPairingConfirmation(fields)
+  }
+  globalThis.addEventListener('hashchange', reviewLinkFragment)
+  reviewLinkFragment()
 </script>`
   }
 
