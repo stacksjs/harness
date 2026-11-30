@@ -2,22 +2,27 @@ import type { SessionState } from '@harness/engine'
 import { threadTitle } from './thread-search'
 import { escapeTranscriptText, renderTranscriptMarkdown } from './transcript-markdown'
 
-export function subagentTranscript(session: SessionState, turnId: number, taskId: string) {
+export function subagentTranscript(session: SessionState, turnId: number, taskId: string, observingBackground: boolean) {
   const origin = session.turns.find(turn => turn.id === turnId)
   const agents = origin?.subagents?.filter(agent => agent.taskId === taskId)
   if (agents?.length !== 1) return null
   const agent = agents[0]!
   const calls = new Set(agent.earlierParentCallIds)
   if (agent.parentCallId) calls.add(agent.parentCallId)
+  const latestTurn = session.turns.at(-1)
+  const childCanRun = agent.status === 'running' || agent.status === 'pending'
   const activity = session.turns.flatMap((turn) => {
     // A resumed or switched account can have the same native tool token.
     // Only the native conversation that owns this task contributes entries.
     if (turn.boundProviderSessionId !== agent.providerSessionId) return []
-    const tools = turn.toolCalls.filter(call => call.parentCallId && calls.has(call.parentCallId)).map(call => ({
-      nameHtml: escapeTranscriptText(call.name),
-      status: call.ok === true ? 'Completed' : call.ok === false ? 'Failed'
-        : turn.status === 'running' ? 'Running' : 'Result unavailable',
-    }))
+    const tools = turn.toolCalls.filter(call => call.parentCallId && calls.has(call.parentCallId)).map((call) => {
+      const running = childCanRun && call.parentCallId === agent.parentCallId && turn === latestTurn
+        && (turn.status === 'running' || (turn.status === 'complete' && observingBackground))
+      return {
+        nameHtml: escapeTranscriptText(call.name),
+        status: call.ok === true ? 'Completed' : call.ok === false ? 'Failed' : running ? 'Running' : 'Result unavailable',
+      }
+    })
     const replies = (turn.subagentReplies ?? []).filter(reply => calls.has(reply.parentCallId) && reply.text.trim())
       .map((reply, index) => ({ id: `${turn.id}-${index}`, text: reply.text.trimEnd() }))
     return tools.length || replies.length ? [{ turnId: turn.id, tools, replies }] : []

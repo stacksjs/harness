@@ -3324,7 +3324,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         let taskId: string
         try { taskId = decodeURIComponent(subagentRoute[3]!) }
         catch { return new Response(null, { status: 404, headers }) }
-        const view = session && subagentTranscript(session, Number(subagentRoute[2]), taskId)
+        const view = session && subagentTranscript(session, Number(subagentRoute[2]), taskId, runtime.hasBackgroundSubagents(session.id))
         if (!view) return new Response('Subagent transcript unavailable.', { status: 404, headers })
         srv.timeout(request, 30)
         return renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-subagent.stx'), { ...view, codecUrl, refreshHref: url.pathname })

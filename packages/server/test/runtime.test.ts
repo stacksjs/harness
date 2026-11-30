@@ -301,6 +301,7 @@ it('persists late child activity after the root result and rejects it after the 
   const databasePath = join(dir, 'test.sqlite')
   const task = { taskId: 'background-worker', providerSessionId: 'claude-background-fixture' }
   let report: StartTurnInput['onBackgroundSubagent']
+  let observing = false
   const driver: Driver = {
     kind: 'claude',
     async probe() { return { status: 'ready' } },
@@ -310,10 +311,13 @@ it('persists late child activity after the root result and rejects it after the 
           yield { type: 'session-bound', providerSessionId: task.providerSessionId }
           if (input.text === 'Launch worker') {
             report = input.onBackgroundSubagent
+            observing = true
             yield { type: 'subagent-update', update: { ...task, kind: 'started', parentCallId: 'launch', title: 'Read notes' } }
+            yield { type: 'tool-call-begin', callId: 'read', parentCallId: 'launch', toolName: 'Read', args: {} }
           }
           yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
         },
+        hasBackgroundSubagents: () => observing,
         async respondApproval() {},
         async interrupt() {},
         async stop() {},
@@ -331,6 +335,18 @@ it('persists late child activity after the root result and rejects it after the 
     const root = await client.waitFor('turn.completed', 25_000)
     expect(root).toBeTruthy()
     expect(report).toBeDefined()
+    const child = `http://127.0.0.1:${port}/s/${sessionId}/subagents/${root.turnId}/${task.taskId}`
+    async function childPage() {
+      const response = await fetch(child)
+      expect(response.status).toBe(200)
+      return response.text()
+    }
+    expect(await childPage()).toMatch(/>Running<\/span>/)
+    observing = false
+    expect(await childPage()).toMatch(/>Result unavailable<\/span>/)
+    observing = true
+    expect(await report?.(task.providerSessionId, { type: 'tool-call-end', callId: 'read', ok: true })).toBe(true)
+    expect(await childPage()).toMatch(/>Completed<\/span>/)
     expect(await report?.('wrong-native-session', { type: 'subagent-delta', parentCallId: 'launch', text: 'Foreign reply' })).toBe(false)
     expect(await report?.(task.providerSessionId, { type: 'subagent-delta', parentCallId: 'launch', text: 'Late child reply' })).toBe(true)
     expect(await report?.(task.providerSessionId, {

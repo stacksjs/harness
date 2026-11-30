@@ -24,6 +24,7 @@ if (output) mkdirSync(output, { recursive: true })
 }
 const releaseWorker = Promise.withResolvers<void>()
 let workerDelivery: Promise<void> | undefined
+let workerRunning = false
 const providerSessionId = 'native-subagent-fixture'
 const task = { taskId: 'check-notes', providerSessionId, parentCallId: 'launch-notes' }
 const driver: Driver = {
@@ -37,19 +38,21 @@ const driver: Driver = {
           yield { type: 'subagent-update', update: { ...task, kind: 'started', title: 'Check the workspace notes' } }
           yield { type: 'tool-call-begin', parentCallId: task.parentCallId, callId: 'read-notes', toolName: 'Read', args: {} }
           yield { type: 'subagent-delta', parentCallId: task.parentCallId, text: 'Worker found two headings.\n\n```txt\n# Notes\n```' }
-          yield { type: 'tool-call-end', callId: 'read-notes', ok: true }
+          workerRunning = true
           workerDelivery = releaseWorker.promise.then(async () => {
+            await onBackgroundSubagent?.(providerSessionId, { type: 'tool-call-end', callId: 'read-notes', ok: true })
             await onBackgroundSubagent?.(providerSessionId, {
               type: 'subagent-delta', parentCallId: task.parentCallId, text: '\nThe second heading was confirmed after the parent finished.',
             })
             await onBackgroundSubagent?.(providerSessionId, {
               type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Checked both headings.' },
             })
-          })
+          }).finally(() => { workerRunning = false })
         }
         yield { type: 'assistant-delta', text: 'The parent has finished.' }
         yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
       },
+      hasBackgroundSubagents: () => workerRunning,
       async respondApproval() {},
       async interrupt() { releaseWorker.resolve() },
       async stop() { releaseWorker.resolve() },
@@ -118,6 +121,8 @@ try {
   assert.ok(originTurn)
   assert.match(page.url(), /\/subagents\/\d+\/check-notes$/)
   await page.getByText('Last reported running', { exact: true }).waitFor()
+  const activity = page.getByRole('list', { name: 'Tool activity' })
+  await activity.getByText('Running', { exact: true }).waitFor()
   await page.locator('[data-subagent-answer]').getByText('Worker found two headings.').waitFor()
   const wrap = page.getByRole('button', { name: 'Wrap lines' })
   await wrap.click()
@@ -136,6 +141,7 @@ try {
   await workerDelivery
   await page.getByRole('link', { name: 'Refresh', exact: true }).click()
   await page.locator('[data-subagent-status]').getByText('Completed', { exact: true }).waitFor()
+  await activity.getByText('Completed', { exact: true }).waitFor()
   await page.locator('[data-subagent-answer]').getByText('The second heading was confirmed after the parent finished.', { exact: true }).waitFor()
   await capture('child-completed', childHeading)
   await page.getByRole('link', { name: 'Parent thread', exact: true }).click()
