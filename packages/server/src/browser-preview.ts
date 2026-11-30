@@ -421,6 +421,11 @@ export async function annotateBrowserPreview(
   return previewPngFile(canvas, 'preview-annotation.png')
 }
 
+export async function captureHostPreview(canvas: HTMLCanvasElement): Promise<File> {
+  if (canvas.hidden || !canvas.width || !canvas.height) throw new Error('Open a visible host preview before taking a capture.')
+  return previewPngFile(canvas, 'browser-preview.png')
+}
+
 async function previewPngFile(canvas: HTMLCanvasElement, name: string): Promise<File> {
   const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
   if (!blob) throw new Error('The preview image could not be encoded.')

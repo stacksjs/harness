@@ -13,7 +13,7 @@
       <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
     </button>
   </header>
-  <header hidden :hidden="browserPreviewFloating()" :data-element-picker="previewElementPickerAvailable() ? 'true' : 'false'" class="flex gap-1 items-center px-2 py-1">
+  <header hidden :hidden="browserPreviewFloating()" :data-preview-tools="previewStillCaptureAvailable() || previewElementPickerAvailable() ? 'true' : 'false'" class="flex gap-1 items-center px-2 py-1">
     <div data-preview-tabs role="group" aria-label="Browser tabs">
       <template :for="tab in browserPreviewTabs()" :key="tab.id">
         <div data-preview-tab :data-active="activePreviewTab()?.id === tab.id">
@@ -27,9 +27,9 @@
     <button type="button" class="harness-icon-button" aria-label="New browser tab" title="New tab" :disabled="!browserPreviewTools() || browserPreviewTabs().length >= browserPreviewTools().MAX_PREVIEW_TABS" @click="addPreviewTab">
       <span class="size-4 i-hugeicons-add-01" aria-hidden="true"></span>
     </button>
-    <button type="button" hidden :hidden="hostPreviewSelected() || !browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || previewElementPicking() || browserPreviewCapturing() || previewRecordingPhase() !== 'idle' || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="capturePreviewAction($event)" class="px-2 min-h-9 text-xs" aria-label="Attach preview capture" :title="previewRecordingAvailable() ? 'Attach preview capture · Shift-click to record' : 'Attach preview capture'">Capture</button>
-    <button type="button" hidden :hidden="hostPreviewSelected() || !browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || previewElementPicking() || browserPreviewCapturing() || previewRecordingPhase() !== 'idle' || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview('crop', $event)" class="px-2 min-h-9 text-xs" aria-label="Crop preview capture" title="Crop preview capture">Crop</button>
-    <button type="button" hidden :hidden="hostPreviewSelected() || !browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || previewElementPicking() || browserPreviewCapturing() || previewRecordingPhase() !== 'idle' || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" @click="attachBrowserPreview('annotate', $event)" class="harness-icon-button" aria-label="Annotate preview" title="Annotate preview">
+    <button type="button" hidden :hidden="!previewStillCaptureAvailable()" :disabled="!previewStillCaptureReady()" @click="capturePreviewAction($event)" class="px-2 min-h-9 text-xs" aria-label="Attach preview capture" :title="!hostPreviewSelected() && previewRecordingAvailable() ? 'Attach preview capture · Shift-click to record' : 'Attach preview capture'">Capture</button>
+    <button type="button" hidden :hidden="!previewStillCaptureAvailable()" :disabled="!previewStillCaptureReady()" @click="attachBrowserPreview('crop', $event)" class="px-2 min-h-9 text-xs" aria-label="Crop preview capture" title="Crop preview capture">Crop</button>
+    <button type="button" hidden :hidden="!previewStillCaptureAvailable()" :disabled="!previewStillCaptureReady()" @click="attachBrowserPreview('annotate', $event)" class="harness-icon-button" aria-label="Annotate preview" title="Annotate preview">
       <span class="size-4 i-hugeicons-pencil-edit-02" aria-hidden="true"></span>
     </button>
     <button type="button" ref="previewElementButtonBox" hidden :hidden="hostPreviewSelected() || !previewElementPickerAvailable() || !browserPreviewCaptureAvailable() || !browserPreviewEmbedded()" :disabled="!activePreviewUrl() || browserPreviewCapturing() || previewRecordingPhase() !== 'idle' || !composerFileActions() || startPending() || editingFollowUp() || threadNavigation().archivedAt" :aria-pressed="previewElementPicking()" @click="togglePreviewElementPicker" class="harness-icon-button" aria-label="Pick preview element" title="Pick preview element">

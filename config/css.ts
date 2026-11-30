@@ -1463,8 +1463,8 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-preview-address] { border-block: 1px solid var(--workspace-line); }
 [data-preview-address] > input { min-height: 32px; appearance: none; background: transparent; color: inherit; border: 1px solid var(--workspace-line); font-size: 13px; }
 @media (max-width: 47.99rem) {
-  [data-browser-pane] header[data-element-picker="true"] { flex-wrap: wrap; }
-  [data-browser-pane] header[data-element-picker="true"] [data-preview-tabs] { flex: 1 0 100%; min-width: 100%; }
+  [data-browser-pane] header[data-preview-tools="true"] { flex-wrap: wrap; }
+  [data-browser-pane] header[data-preview-tools="true"] [data-preview-tabs] { flex: 1 0 100%; min-width: 100%; }
 }
 [data-preview-element-overlay] { position: absolute; inset: 0; z-index: 2; cursor: crosshair; overflow: hidden; }
 [data-preview-element-overlay][data-device="true"] { inset: 50% auto auto 50%; transform: translate(-50%, -50%); }

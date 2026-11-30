@@ -3303,6 +3303,11 @@ defineClientPayload({
   let previewWindow = null
   const browserPreviewEmbedded = state(false)
   const browserPreviewCaptureAvailable = state(false)
+  const previewStillCaptureAvailable = derived(() => hostPreviewSelected() || (browserPreviewCaptureAvailable() && browserPreviewEmbedded()))
+  const previewStillCaptureReady = derived(() => Boolean(shownPreviewUrl()) && previewStillCaptureAvailable()
+    && (!hostPreviewSelected() || (hostPreviewPhase() === 'live' && !hostPreviewNavigating() && !hostPreviewResizing()))
+    && !previewElementPicking() && !browserPreviewCapturing() && previewRecordingPhase() === 'idle'
+    && Boolean(composerFileActions()) && !startPending() && !editingFollowUp() && !threadNavigation().archivedAt)
   const browserPreviewCapturing = state(false)
   const previewRecordingPhase = state('idle')
   let activePreviewRecording = null
@@ -4267,7 +4272,10 @@ defineClientPayload({
   }
 
   function stopHostPreview(restoreFocus = false) {
-    if (hostPreviewSelected()) previewWindow?.abort()
+    if (hostPreviewSelected()) {
+      previewWindow?.abort()
+      discardHostPreviewCapture()
+    }
     stopHostPreviewControl()
     cancelPreviewResize()
     hostPreviewRequest?.abort()
@@ -4420,6 +4428,7 @@ defineClientPayload({
     catch (error) {
       if (hostPreviewRequest === request) {
         previewWindow?.abort()
+        discardHostPreviewCapture()
         stopHostPreviewControl()
         cancelPreviewResize()
         hostPreviewResizing.set(false)
@@ -5150,7 +5159,7 @@ defineClientPayload({
   }
 
   function capturePreviewAction(event) {
-    if (event.shiftKey && previewRecordingAvailable()) void togglePreviewRecording()
+    if (event.shiftKey && !hostPreviewSelected() && previewRecordingAvailable()) void togglePreviewRecording()
     else void attachBrowserPreview('capture', event)
   }
 
@@ -5199,12 +5208,24 @@ defineClientPayload({
     if (rect) void attachBrowserPreview('element', event, rect)
   }
 
+  function discardHostPreviewCapture() {
+    browserPreviewCaptureGeneration++
+    browserPreviewCapturing.set(false)
+    if (browserPreviewCrop()?.host) browserPreviewCropDialog.current?.close()
+  }
+
   async function attachBrowserPreview(mode, event, point) {
     const platform = desktop()?.screenCapture
     const tab = activePreviewTab()
     const pane = browserPreviewPane.current
-    const url = activePreviewUrl()
-    if (activePreviewRecording || previewResize || !platform?.captureWebView || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
+    const host = hostPreviewSelected() ? hostPreviewRequest : null
+    const canvas = host && hostPreviewCanvas.current
+    const url = shownPreviewUrl()
+    if (activePreviewRecording || previewResize || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
+    if (hostPreviewSelected()) {
+      if (mode === 'element' || !host || !canvas || !previewStillCaptureReady()) return
+    }
+    else if (!platform?.captureWebView) return
     const generation = ++browserPreviewCaptureGeneration
     const trigger = mode === 'element' ? previewElementButton.current : event?.currentTarget
     if (mode === 'element') previewElementResolving.set(true)
@@ -5214,7 +5235,8 @@ defineClientPayload({
     browserPreviewCapturing.set(true)
     try {
       const currentPreview = () => generation === browserPreviewCaptureGeneration && browserPreviewOpen()
-        && activePreviewTab()?.id === tab.id && activePreviewUrl() === url
+        && activePreviewTab()?.id === tab.id && shownPreviewUrl() === url
+        && (host ? hostPreviewRequest === host && hostPreviewPhase() === 'live' : !hostPreviewSelected())
       let selectedElement = null
       if (mode === 'element') {
         await nextTick()
@@ -5223,7 +5245,10 @@ defineClientPayload({
         if (!selectedElement) throw new Error('No visible preview element was selected.')
         if (!currentPreview()) return
       }
-      const screenshot = await browserPreviewTools().captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect), mode !== 'capture' && mode !== 'crop')
+      const tools = browserPreviewTools()
+      const screenshot = canvas
+        ? await tools.captureHostPreview(canvas)
+        : await tools.captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect), mode !== 'capture' && mode !== 'crop')
       if (!currentPreview()) return
       if (mode !== 'capture') {
         const dialog = browserPreviewCropDialog.current
@@ -5232,7 +5257,7 @@ defineClientPayload({
         browserPreviewCropError.set('')
         previewSelectedElement.set(selectedElement)
         previewAnnotationMode.set(selectedElement ? 'region' : mode === 'annotate' ? 'draw' : '')
-        browserPreviewCrop.set({ url: URL.createObjectURL(screenshot), width: 0, height: 0, rect: null })
+        browserPreviewCrop.set({ host: Boolean(host), url: URL.createObjectURL(screenshot), width: 0, height: 0, rect: null })
         dialog.showModal()
       }
       else addPreviewAttachment(screenshot)

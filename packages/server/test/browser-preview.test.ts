@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewElement, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewEmbeddedPoint, previewInkPath, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, captureBrowserPreview, captureHostPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewElement, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewEmbeddedPoint, previewInkPath, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -46,6 +46,24 @@ describe('workspace browser addresses', () => {
       .toEqual({ width: 3840, height: 2160 })
     expect(resizePreviewFromHandle({ width: 1920, height: 1080, aspectRatio: 16 / 9 }, 'east', 6000, 0))
       .toEqual({ width: 3840, height: 2160, aspectRatio: 16 / 9 })
+  })
+
+  it('encodes a visible host frame directly as a PNG draft file', async () => {
+    const canvas = {
+      hidden: false,
+      width: 390,
+      height: 844,
+      toBlob: (encode: BlobCallback, type: string) => {
+        expect(type).toBe('image/png')
+        encode(new Blob(['frame'], { type }))
+      },
+    } as HTMLCanvasElement
+    const snapshot = await captureHostPreview(canvas)
+    expect(snapshot.name).toBe('browser-preview.png')
+    expect(snapshot.type).toBe('image/png')
+    expect(await snapshot.text()).toBe('frame')
+    canvas.hidden = true
+    await expect(captureHostPreview(canvas)).rejects.toThrow('Open a visible host preview')
   })
 
   it('clips a preview capture to the visible webview and normalizes its coordinates', () => {
