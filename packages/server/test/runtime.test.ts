@@ -203,6 +203,69 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
+it('replays Claude subagent status and keeps child replies out of the parent transcript', async () => {
+  const databasePath = join(dir, 'test.sqlite')
+  const task = { taskId: 'worker', providerSessionId: 'claude-native-thread' }
+  const script: ProviderEvent[] = [
+    { type: 'session-bound', providerSessionId: task.providerSessionId },
+    { type: 'subagent-update', update: { ...task, kind: 'started', parentCallId: 'launch', title: 'Review notes' } },
+    { type: 'subagent-update', update: { ...task, kind: 'started', parentCallId: 'launch', title: 'Review notes' } },
+    { type: 'tool-call-begin', callId: 'read', parentCallId: 'launch', toolName: 'Read', args: {} },
+    { type: 'subagent-delta', parentCallId: 'launch', text: 'Worker ' },
+    { type: 'subagent-delta', parentCallId: 'launch', text: 'reply' },
+    { type: 'tool-call-end', callId: 'read', ok: true },
+    { type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Checked the notes' } },
+    { type: 'subagent-update', update: { ...task, kind: 'changed', status: 'running', summary: 'Late progress' } },
+    { type: 'assistant-delta', text: 'Parent reply' },
+    { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 },
+  ]
+  const { driver } = fakeDriver(script)
+  harness = await serve({ port: 0, databasePath, resolveDriver: () => driver })
+  const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+  let sessionId: number
+  try {
+    sessionId = (await bootstrap(client)).sessionId
+    client.send({ t: 'dispatch', envelope: { id: 'forged-subagent', at: 5, command: {
+      type: 'thread.subagent.update', sessionId, turnId: 1, update: { ...task, kind: 'started' },
+    } } })
+    expect(await client.waitForRejection('forged-subagent')).toBeTruthy()
+    client.send({ t: 'dispatch', envelope: { id: 'start-subagent', at: 5, command: {
+      type: 'session.turn.start', sessionId, text: 'Ask a worker to review the notes',
+    } } })
+    expect(await client.waitFor('turn.completed', 30_000)).toBeTruthy()
+    expect(client.payloads('subagent.updated').map(event => event.subagent.status)).toEqual(['running', 'completed'])
+    expect(client.payloads('assistant.delta').map(event => event.text)).toEqual(['Parent reply'])
+    expect(client.payloads('tool.call.began')[0]).toMatchObject({ callId: 'read', parentCallId: 'launch' })
+
+    // The provider can reopen its task under a new launch call on a later turn.
+    script.splice(0, script.length,
+      { type: 'session-bound', providerSessionId: task.providerSessionId },
+      { type: 'subagent-update', update: { ...task, kind: 'started', parentCallId: 'message', title: 'Review notes' } },
+      { type: 'subagent-update', update: { ...task, kind: 'changed', status: 'stopped', summary: 'Stopped on request' } },
+      { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 },
+    )
+    client.send({ t: 'dispatch', envelope: { id: 'resume-subagent', at: 6, command: {
+      type: 'session.turn.start', sessionId, text: 'Resume the worker',
+    } } })
+    const origin = client.payloads('subagent.updated')[0].turnId
+    expect(await client.waitFor('turn.completed', 30_000, event => event.turnId !== origin)).toBeTruthy()
+    expect(client.payloads('subagent.updated').map(event => [event.turnId, event.subagent.status]))
+      .toEqual([[origin, 'running'], [origin, 'completed'], [origin, 'running'], [origin, 'stopped']])
+  }
+  finally { client.close() }
+
+  harness.stop()
+  harness = await serve({ port: 0, databasePath, resolveDriver: () => driver })
+  const turns = harness.engine.current.sessions.get(sessionId)?.turns
+  expect(turns?.[0]).toMatchObject({
+    response: 'Parent reply',
+    subagents: [{ ...task, status: 'stopped', parentCallId: 'message', summary: 'Stopped on request' }],
+    subagentReplies: [{ parentCallId: 'launch', text: 'Worker reply' }],
+    toolCalls: [{ callId: 'read', ok: true, parentCallId: 'launch' }],
+  })
+  expect(turns?.[1]?.subagents).toBeUndefined()
+}, 90_000)
+
 describe('thread permission policy', () => {
   it('snapshots project defaults, resumes with a changed mode and reapplies a lower host ceiling', async () => {
     const databasePath = join(dir, 'test.sqlite')

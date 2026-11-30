@@ -6,7 +6,7 @@
  * identical state rather than a similar one.
  */
 
-import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, InternalCommand, ModelTurnSelection, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
+import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, InternalCommand, ModelTurnSelection, Subagent, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
 import { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isPermissionMode, isCompactCommand, maximumThreadSnooze, offeredToolApproval, projectSettingsDelta, sameIssue, settingsDelta, supportsPermissionMode, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
 import { activeThreadOrder, checkpointReviewRepositories, conversationRewindPoint, forkResponsePoint, inactivityDeadline, isTurnActive, isolatedRewindScope, isVisiblePin, modelFavoriteIndex, profilePinnedThreads, providerConversation, sharesCheckout, threadShelf, workspaceSettings } from './projections'
 import { claudeIdleCompaction, effectiveClaudeCompaction } from './idle-compaction'
@@ -1507,6 +1507,49 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         payload: { type: 'assistant.delta', turnId: command.turnId, text: command.text },
       }]
 
+    case 'thread.subagent.update': {
+      const { update } = command
+      const session = state.sessions.get(command.sessionId)
+      const active = session?.turns.at(-1)
+      if (!session || active?.id !== command.turnId || active.status !== 'running'
+        || !update.taskId || !update.providerSessionId || active.boundProviderSessionId !== update.providerSessionId) return []
+
+      const matches = (task: Subagent) => task.taskId === update.taskId && task.providerSessionId === update.providerSessionId
+      const origin = session.turns.find(t => t.subagents?.some(matches))
+      const previous = origin?.subagents?.find(matches)
+      if (!previous && update.kind !== 'started') return []
+      const terminal = previous && previous.status !== 'running' && previous.status !== 'pending'
+      // Claude can reuse a task ID after SendMessage. A new launch call may
+      // reopen it, but progress for a settled task cannot.
+      const reopened = update.kind === 'started' && terminal
+        && Boolean(update.parentCallId && update.parentCallId !== previous.parentCallId)
+      if (terminal && !reopened && (update.kind !== 'changed' || update.status !== previous.status)) return []
+
+      let status = previous?.status ?? 'running'
+      if (update.kind === 'started') status = 'running'
+      else if (!terminal && update.status && (update.status !== 'pending' || status !== 'running')) status = update.status
+      const subagent: Subagent = {
+        taskId: update.taskId,
+        providerSessionId: update.providerSessionId,
+        status,
+        parentCallId: update.kind === 'started' ? update.parentCallId ?? previous?.parentCallId : previous?.parentCallId ?? update.parentCallId,
+        title: update.title ?? previous?.title,
+        summary: reopened ? update.summary : update.summary ?? previous?.summary,
+      }
+      if (previous && previous.parentCallId === subagent.parentCallId && previous.status === subagent.status
+        && previous.title === subagent.title && previous.summary === subagent.summary) return []
+      return [{
+        sessionId: command.sessionId, commandId, at,
+        payload: { type: 'subagent.updated', turnId: origin?.id ?? command.turnId, subagent },
+      }]
+    }
+
+    case 'thread.subagent.delta':
+      return [{
+        sessionId: command.sessionId, commandId, at,
+        payload: { type: 'subagent.delta', turnId: command.turnId, parentCallId: command.parentCallId, text: command.text },
+      }]
+
     case 'thread.tool.call.begin':
       return [{
         sessionId: command.sessionId,
@@ -1517,6 +1560,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
           turnId: command.turnId,
           callId: command.callId,
           toolName: command.toolName,
+          ...(command.parentCallId ? { parentCallId: command.parentCallId } : {}),
         },
       }]
 

@@ -27,6 +27,7 @@ export type {
 } from './commands'
 export { approvalOutcomeLabel, codexSelectionLabel, compactCommand, isClearCommand, isClientCommand, isCompactCommand, modelSelectionLabel, offeredToolApproval } from './commands'
 export type { CheckoutIntent, CombinedWorktreeIntent, ConversationRewindPoint, EventBase, EventPayload, EventType, ForkSource, GitBranchAttempt, HarnessEvent, ImportedNativeConversation, ImportedThreadHistory, ProviderCompaction, ProviderContextUsage, PullRequestCheckout, RepositoryCheckpoint, RepositoryPullRequest, WorktreeIntent, WorktreeSelection } from './events'
+export type { Subagent, SubagentReply, SubagentStatus, SubagentUpdate } from './subagents'
 export { GLOBAL_SESSION_ID, isGlobalEvent } from './events'
 export type { InputAnswer, InputOption, InputQuestion, InputResponse } from './input'
 export { inputAnswerLength, inputResponseValues, MAX_INPUT_ANSWER_LENGTH, validInputAnswers } from './input'

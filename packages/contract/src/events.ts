@@ -14,6 +14,7 @@ import type { TerminalExcerpt } from './terminal-excerpts'
 import type { QueuedFollowUp, SteeringOutcome } from './follow-ups'
 import type { InputQuestion, QuestionAttachment } from './input'
 import type { IssueReference } from './issue-reference'
+import type { Subagent } from './subagents'
 import type { ClaudeAccountCompaction, HostSettings } from './settings'
 import type { ThreadNavigation, ThreadUndoRecord, ThreadUndoScopeUpdate } from './thread-navigation'
 
@@ -153,7 +154,9 @@ export type EventPayload =
   | { type: 'turn.interrupted', turnId: number }
   | { type: 'turn.failed', turnId: number, message: string }
   | { type: 'assistant.delta', turnId: number, text: string }
-  | { type: 'tool.call.began', turnId: number, callId: string, toolName: string }
+  | { type: 'subagent.updated', turnId: number, subagent: Subagent }
+  | { type: 'subagent.delta', turnId: number, parentCallId: string, text: string }
+  | { type: 'tool.call.began', turnId: number, callId: string, toolName: string, parentCallId?: string }
   | { type: 'tool.call.ended', turnId: number, callId: string, ok: boolean }
   | { type: 'approval.requested', approvalId: number, turnId?: number, requestId: string, toolName: string, detail?: string, choices?: ToolApprovalChoice[], connector?: ConnectorApproval, supportsFeedback?: true }
   | ({ type: 'approval.resolved', approvalId: number, feedback?: string } & ApprovalSelection)

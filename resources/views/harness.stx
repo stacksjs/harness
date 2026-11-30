@@ -176,6 +176,8 @@ export const initialSteerable = liveTurn?.steerable === true
 export const initialCanReplaceWithImage = liveTurn?.canReplaceWithImage === true
 export const initialInputActivity = liveTurn?.inputRequests || []
 export const initialApprovalActivity = liveTurn?.approvals || []
+export const initialSubagents = Object.fromEntries(turns.filter(turn => turn.subagents?.length).map(turn => [turn.id, turn.subagents]))
+export const initialSubagentReplies = Object.fromEntries(turns.filter(turn => turn.subagentReplies?.length).map(turn => [turn.id, turn.subagentReplies]))
 export const initialRewind = activeSession?.pendingRewind ?? 0
 export const initialRewindNotice = activeSession?.rewindNotice || ''
 export const initialRewindCheckpoints = Object.fromEntries(turns.filter(turn => turn.checkpointId).map(turn => [turn.id, {
@@ -255,6 +257,8 @@ defineClientPayload({
   initialInputs,
   initialInputActivity,
   initialApprovalActivity,
+  initialSubagents,
+  initialSubagentReplies,
   initialTurnDiffs,
   initialConversationRewind,
   initialConversationRewindNotice,
@@ -1777,6 +1781,33 @@ defineClientPayload({
   const ssrTools = state([])
   // Tool IDs belong to a turn. A resumed provider can reuse an ID later.
   const toolResults = state({})
+  const subagentsByTurn = state(initialSubagents)
+  const subagentRepliesByTurn = state(initialSubagentReplies)
+  const subagentStatuses = { pending: 'Pending', running: 'Running', completed: 'Completed', failed: 'Failed', stopped: 'Stopped' }
+
+  function subagentStatus(status) {
+    const label = subagentStatuses[status] || ''
+    return (status === 'pending' || status === 'running') && uiState() !== 'running'
+      ? 'Last reported ' + label.toLowerCase()
+      : label
+  }
+
+  function subagentKey(agent) { return JSON.stringify([agent.providerSessionId, agent.taskId]) }
+
+  function subagentCards(turnId) {
+    const replies = subagentRepliesByTurn()[turnId] || []
+    return (subagentsByTurn()[turnId] || []).map(agent => ({
+      ...agent,
+      reply: replies.find(reply => reply.parentCallId === agent.parentCallId)?.text,
+    }))
+  }
+
+  function unmatchedSubagentReplies(turnId) {
+    const agents = subagentsByTurn()[turnId] || []
+    return (subagentRepliesByTurn()[turnId] || []).filter(reply =>
+      !agents.some(agent => agent.parentCallId === reply.parentCallId))
+  }
+
   function toolResult(turnId, callId, fallback = 'running') {
     return toolResults()[turnId]?.[callId] || fallback
   }
@@ -10053,9 +10084,30 @@ defineClientPayload({
             : 'The agent did not accept the follow-up. The message is held in the queue.')
         }
       }
+      else if (payload.type === 'subagent.updated') {
+        const { subagent, turnId } = payload
+        subagentsByTurn.update(previous => {
+          const rows = previous[turnId] || []
+          const index = rows.findIndex(row => subagentKey(row) === subagentKey(subagent))
+          const updated = index < 0 ? [...rows, subagent] : rows.map((row, i) => i === index ? subagent : row)
+          return { ...previous, [turnId]: updated }
+        })
+        paintTranscript(updateTranscriptMarkdown)
+      }
+      else if (payload.type === 'subagent.delta') {
+        const { turnId, parentCallId, text } = payload
+        subagentRepliesByTurn.update(previous => {
+          const rows = previous[turnId] || []
+          const index = rows.findIndex(row => row.parentCallId === parentCallId)
+          const updated = index < 0 ? [...rows, { parentCallId, text }] : rows.map((row, i) =>
+            i === index ? { ...row, text: row.text + text } : row)
+          return { ...previous, [turnId]: updated }
+        })
+        paintTranscript(updateTranscriptMarkdown)
+      }
       else if (payload.type === 'tool.call.began') {
         // Deduplicated by id: a replayed frame must not grow a second row.
-        const call = { callId: payload.callId, name: payload.toolName }
+        const call = { callId: payload.callId, name: payload.toolName, parentCallId: payload.parentCallId }
         if (payload.turnId !== initialResponseTurn) {
           updateClientTurn(payload.turnId, turn => turn.tools.some(t => t.callId === call.callId)
             ? turn

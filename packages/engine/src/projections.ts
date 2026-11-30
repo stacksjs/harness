@@ -6,7 +6,7 @@
  * states, and the whole reason for keeping a log evaporates.
  */
 
-import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, PermissionFallback, PermissionMode, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
+import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, PermissionFallback, PermissionMode, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, Subagent, SubagentReply, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
 import { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, acceptedProjectSettings, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, isPermissionMode, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
@@ -120,6 +120,7 @@ export interface ToolCallState {
   /** The provider's own id, which is what pairs a result with its call. */
   callId: string
   name: string
+  parentCallId?: string
   /** `null` until the call ends — that is what "still running" looks like. */
   ok: boolean | null
 }
@@ -207,6 +208,8 @@ export interface TurnState {
   finalResponse?: string
   /** In the order the agent ran them. */
   toolCalls: ToolCallState[]
+  subagents?: Subagent[]
+  subagentReplies?: SubagentReply[]
   approvals?: ApprovalState[]
   inputRequests?: InputRequestState[]
   tokensIn: number
@@ -1080,6 +1083,29 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       break
     }
 
+    case 'subagent.updated': {
+      const session = state.sessions.get(event.sessionId)
+      const t = session && turn(session, p.turnId)
+      if (!t) break
+      const agents = t.subagents ??= []
+      const index = agents.findIndex(agent => agent.taskId === p.subagent.taskId
+        && agent.providerSessionId === p.subagent.providerSessionId)
+      if (index >= 0) agents[index] = p.subagent
+      else agents.push(p.subagent)
+      break
+    }
+
+    case 'subagent.delta': {
+      const session = state.sessions.get(event.sessionId)
+      const t = session && turn(session, p.turnId)
+      if (!t) break
+      const replies = t.subagentReplies ??= []
+      const reply = replies.find(item => item.parentCallId === p.parentCallId)
+      if (reply) reply.text += p.text
+      else replies.push({ parentCallId: p.parentCallId, text: p.text })
+      break
+    }
+
     case 'tool.call.began': {
       const session = state.sessions.get(event.sessionId)
       const t = session && turn(session, p.turnId)
@@ -1087,7 +1113,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       // Ignore a duplicate id rather than showing the same call twice: a
       // reconnect can replay, and the log is the same either way.
       if (t.toolCalls.some(call => call.callId === p.callId)) break
-      t.toolCalls.push({ callId: p.callId, name: p.toolName, ok: null })
+      t.toolCalls.push({ callId: p.callId, name: p.toolName, ok: null, ...(p.parentCallId ? { parentCallId: p.parentCallId } : {}) })
       break
     }
 

@@ -393,9 +393,12 @@ export function viewProps(state: HarnessState, options: {
               checkpointResetsStaging: Boolean(checkpointStarts.get(turn.id)?.repositories),
               reviewRepositories: activeWorkspaceTrusted && turn.status === 'complete'
                 ? checkpointReviewRepositories(checkpointStarts.get(turn.id), checkpointEnds.get(turn.id)) : [],
+              subagents: turn.subagents ?? [],
+              subagentReplies: turn.subagentReplies ?? [],
               toolCalls: turn.toolCalls.map(call => ({
                 callId: call.callId,
                 name: call.name,
+                parentCallId: call.parentCallId,
                 state: call.ok === null ? unresolvedToolState : call.ok ? 'ok' : 'failed',
               })),
             }

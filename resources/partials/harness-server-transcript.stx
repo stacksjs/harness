@@ -88,14 +88,21 @@
     --}}
     <div data-tools>
     @foreach(turn.toolCalls as call)
-      <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" data-tool-state="{{ call.state }}">
+      <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" @if(call.parentCallId)data-parent-tool-call="{{ call.parentCallId }}"@endif data-tool-state="{{ call.state }}">
         <span class="tool-dot" aria-hidden="true"></span>
+        @if(call.parentCallId)<span class="text-neutral-600 dark:text-neutral-400">Subagent</span>@endif
         <span class="font-mono opacity-70">{{ call.name }}</span>
         <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
         <span data-tool-interrupted class="text-neutral-600 dark:text-neutral-300">Interrupted</span>
       </div>
     @endforeach
     </div>
+    <template :for="agent in subagentCards({{ turn.id }})" :key="subagentKey(agent)">
+      @include('../partials/harness-subagent-card')
+    </template>
+    <template :for="reply in unmatchedSubagentReplies({{ turn.id }})" :key="reply.parentCallId">
+      @include('../partials/harness-subagent-reply')
+    </template>
     @foreach(turn.inputRequests as request)
       <div data-question-activity class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-400">
         @if(request.title)<span class="mr-1 break-words font-medium">{{ request.title }}</span>@endif
@@ -266,8 +273,9 @@
       every row reads the result map by its own id.
     --}}
     @foreach(liveTurn.toolCalls as call)
-      <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" data-tool-state="{{ call.state }}" :data-tool-state="toolResult({{ liveTurn.id }}, {{ JSON.stringify(call.callId) }}, ssrInterrupted() && '{{ call.state }}' === 'running' ? 'interrupted' : '{{ call.state }}')">
+      <div class="flex gap-[6px] items-center mb-1 text-[12px]" data-tool-call="{{ call.callId }}" @if(call.parentCallId)data-parent-tool-call="{{ call.parentCallId }}"@endif data-tool-state="{{ call.state }}" :data-tool-state="toolResult({{ liveTurn.id }}, {{ JSON.stringify(call.callId) }}, ssrInterrupted() && '{{ call.state }}' === 'running' ? 'interrupted' : '{{ call.state }}')">
         <span class="tool-dot" aria-hidden="true"></span>
+        @if(call.parentCallId)<span class="text-neutral-600 dark:text-neutral-400">Subagent</span>@endif
         <span class="font-mono opacity-70">{{ call.name }}</span>
         <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
         <span data-tool-interrupted class="text-neutral-600 dark:text-neutral-300">Interrupted</span>
@@ -275,14 +283,21 @@
     @endforeach
     {{-- Tools this turn starts after page load render here, after the server-drawn rows. --}}
     <template :for="call in ssrTools" :key="call.callId">
-      <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResult({{ liveTurn.id }}, call.callId, ssrInterrupted() ? 'interrupted' : 'running')">
+      <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-parent-tool-call="call.parentCallId" :data-tool-state="toolResult({{ liveTurn.id }}, call.callId, ssrInterrupted() ? 'interrupted' : 'running')">
         <span class="tool-dot" aria-hidden="true"></span>
+        <span :hidden="!call.parentCallId" class="text-neutral-600 dark:text-neutral-400">Subagent</span>
         <span class="font-mono opacity-70" :text="call.name"></span>
         <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
         <span data-tool-interrupted class="text-neutral-600 dark:text-neutral-300">Interrupted</span>
       </div>
     </template>
     </div>
+    <template :for="agent in subagentCards({{ liveTurn.id }})" :key="subagentKey(agent)">
+      @include('../partials/harness-subagent-card')
+    </template>
+    <template :for="reply in unmatchedSubagentReplies({{ liveTurn.id }})" :key="reply.parentCallId">
+      @include('../partials/harness-subagent-reply')
+    </template>
     <template :for="request in ssrInputActivity()" :key="request.requestId">
       <div data-question-activity :data-question-request="request.requestId" class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-400">
         <span :hidden="!request.title" class="mr-1 break-words font-medium" :text="request.title"></span>

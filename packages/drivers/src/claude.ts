@@ -473,7 +473,7 @@ export class ClaudeInstance implements ProviderInstance {
           if (event.type === 'tool-call-begin' && event.toolName === historyToolName) {
             queue.push({ ...event, toolName: handoffHistoryTool.label })
           }
-          else if (!compacting || event.type !== 'assistant-delta') queue.push(event)
+          else if (!compacting || (event.type !== 'assistant-delta' && event.type !== 'subagent-delta')) queue.push(event)
         }
       }
       queue.finish({ type: 'error', message: 'Claude Code ended before reporting a turn result.' })
@@ -573,7 +573,9 @@ export function translate(message: SDKMessage): ProviderEvent[] {
       // The delta stream. `text_delta` is the only part the transcript needs;
       // thinking and tool-input deltas are surfaced through their own events.
       const event = message.event
-      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+      // Claude may omit partial frames for children. Their full assistant
+      // messages below are authoritative and avoid duplicating child text.
+      if (!message.parent_tool_use_id && event.type === 'content_block_delta' && event.delta.type === 'text_delta')
         return [{ type: 'assistant-delta', text: event.delta.text }]
       return []
     }
@@ -587,12 +589,15 @@ export function translate(message: SDKMessage): ProviderEvent[] {
             callId: block.id,
             toolName: block.name,
             args: block.input,
+            ...(message.parent_tool_use_id ? { parentCallId: message.parent_tool_use_id } : {}),
           })
         }
       }
-      // Assistant *text* is deliberately not emitted here: with
-      // `includePartialMessages` the same text already arrived as deltas, and
-      // emitting both would duplicate every sentence in the transcript.
+      if (message.parent_tool_use_id && !message.error) {
+        const text = message.message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n\n')
+        if (text.trim()) out.push({ type: 'subagent-delta', parentCallId: message.parent_tool_use_id, text: text + '\n\n' })
+      }
+      // Root text already arrived through includePartialMessages.
       return out
     }
 
@@ -614,6 +619,31 @@ export function translate(message: SDKMessage): ProviderEvent[] {
         }
       }
       return out
+    }
+
+    case 'system': {
+      switch (message.subtype) {
+        case 'task_started':
+          if (message.skip_transcript || (message.task_type && message.task_type !== 'local_agent')) return []
+          return [{ type: 'subagent-update', update: {
+            kind: 'started', taskId: message.task_id, providerSessionId: message.session_id,
+            parentCallId: message.tool_use_id, title: message.description,
+          } }]
+        case 'task_progress':
+        case 'task_notification':
+          return [{ type: 'subagent-update', update: {
+            kind: 'changed', taskId: message.task_id, providerSessionId: message.session_id,
+            parentCallId: message.tool_use_id, summary: message.summary,
+            ...(message.subtype === 'task_progress' ? { title: message.description } : { status: message.status }),
+          } }]
+        case 'task_updated':
+          return [{ type: 'subagent-update', update: {
+            kind: 'changed', taskId: message.task_id, providerSessionId: message.session_id,
+            title: message.patch.description, status: message.patch.status === 'killed' ? 'stopped' : message.patch.status,
+          } }]
+        default:
+          return []
+      }
     }
 
     case 'result': {

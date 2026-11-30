@@ -55,14 +55,21 @@
     <div data-steering-history></div>
     <div data-tools>
       <template :for="call in turn.tools" :key="call.callId">
-        <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-tool-state="toolResult(turn.id, call.callId, turn.interrupted ? 'interrupted' : 'running')">
+        <div class="flex gap-[6px] items-center mb-1 text-[12px]" :data-tool-call="call.callId" :data-parent-tool-call="call.parentCallId" :class="call.parentCallId ? 'ms-3' : ''" :data-tool-state="toolResult(turn.id, call.callId, turn.interrupted ? 'interrupted' : 'running')">
           <span class="tool-dot" aria-hidden="true"></span>
+          <span :hidden="!call.parentCallId" class="text-neutral-600 dark:text-neutral-400">Subagent</span>
           <span class="font-mono opacity-70" :text="call.name"></span>
           <span data-tool-failure class="text-neutral-600 dark:text-neutral-300">Failed</span>
           <span data-tool-interrupted class="text-neutral-600 dark:text-neutral-300">Interrupted</span>
         </div>
       </template>
     </div>
+    <template :for="agent in subagentCards(turn.id)" :key="subagentKey(agent)">
+      @include('../partials/harness-subagent-card')
+    </template>
+    <template :for="reply in unmatchedSubagentReplies(turn.id)" :key="reply.parentCallId">
+      @include('../partials/harness-subagent-reply')
+    </template>
     <template :for="request in turn.inputRequests" :key="request.requestId">
       <div data-question-activity :data-question-request="request.requestId" class="mb-2 text-[12px] text-neutral-600 dark:text-neutral-400">
         <span :hidden="!request.title" class="mr-1 break-words font-medium" :text="request.title"></span>

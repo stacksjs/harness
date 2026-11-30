@@ -10,7 +10,7 @@
  * `driverKind: 'harness'` beside `'claude'`, with nothing above it changing.
  */
 
-import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderCompaction, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, PermissionFallback, PermissionMode, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
+import type { SubagentUpdate, ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderCompaction, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, PermissionFallback, PermissionMode, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
 
 /**
  * What a driver emits while a turn runs.
@@ -26,7 +26,9 @@ export type ProviderEvent =
   | { type: 'session-bound', providerSessionId: string }
   | { type: 'steering-ready', canReplaceWithImage?: true }
   | { type: 'assistant-delta', text: string }
-  | { type: 'tool-call-begin', callId: string, toolName: string, args: unknown }
+  | { type: 'subagent-update', update: SubagentUpdate }
+  | { type: 'subagent-delta', parentCallId: string, text: string }
+  | { type: 'tool-call-begin', callId: string, toolName: string, args: unknown, parentCallId?: string }
   | { type: 'tool-call-end', callId: string, ok: boolean }
   | { type: 'approval-request', requestId: string, toolName: string, args: unknown, detail?: string, choices?: ToolApprovalChoice[], connector?: ConnectorApproval, supportsFeedback?: true }
   | { type: 'approval-cancelled', requestId: string }

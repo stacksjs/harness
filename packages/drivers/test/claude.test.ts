@@ -268,6 +268,31 @@ describe('Claude driver — translating the SDK stream', () => {
     expect(translate(streamDelta('Hello'))).toEqual([{ type: 'assistant-delta', text: 'Hello' }])
   })
 
+  it('keeps child text and tool ancestry separate from the parent transcript', () => {
+    expect(translate({ ...streamDelta('Child reply'), parent_tool_use_id: 'toolu_agent' } as SDKMessage)).toEqual([])
+    expect(translate({
+      type: 'assistant', parent_tool_use_id: 'toolu_agent',
+      message: { content: [{ type: 'text', text: 'Child reply' }] },
+    } as SDKMessage)).toEqual([{ type: 'subagent-delta', parentCallId: 'toolu_agent', text: 'Child reply\n\n' }])
+    expect(translate({ ...assistantWithToolUse('child_read', 'Read', {}), parent_tool_use_id: 'toolu_agent' } as SDKMessage))
+      .toEqual([{ type: 'tool-call-begin', callId: 'child_read', toolName: 'Read', args: {}, parentCallId: 'toolu_agent' }])
+  })
+
+  it('translates native subagent updates without exposing task output paths', () => {
+    const task = { type: 'system', task_id: 'task-1', session_id: 'sess_abc' }
+    const started = { ...task, subtype: 'task_started', task_type: 'local_agent', tool_use_id: 'launch', description: 'Review notes' }
+    expect(translate(started as SDKMessage)).toEqual([{ type: 'subagent-update', update: {
+      kind: 'started', taskId: 'task-1', providerSessionId: 'sess_abc', parentCallId: 'launch', title: 'Review notes',
+    } }])
+    expect(translate({ ...started, skip_transcript: true } as SDKMessage)).toEqual([])
+    expect(translate({ ...started, task_type: 'local_bash' } as SDKMessage)).toEqual([])
+    expect(translate({ ...task, subtype: 'task_updated', patch: { status: 'killed' } } as SDKMessage))
+      .toMatchObject([{ type: 'subagent-update', update: { kind: 'changed', status: 'stopped' } }])
+    const finish = translate({ ...task, subtype: 'task_notification', status: 'completed', summary: 'Done', output_file: '/tmp/private.log' } as SDKMessage)
+    expect(finish).toMatchObject([{ type: 'subagent-update', update: { kind: 'changed', status: 'completed', summary: 'Done' } }])
+    expect(JSON.stringify(finish)).not.toContain('/tmp/private.log')
+  })
+
   it('ignores non-text deltas', () => {
     const thinking = {
       type: 'stream_event',

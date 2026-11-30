@@ -576,6 +576,14 @@ export class ProviderRuntime {
             })
             break
 
+          case 'subagent-update':
+            await this.emit({ type: 'thread.subagent.update', sessionId, turnId, update: event.update })
+            break
+
+          case 'subagent-delta':
+            await this.emit({ type: 'thread.subagent.delta', sessionId, turnId, parentCallId: event.parentCallId, text: event.text })
+            break
+
           case 'tool-call-begin':
             await this.emit({
               type: 'thread.tool.call.begin',
@@ -584,6 +592,7 @@ export class ProviderRuntime {
               callId: event.callId,
               toolName: event.toolName,
               args: event.args,
+              ...(event.parentCallId ? { parentCallId: event.parentCallId } : {}),
             })
             break
 
