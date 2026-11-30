@@ -14,6 +14,7 @@ import { decode, encode, environmentDescriptorPath } from '@harness/contract'
 import { derivedId } from '@harness/engine'
 import { listPreviewForwards, openPreviewForward, pairPreviewForward } from '../../../app/Support/preview-forward'
 import { openDesktopSshRoute } from '../../../app/Support/desktop-ssh-route'
+import { openDesktopSsh, sshDestination } from '../../../app/Support/desktop-ssh'
 import * as clientBundle from '../src/client-bundle'
 import { describeEnvironment } from '../src/environment-identity'
 import { issueWorkspace } from '../src/issue-workspace'
@@ -3458,9 +3459,20 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
   let admin: TestClient | undefined
   let local: Awaited<ReturnType<typeof openPreviewForward>> | undefined
   let hotReload: WebSocket | undefined
+  let ssh: Awaited<ReturnType<typeof openDesktopSsh>> | undefined
+  const fixtureAlias = process.env.HARNESS_TEST_PREVIEW_SSH_ALIAS
+  const origin = `http://127.0.0.1:${remote.server.port}`
+  async function connectDesktop() {
+    if (fixtureAlias !== undefined) {
+      const alias = sshDestination(fixtureAlias)
+      if (!alias) throw new Error('HARNESS_TEST_PREVIEW_SSH_ALIAS must name the local OpenSSH fixture.')
+      ssh = await openDesktopSsh(alias, remote.server.port, AbortSignal.timeout(15_000))
+    }
+    desktop.setTunnel(ssh?.origin ?? origin)
+  }
+
   try {
-    const origin = `http://127.0.0.1:${remote.server.port}`
-    desktop.setTunnel(origin)
+    await connectDesktop()
     const token = remote.access!.localToken
     const code = await fetch(origin + '/pair/new', { method: 'POST', headers: { authorization: `Bearer ${token}` } })
       .then(response => response.json()).then(result => result.code)
@@ -3529,8 +3541,9 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
     expect(await fetch(managedOrigin).then(() => true, () => false)).toBe(false)
     const reconnected = await (await managed('POST')).json() as { url: string }
     desktop.setTunnel()
+    await ssh?.close()
     expect(await fetch('http://127.0.0.1:' + new URL(reconnected.url).port).then(() => true, () => false)).toBe(false)
-    desktop.setTunnel(origin)
+    await connectDesktop()
     const activeDesktop = await (await managed('POST')).json() as { url: string }
     local = await openPreviewForward({ origin, sessionId, port, token: paired })
     expect(new URL(local.url).hostname.endsWith('.localhost')).toBe(true)
@@ -3560,12 +3573,13 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
   finally {
     await local?.close()
     await desktop.close()
+    await ssh?.close()
     hotReload?.close()
     admin?.close()
     external.stop(true)
     remote.stop()
   }
-}, 40_000)
+}, process.env.HARNESS_TEST_PREVIEW_SSH_ALIAS ? 90_000 : 40_000)
 
 describe('harness serve — HTTP', () => {
   it('exports an allowlisted, host-only diagnostics report', async () => {
