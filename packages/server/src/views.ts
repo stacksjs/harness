@@ -65,6 +65,7 @@ export interface ViewProps {
   remoteEnabled: boolean
   canLaunchWorkspaceEditor: boolean
   canChangePermissions: boolean
+  sleepInhibitorAvailable: boolean
   permissionCeiling: PermissionMode | null
   permissionOptions: Array<{ mode: PermissionMode, label: string, detail: string, restricted: boolean, providers: string[] | null }>
   canInitializeGit: boolean
@@ -154,6 +155,7 @@ export function viewProps(state: HarnessState, options: {
   remoteEnabled?: boolean
   canLaunchWorkspaceEditor?: boolean
   canChangePermissions?: boolean
+  sleepInhibitorAvailable?: boolean
   permissionCeiling?: PermissionMode
   workflowsEnabled?: boolean
   workflowThreadPane?: boolean
@@ -232,6 +234,7 @@ export function viewProps(state: HarnessState, options: {
     remoteEnabled: options.remoteEnabled === true,
     canLaunchWorkspaceEditor: options.canLaunchWorkspaceEditor === true,
     canChangePermissions: options.canChangePermissions === true,
+    sleepInhibitorAvailable: options.sleepInhibitorAvailable === true,
     permissionCeiling: options.permissionCeiling ?? null,
     permissionOptions: permissionModes.map(mode => ({
       mode,

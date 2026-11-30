@@ -14,6 +14,7 @@
  * if yours lives somewhere else.
  */
 import type { Locator } from 'playwright-core'
+import type { HostSettings } from '../packages/contract/src/index'
 import type { ConversationRewindInput, Driver, ForkInput, ProviderEvent, ProviderInstance, StartTurnInput } from '../packages/drivers/src/types'
 import { fixtureGitRepository, fixturePullRequest, serveFixtureGit } from '../packages/server/test/fixtures/git-http'
 import { fixtureGitHubCli } from '../packages/server/test/fixtures/github-cli'
@@ -1636,10 +1637,10 @@ async function pressChord(keys: string, target = page): Promise<void> {
 }
 
 /** Wait for a host setting to land in the log, which the UI writes through. */
-async function waitForHostSetting(driver: string, timeoutMs = 4000): Promise<boolean> {
+async function waitForHostSetting<Key extends keyof HostSettings>(key: Key, value: HostSettings[Key], timeoutMs = 4000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (harness.engine.current.settings.defaultDriver === driver) return true
+    if (harness.engine.current.settings[key] === value) return true
     await page.waitForTimeout(50)
   }
   return false
@@ -1685,7 +1686,7 @@ await page.waitForURL(settingsReturn)
 // The driver choice is the host's, not this browser's: it reaches the event
 // log, so a client that was never told about it still reads it.
 check('the driver choice reaches the host rather than this browser',
-  await waitForHostSetting('opencode')
+  await waitForHostSetting('defaultDriver', 'opencode')
   && await page.evaluate(() => localStorage.getItem('harness.defaultDriver')) === null)
 await page.evaluate(() => window.dispatchEvent(new CustomEvent('craft:settings')))
 await settingsDialog.waitFor({ state: 'visible', timeout: 4000 })
@@ -1902,7 +1903,7 @@ await settingsDeepLink.close()
 await pressChord('Meta+,')
 await settingsDialog.waitFor({ state: 'visible', timeout: 4000 })
 await page.selectOption('#settings-driver', 'claude')
-const hostReset = await waitForHostSetting('claude')
+const hostReset = await waitForHostSetting('defaultDriver', 'claude')
 await settingsDialog.getByRole('button', { name: 'Close settings' }).click()
 await page.waitForURL(settingsReturn)
 check('settings scope splits host preferences from this browser',
@@ -2172,6 +2173,25 @@ try {
   await touch.getByRole('button', { name: 'Reset send shortcut', exact: true }).tap()
   check('resetting the send shortcut selects Enter and restores control focus', await sendShortcut.inputValue() === 'enter'
     && await sendShortcut.evaluate(select => select === document.activeElement))
+
+  await touch.getByRole('button', { name: 'Maintenance', exact: true }).tap()
+  await touch.waitForURL(url => url.pathname === '/settings/maintenance')
+  const keepAwake = touch.getByRole('checkbox', { name: 'Keep awake while agents work', exact: true })
+  await keepAwake.waitFor()
+  if (await keepAwake.isEnabled()) {
+    await keepAwake.uncheck()
+    const disabledSaved = await waitForHostSetting('keepAwakeWhileAgentsWork', false)
+    await touch.reload({ waitUntil: 'domcontentloaded' })
+    await touch.waitForFunction(() => document.documentElement.dataset.harnessKeyboard === 'ready')
+    check('Maintenance saves the disabled host setting across reload', disabledSaved && !await keepAwake.isChecked())
+    await capture('settings-maintenance-phone', touch)
+    await touch.getByRole('button', { name: 'Reset keep-awake preference' }).tap()
+    check('Maintenance restores the keep-awake default and focuses its control', await waitForHostSetting('keepAwakeWhileAgentsWork', true)
+      && await keepAwake.isChecked() && await keepAwake.evaluate(input => input === input.ownerDocument.activeElement))
+  }
+  else {
+    check('Maintenance shows why this host cannot keep awake', await touch.getByText('This host has no supported sleep inhibitor.').isVisible())
+  }
 }
 finally {
   await keyboardTouchContext.close()

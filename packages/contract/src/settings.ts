@@ -99,6 +99,8 @@ export interface HostSettings {
   claudeAutoCompactAfter: number | null
   /** Null disables inactivity settlement on this host. */
   autoSettleAfterDays: number | null
+  /** Prevent idle sleep while agents are working on this host. */
+  keepAwakeWhileAgentsWork: boolean
   /** Ordered menu presets; an empty list leaves only the custom-date action. */
   snoozePresets: readonly SnoozePreset[]
 }
@@ -114,6 +116,7 @@ export const defaultHostSettings: Readonly<HostSettings> = Object.freeze({
   claudeIdleCompaction: 'whenReturning',
   claudeAutoCompactAfter: null,
   autoSettleAfterDays: 7,
+  keepAwakeWhileAgentsWork: true,
   snoozePresets: defaultSnoozePresets,
 })
 
@@ -130,7 +133,7 @@ export function hostSettings(): HostSettings {
  * one project and a later change to the host default leaves that project
  * alone, while every project that pinned nothing follows along.
  */
-export type ProjectSettings = Partial<HostSettings>
+export type ProjectSettings = Partial<Omit<HostSettings, 'keepAwakeWhileAgentsWork'>>
 
 const SETTING_KEYS = Object.keys(defaultHostSettings) as Array<keyof HostSettings>
 
@@ -155,10 +158,11 @@ export function acceptedSettingKeys(value: unknown): Array<keyof HostSettings> {
  * the host happens to default to is still worth recording, because it pins
  * that agent for this project against a later change to the host default.
  */
-export function projectSettingsDelta(current: ProjectSettings, changes: unknown): Partial<HostSettings> {
+export function projectSettingsDelta(current: ProjectSettings, changes: unknown): ProjectSettings {
   const accepted = acceptedSettings(changes)
-  const delta: Partial<HostSettings> = {}
+  const delta: ProjectSettings = {}
   for (const [key, value] of Object.entries(accepted) as Array<[keyof HostSettings, never]>) {
+    if (key === 'keepAwakeWhileAgentsWork') continue
     const held = current[key]
     const unchanged = key === 'snoozePresets'
       ? held !== undefined && sameSnoozePresets(held as readonly SnoozePreset[], value)
@@ -197,6 +201,8 @@ export function acceptedSettings(changes: unknown): Partial<HostSettings> {
   const days = source.autoSettleAfterDays
   if (days === null || (typeof days === 'number' && days >= 1 && days <= 90))
     accepted.autoSettleAfterDays = days
+  if (typeof source.keepAwakeWhileAgentsWork === 'boolean')
+    accepted.keepAwakeWhileAgentsWork = source.keepAwakeWhileAgentsWork
   const presets = acceptedSnoozePresets(source.snoozePresets)
   if (presets) accepted.snoozePresets = presets
   return accepted

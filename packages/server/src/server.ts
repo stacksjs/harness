@@ -58,6 +58,8 @@ import { readRepositoryPullRequestChecks } from './repository-pull-request-check
 import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, syncRepository } from './repository-sync'
 import type { RepositorySyncAction } from './repository-sync'
 import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances } from './provider-instances'
+import type { LaunchSleepInhibitor } from './keep-awake'
+import { hostSleepInhibitor, keepAwake } from './keep-awake'
 import { ProviderModelNames } from './provider-model-names'
 import { kiroCredentialDirectory, KiroCredentialStore, respondKiroAccounts } from './kiro-accounts'
 import { ProviderRuntime, releaseWorktrees, sessionWorkspacePath, worktreesOfProfile } from './runtime'
@@ -117,6 +119,8 @@ export interface ServeOptions {
   autoApprove?: boolean
   /** Maximum permission mode selected by the host operator. */
   permissionCeiling?: PermissionMode
+  /** Replaces the platform assertion for isolated host tests. */
+  launchSleepInhibitor?: LaunchSleepInhibitor
   /**
    * Expose this server through a public relay.
    *
@@ -216,6 +220,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   if (ceilingSetting !== undefined && !isPermissionMode(ceilingSetting))
     throw new Error('HARNESS_PERMISSION_CEILING must be approval-required, auto-accept-edits, auto, or full-access.')
   const permissionCeiling = ceilingSetting
+  const launchSleepInhibitor = options.launchSleepInhibitor ?? hostSleepInhibitor()
+  const updateSleepInhibitor = keepAwake(launchSleepInhibitor)
 
   // Fail closed. Binding a socket that starts agents to a public interface with
   // no authentication is not a configuration to warn about and continue past —
@@ -1639,6 +1645,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       switch (event.payload.type) {
         case 'settings.updated':
           if ('autoSettleAfterDays' in event.payload.changes) reschedule = true
+          if (event.payload.workspaceId === undefined && 'keepAwakeWhileAgentsWork' in event.payload.changes)
+            syncSleepInhibitor()
           break
         case 'profile.deleted':
         case 'session.navigation-changed':
@@ -1842,6 +1850,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   }
 
   const turnExecutions = new Map<number, Promise<void>>()
+
+  function syncSleepInhibitor(): void {
+    updateSleepInhibitor(!closing && engine.current.settings.keepAwakeWhileAgentsWork, turnExecutions.size > 0)
+  }
   const compactTimers = new Map<number, ReturnType<typeof setTimeout>>()
 
   function cancelIdleCompaction(sessionId: number): void {
@@ -1908,11 +1920,13 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }).finally(() => {
       if (turnExecutions.get(sessionId) !== execution) return
       turnExecutions.delete(sessionId)
+      syncSleepInhibitor()
       advanceFollowUps(sessionId)
       scheduleIdleCompaction(sessionId)
     })
 
     turnExecutions.set(sessionId, execution)
+    syncSleepInhibitor()
     void execution.catch(() => {})
   }
 
@@ -2297,6 +2311,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             }
           }
           if (!socket.data.canUseHostPrivileges) {
+            if (command.type === 'settings.update' && command.changes?.keepAwakeWhileAgentsWork !== undefined)
+              throw new Error('Change the sleep preference on the Harness host.')
             if (command.type === 'session.permission.set'
               || ((command.type === 'session.create' || command.type === 'session.scratch.create') && command.permissionMode !== undefined)
               || (command.type === 'settings.update' && (command.changes?.defaultPermissionMode !== undefined
@@ -3308,6 +3324,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           remoteEnabled: access !== null,
           canLaunchWorkspaceEditor,
           canChangePermissions: canUseHostPrivileges(request, url),
+          sleepInhibitorAvailable: Boolean(launchSleepInhibitor),
           permissionCeiling,
           workflowsEnabled: canLaunchWorkspaceEditor && workflows !== null,
           workflowOrigin: canLaunchWorkspaceEditor && id && engine.current.sessions.has(id) && workflows
@@ -3472,6 +3489,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     stop: () => {
       if (closing) return
       closing = true
+      syncSleepInhibitor()
       clearTimeout(maintenanceTimer)
       clearTimeout(settlementRetry)
       clearInterval(composerStashTimer)

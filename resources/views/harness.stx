@@ -22,6 +22,7 @@ export const settingsSections = $props.settingsSections || []
 export const keybindings = $props.keybindings || []
 // Settings this host owns, shared by every client connected to it.
 export const canChangePermissions = Boolean($props.canChangePermissions)
+export const sleepInhibitorAvailable = Boolean($props.sleepInhibitorAvailable)
 export const permissionOptions = $props.permissionOptions || []
 export const permissionCeiling = $props.permissionCeiling || null
 export const initialPermissionFallback = $props.activeSession?.permissionFallback || null
@@ -196,6 +197,7 @@ defineClientPayload({
   keybindings,
   hostSettings,
   canChangePermissions,
+  sleepInhibitorAvailable,
   permissionOptions,
   permissionCeiling,
   initialPermissionMode,
@@ -1617,6 +1619,29 @@ defineClientPayload({
       @endif
 
       </section>
+      <section :hidden="settingsSelection() !== 'maintenance'" data-settings-pane>
+        <h3 data-workspace-focus-target data-settings-section="maintenance" tabindex="-1">Maintenance</h3>
+        <fieldset class="mt-5 p-0 border-0">
+          <legend class="font-semibold text-[13px]">Background activity</legend>
+          <div data-settings-fields class="mt-2">
+            <label class="flex flex-col gap-3 items-start p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+              <span>
+                <span class="block font-medium">Keep awake while agents work</span>
+                <span id="host-keep-awake-help" class="block mt-1 text-neutral-600 text-xs dark:text-neutral-300">Prevent idle sleep on the Harness host while a turn runs. Normal sleep resumes shortly after the last turn finishes.</span>
+              </span>
+              <input type="checkbox" class="size-5 shrink-0 accent-neutral-900 dark:accent-neutral-100" ref="keepAwakeInputBox"
+                aria-label="Keep awake while agents work" aria-describedby="host-keep-awake-help"
+                :checked="settings().keepAwakeWhileAgentsWork" :disabled="!sleepInhibitorAvailable || !canChangePermissions"
+                @change="updateSettings({ keepAwakeWhileAgentsWork: $event.currentTarget.checked })">
+            </label>
+            <button type="button" :disabled="!sleepInhibitorAvailable || !canChangePermissions"
+              @click="resetKeepAwakePreference"
+              class="mx-3 mb-3 px-3 min-h-11 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10 border border-black/15 rounded-lg dark:border-white/20 disabled:opacity-50">Reset keep-awake preference</button>
+          </div>
+          <p :hidden="sleepInhibitorAvailable" class="text-neutral-600 text-xs dark:text-neutral-300">This host has no supported sleep inhibitor.</p>
+          <p :hidden="canChangePermissions || !sleepInhibitorAvailable" class="text-neutral-600 text-xs dark:text-neutral-300">Change this preference on the Harness host.</p>
+        </fieldset>
+      </section>
       <section :hidden="settingsSelection() !== 'about'" data-settings-pane>
         <h3 data-workspace-focus-target data-settings-section="about" tabindex="-1">About</h3>
         <div class="max-w-prose">
@@ -1915,6 +1940,7 @@ defineClientPayload({
   // the phone and the laptop pointed at one host must agree about which agent
   // a new thread starts with, and the browser store cannot give them that.
   const settings = state({ ...hostSettings })
+  const keepAwakeInput = useRef('keepAwakeInputBox')
   // Only what this project pins. An absent key is not a default, it is "ask
   // the host", so the row shows "Follow the host default" rather than a value.
   const projectPins = state({ ...projectSettings })
@@ -2495,6 +2521,11 @@ defineClientPayload({
       settingsSaveError.set(error.message || 'Could not save that setting.')
     }
   }
+  function resetKeepAwakePreference() {
+    keepAwakeInput.current?.focus()
+    void updateSettings({ keepAwakeWhileAgentsWork: true })
+  }
+
   async function updateProjectSettings(changes, inherit = []) {
     if (!projectSettingsId) return
     const previous = projectPins()
@@ -3122,6 +3153,7 @@ defineClientPayload({
     return settingsSections.filter(section => section.label.toLowerCase().includes(query) || section.id.includes(query)
       || (section.id === 'threads' && ['snooze options', 'auto-settle inactive threads'].some(label => label.includes(query)))
       || (section.id === 'appearance' && ['terminal font family', 'terminal font size', 'terminal typography'].some(label => label.includes(query)))
+      || (section.id === 'maintenance' && ['background activity', 'keep awake while agents work'].some(label => label.includes(query)))
       || (section.id === 'chat' && ['composer', 'send shortcut', 'follow-up behavior', 'activity', 'tool calls in chat', 'zen'].some(label => label.includes(query))))
   })
   const settingsSelectionLabel = derived(() => settingsSections.find(section => section.id === settingsSelection())?.label || 'General')

@@ -419,7 +419,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       // change, because it stops following the host.
       const pinned = workspace.settings ?? {}
       const changes = projectSettingsDelta(pinned, command.changes)
-      const inherit = acceptedSettingKeys(command.inherit).filter(key => pinned[key] !== undefined)
+      const inherit = acceptedSettingKeys(command.inherit).filter(key => key !== 'keepAwakeWhileAgentsWork' && pinned[key] !== undefined)
       if (Object.keys(changes).length === 0 && inherit.length === 0)
         throw new InvalidCommand('settings.update changes nothing')
 

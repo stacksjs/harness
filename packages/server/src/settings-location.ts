@@ -9,6 +9,7 @@ export const settingsSections = [
   { id: 'providers', label: 'Providers', icon: 'i-hugeicons-ai-chip' },
   { id: 'access', label: 'Access', icon: 'i-hugeicons-shield-01' },
   { id: 'archived', label: 'Archive', icon: 'i-hugeicons-archive-02' },
+  { id: 'maintenance', label: 'Maintenance', icon: 'i-hugeicons-wrench-01' },
   { id: 'about', label: 'About', icon: 'i-hugeicons-information-circle' },
 ] as const
 

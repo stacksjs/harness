@@ -302,6 +302,7 @@ describe('thread permission policy', () => {
         'paired-create-mode': { type: 'session.create', workspaceId, driverKind: 'claude', permissionMode: 'full-access' },
         'paired-project-mode': { type: 'settings.update', workspaceId, changes: { defaultPermissionMode: 'full-access' } },
         'paired-inherit-mode': { type: 'settings.update', workspaceId, changes: {}, inherit: ['defaultPermissionMode'] },
+        'paired-sleep-preference': { type: 'settings.update', changes: { keepAwakeWhileAgentsWork: false } },
       }
       for (const [id, command] of Object.entries(blocked)) {
         send(device, id, command)
@@ -4067,6 +4068,61 @@ describe('thread wake scheduling', () => {
 })
 
 describe('host settings belong to the host', () => {
+  it('shares one sleep inhibitor and applies a saved host preference to running turns', async () => {
+    const gate = Promise.withResolvers<void>()
+    const { driver } = fakeDriver([
+      { type: 'approval-request', requestId: 'sleep_gate', toolName: 'Read', args: {} },
+      { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 },
+    ], { gate: gate.promise })
+    const assertions: string[] = []
+    const options = {
+      port,
+      databasePath: join(dir, 'test.sqlite'),
+      resolveDriver: () => driver,
+      launchSleepInhibitor: () => {
+        assertions.push('hold')
+        const child = Promise.withResolvers<number>()
+        return { exited: child.promise, release: () => { assertions.push('release'); child.resolve(0) } }
+      },
+    }
+    harness = await serve(options)
+    const url = `ws://127.0.0.1:${port}/ws`
+    const client = await Client.connect(url)
+    const send = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: Date.now(), command } })
+    const workspaceId = derivedId('c_w')
+    try {
+      const { sessionId: first } = await bootstrap(client)
+      send('sleep-second-thread', { type: 'session.create', workspaceId, driverKind: 'claude' })
+      const second = await client.subscribeCreatedSession('sleep-second-thread')
+      expect(assertions).toEqual([])
+      send('sleep-project', { type: 'settings.update', workspaceId, changes: { keepAwakeWhileAgentsWork: false } })
+      expect(await client.waitForDispatch('sleep-project')).toMatchObject({ t: 'rejected' })
+      for (const sessionId of [first, second]) {
+        send(`sleep-turn-${sessionId}`, { type: 'session.turn.start', sessionId, text: 'Read fixture' })
+        expect(await client.waitForDispatch(`sleep-turn-${sessionId}`)).toMatchObject({ t: 'dispatched' })
+      }
+      expect(await client.waitFor('approval.requested')).toBeTruthy()
+      expect(assertions).toEqual(['hold'])
+      send('sleep-off', { type: 'settings.update', changes: { keepAwakeWhileAgentsWork: false } })
+      expect(await client.waitFor('settings.updated')).toMatchObject({ changes: { keepAwakeWhileAgentsWork: false } })
+      expect(assertions).toEqual(['hold', 'release'])
+      send('sleep-on', { type: 'settings.update', changes: { keepAwakeWhileAgentsWork: true } })
+      expect(await client.waitFor('settings.updated', 5000, payload => payload.changes.keepAwakeWhileAgentsWork === true)).toBeTruthy()
+      expect(assertions).toEqual(['hold', 'release', 'hold'])
+      send('sleep-off-persisted', { type: 'settings.update', changes: { keepAwakeWhileAgentsWork: false } })
+      expect(await client.waitForDispatch('sleep-off-persisted')).toMatchObject({ t: 'dispatched' })
+      harness.stop()
+      expect(assertions).toEqual(['hold', 'release', 'hold', 'release'])
+      harness = await serve(options)
+      expect(harness.engine.current.settings.keepAwakeWhileAgentsWork).toBe(false)
+      expect(assertions).toHaveLength(4)
+    }
+    finally {
+      gate.resolve()
+      client.close()
+    }
+  })
+
   it('reaches a second client and survives a restart, and a second host keeps its own', async () => {
     const database = join(dir, 'test.sqlite')
     const { driver } = fakeDriver([])
