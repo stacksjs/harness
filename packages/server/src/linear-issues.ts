@@ -8,8 +8,9 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import { issueRepositoryKey, linearIssueTeam, parseIssueUrl } from '@harness/contract'
+import { gitLabProject, issueRepositoryKey, linearIssueTeam, parseIssueUrl } from '@harness/contract'
 import { issueActivityCursor } from './issue-activity'
+import { parsePullRequest } from './prompt-links'
 import { RepositoryPullRequestError } from './repository-pull-request'
 
 const endpoint = 'https://api.linear.app/graphql'
@@ -17,6 +18,7 @@ const dateLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric'
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/iu
 const closedStates = ['completed', 'canceled', 'duplicate']
 const workflowOrder = ['triage', 'backlog', 'unstarted', 'started', ...closedStates]
+const pullAttachmentPath = /^\/(.+?)\/(pull|-\/merge_requests)\/([1-9]\d*)\/?$/u
 const workflowFields = 'id name type position team { key }'
 const workflowSelection = `
   state { ${workflowFields} }
@@ -67,6 +69,10 @@ const issueQuery = `
       ${issueFields}
       ${workflowSelection}
       description
+      attachments(first: 50) {
+        nodes { url title metadata }
+        pageInfo { hasNextPage }
+      }
       comments(last: 20, before: $before, orderBy: createdAt) {
         nodes { id body createdAt url user { displayName } botActor { name } }
         pageInfo { hasPreviousPage startCursor }
@@ -78,10 +84,12 @@ type Connection<T> = { nodes?: T[], pageInfo?: { hasNextPage?: boolean, endCurso
 type LinearUser = { id?: string, name?: string, displayName?: string, email?: string }
 type LinearComment = { id?: string, body?: string, createdAt?: string, url?: string, user?: LinearUser, botActor?: { name?: string } }
 type WorkflowState = { id?: string, name?: string, type?: string, position?: number, team?: { key?: string } }
+type LinearAttachment = { url?: unknown, title?: unknown, metadata?: { status?: unknown, draft?: unknown } | null }
 type LinearIssue = {
   id?: string, identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
   state?: WorkflowState, team?: { key?: string, states?: Connection<WorkflowState> }, creator?: LinearUser, botActor?: { name?: string },
   assignee?: LinearUser | null, labels?: Connection<LinearLabel & { color?: string }>, description?: string | null, comments?: Connection<LinearComment>,
+  attachments?: Connection<LinearAttachment>,
 }
 
 /** The host binds teams explicitly. Credential files are never sent to clients or loaded into process.env. */
@@ -692,6 +700,35 @@ export async function bindLinearIssueCreation(repository: LinearIssueRepository,
   }
 }
 
+function linearRelatedRequests(attachments: LinearIssue['attachments']): IssueRelatedRequest[] {
+  const pulls = new Map<string, IssueRelatedRequest>()
+  const nodes = attachments?.nodes
+  if (!Array.isArray(nodes)) return []
+  for (const attachment of nodes.slice(0, 50)) {
+    const raw = attachment?.url
+    if (typeof raw !== 'string' || raw.length > 2048 || !raw.startsWith('https://') || /[\\\p{Cc}]/u.test(raw)) continue
+    const url = URL.parse(raw)
+    if (!url || url.username || url.password || url.port) continue
+    const path = pullAttachmentPath.exec(url.pathname)
+    if (!path) continue
+    const [, name, kind, identifier] = path
+    const number = Number(identifier)
+    if (!Number.isSafeInteger(number)) continue
+    const github = url.hostname === 'github.com' && kind === 'pull' ? parsePullRequest(url.origin + url.pathname) : null
+    const gitlab = url.hostname === 'gitlab.com' && kind === '-/merge_requests' ? gitLabProject(url.hostname, name) : null
+    if (!github && !gitlab) continue
+    const href = github?.url ?? 'https://gitlab.com/' + name + '/-/merge_requests/' + number
+    const key = href.toLowerCase()
+    if (pulls.has(key)) continue
+    const title = typeof attachment.title === 'string' ? attachment.title.trim().slice(0, 240) : ''
+    const reference = (github?.repository ?? name) + '#' + number
+    const status = attachment.metadata?.status
+    pulls.set(key, { href, label: title || reference, reference: title ? reference : undefined, status: status === 'merged' ? 'Merged'
+      : status === 'closed' ? 'Closed' : status === 'draft' || attachment.metadata?.draft === true ? 'Draft' : 'Open' })
+  }
+  return [...pulls.values()]
+}
+
 export async function readLinearIssue(repository: LinearIssueRepository, number: number, before: string, signal: AbortSignal) {
   const data = await linearQuery<LinearViewer & { issue?: LinearIssue }>(repository, issueQuery, { id: repository.team + '-' + number, before: before || null }, signal)
   const issue = data.issue
@@ -727,6 +764,7 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
     editableText: text && textAuthority ? { ...text, scope: textAuthority.scope } : null,
     activity, reactions: null, activityAvailable: Array.isArray(issue.comments?.nodes), activityDegraded: false,
     commentTotal: activity.length, olderActivity: issue.comments?.pageInfo?.hasPreviousPage ? issueActivityCursor(issue.comments.pageInfo.startCursor) : '',
-    newerActivity: '', commentPage: 0, moreComments: false, relatedRequests: [] as IssueRelatedRequest[],
+    newerActivity: '', commentPage: 0, moreComments: false,
+    relatedRequests: linearRelatedRequests(issue.attachments), relatedRequestsIncomplete: issue.attachments?.pageInfo?.hasNextPage === true,
   }
 }

@@ -582,20 +582,29 @@ function closeIssueFilters(event) {
           @endif
           @if(pullRequests.length || relatedRequestsIncomplete)
             <section data-issue-relations aria-labelledby="issue-pulls-title">
-              <h3 id="issue-pulls-title">@if(selected.tracker === 'gitlab')Related changes@else Linked pull requests@endif</h3>
-              @if(pullRequests.length)
-                <ul data-issue-thread-list aria-labelledby="issue-pulls-title">
-                  @foreach(pullRequests as pull)
-                    <li>
-                      <a href="{{ pull.href }}" @if(pull.href.startsWith('https://'))target="_blank" rel="noreferrer"@endif>{{ pull.label }}</a>
-                      @if(pull.status)<span data-issue-pull-state>{{ pull.status }}</span>@endif
-                    </li>
-                  @endforeach
-                </ul>
-              @endif
-              @if(relatedRequestsIncomplete)
-                <p role="status">Some Forgejo pull requests could not load. Refresh to try again.</p>
-              @endif
+              <details data-issue-pull-disclosure open>
+                <summary id="issue-pulls-title"><h3>@if(selected.tracker === 'gitlab')Related changes@else Linked pull requests@endif</h3></summary>
+                @if(pullRequests.length)
+                  <ul data-issue-thread-list aria-labelledby="issue-pulls-title">
+                    @foreach(pullRequests as pull)
+                      <li>
+                        <a href="{{ pull.href }}" @if(pull.href.startsWith('https://'))target="_blank" rel="noreferrer"@endif>
+                          <span>{{ pull.label }}</span>
+                          @if(pull.reference)<small data-issue-pull-reference>{{ pull.reference }}</small>@endif
+                        </a>
+                        @if(pull.status)<span data-issue-pull-state>{{ pull.status }}</span>@endif
+                      </li>
+                    @endforeach
+                  </ul>
+                @endif
+                @if(relatedRequestsIncomplete)
+                  @if(selected.tracker === 'linear')
+                    <p role="status">Open this issue in Linear to see all linked pull requests.</p>
+                  @else
+                    <p role="status">Some Forgejo pull requests could not load. Refresh to try again.</p>
+                  @endif
+                @endif
+              </details>
             </section>
           @endif
           <section data-issue-comments aria-labelledby="issue-comments">

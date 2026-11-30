@@ -65,6 +65,15 @@ const issue = { id: 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd96', identifier: 'ENG-42'
   createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z', state: states[1]!,
   team: { key: 'ENG', states: { nodes: states, pageInfo: { hasNextPage: false } } }, creator: { displayName: 'Kara' }, assignee: originalAssignee as typeof originalAssignee | null,
   labels: { nodes: [trace], pageInfo: { hasNextPage: false } }, description: 'Mirror the **field marker** before publishing.' as string | null }
+const attachments = [
+  { url: 'https://github.com/fixture/notes/pull/17?notification_referrer_id=private', title: 'Publish the field notes', metadata: { status: 'merged' } },
+  { url: 'https://github.com/fixture/notes/pull/17#discussion_r42', title: 'Duplicate pull request', metadata: null },
+  { url: 'https://gitlab.com/field/tools/notes/-/merge_requests/22', title: 'Check the restored marker', metadata: { status: 'open', draft: true } },
+  { url: 'https://github.com/fixture/notes/pull/19', title: 'Superseded changes', metadata: { status: 'closed' } },
+  { url: 'https://gitlab.com/field/tools/notes/-/merge_requests/23', title: 'Compare the published marker', metadata: null },
+  { url: 'https://github.com/fixture/notes/issues/17', title: 'Issue attachment', metadata: null },
+  { url: 'https://github.com@fixture.invalid/fixture/notes/pull/17', title: 'Wrong host', metadata: null },
+]
 const teamId = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd97'
 const markdownTemplate = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd98'
 const formTemplate = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd99'
@@ -316,8 +325,9 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   if (variables.id === 'ENG-70' && createdIssue)
     return Response.json({ data: { organization, viewer, issue: { ...createdIssue, comments: { nodes: [], pageInfo: { hasPreviousPage: false } } } } })
   assert.equal(variables.id, 'ENG-42')
+  assert.match(query, /attachments\(first: 50\)/u)
   const older = variables.before === 'previous'
-  return Response.json({ data: { organization, viewer, issue: { ...issue, comments: { nodes: [{
+  return Response.json({ data: { organization, viewer, issue: { ...issue, attachments: { nodes: attachments, pageInfo: { hasNextPage: true } }, comments: { nodes: [{
     id: '9caba813-1ecf-437a-93bb-debbaa1decac', createdAt: '2026-11-14T00:00:00Z',
     body: older ? 'Earlier Linear note.' : 'Latest **Linear note**.', user: { displayName: 'Riley' },
   }, ...(older || hideRecoveredComment ? [] : comments.values())], pageInfo: { hasPreviousPage: !older, startCursor: 'previous' } } } } })
@@ -365,6 +375,22 @@ try {
   assert.equal(await page.getByRole('link', { name: 'View on Linear' }).getAttribute('href'), address)
   await page.getByText('field marker', { exact: true }).waitFor()
   await page.getByText('Linear note', { exact: true }).waitFor()
+  const related = page.getByRole('region', { name: 'Linked pull requests' })
+  const merged = related.getByRole('link', { name: /Publish the field notes/u })
+  await merged.waitFor()
+  assert.equal(await merged.getAttribute('href'), 'https://github.com/fixture/notes/pull/17')
+  assert.equal(await merged.getAttribute('rel'), 'noreferrer')
+  assert.equal(await related.getByRole('link', { name: /Check the restored marker/u }).getAttribute('href'),
+    'https://gitlab.com/field/tools/notes/-/merge_requests/22')
+  assert.equal(await related.getByRole('link').count(), 4)
+  assert.deepEqual(await related.locator('[data-issue-pull-state]').allTextContents(), ['Merged', 'Draft', 'Closed', 'Open'])
+  assert.ok(await related.getByRole('status').isVisible())
+  const disclosure = related.locator('summary')
+  await disclosure.focus()
+  await disclosure.press('Enter')
+  assert.equal(await merged.isVisible(), false)
+  await disclosure.press('Enter')
+  assert.ok(await merged.isVisible())
   await page.getByRole('link', { name: 'Older comments' }).click()
   await page.getByText('Earlier Linear note.', { exact: true }).waitFor()
   await page.getByRole('link', { name: 'Latest comments' }).click()
@@ -381,8 +407,25 @@ try {
     await page.setViewportSize({ width, height })
     assert.ok(await draft.isVisible())
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    if (destination) await page.screenshot({ path: join(destination, 'linear-' + width + 'x' + height + '.png') })
+    if (destination) {
+      await page.screenshot({ path: join(destination, 'linear-' + width + 'x' + height + '.png') })
+      await related.evaluate(element => element.scrollIntoView({ block: 'center' }))
+      await page.screenshot({ path: join(destination, 'linear-linked-pulls-' + width + 'x' + height + '.png') })
+    }
   }
+  await host.engine.dispatch({ id: 'linear-duplicate-pull-thread', at: now, command: {
+    type: 'session.create', workspaceId: project.id, driverKind: 'codex',
+    issue: { tracker: 'linear', host: 'linear.app', repository: 'atlas/eng', number: 42 },
+  } })
+  await host.engine.dispatchInternal({ id: 'linear-duplicate-pull-link', at: now, command: {
+    type: 'thread.pull-request.link', sessionId: derivedId('linear-duplicate-pull-thread'),
+    pullRequest: { repository: 'fixture/notes', number: 17, repositoryKey: 'github.com/fixture/notes' },
+  } })
+  await page.reload()
+  await merged.waitFor()
+  assert.equal(await related.getByRole('link').count(), 4)
+  assert.equal(new URL((await merged.getAttribute('href'))!, url).searchParams.get('selectedUrl'), 'https://github.com/fixture/notes/pull/17')
+  assert.equal(await related.getByText('Merged', { exact: true }).count(), 1)
   const form = page.getByRole('form', { name: 'Issue comment' })
   const input = form.getByRole('textbox', { name: 'Add a comment' })
   await input.fill('Review the **field marker** from Linear.')
@@ -861,6 +904,7 @@ try {
   await checkIssue.click()
   await createPage.getByRole('heading', { name: 'Reconnect the marker', exact: true }).waitFor()
   assert.equal(new URL(createPage.url()).searchParams.get('issue'), '70')
+  assert.equal(await createPage.getByRole('region', { name: 'Linked pull requests' }).count(), 0)
   await createPage.locator('[data-issue-markdown=description] strong').getByText('field notes', { exact: true }).waitFor()
   assert.equal((await replayCreate(pending)).status(), 303)
   assert.equal(createAttempts, 2)
@@ -884,7 +928,7 @@ try {
   await page.locator('[data-issue-detail]').getByText('The Linear account belongs to a different workspace.', { exact: true }).waitFor()
   assert.ok(!(await page.content()).includes('Mirror the'))
   assert.deepEqual(errors, [])
-  console.log(`Linear Issues, durable comments, text edits, status changes, labels, assignees, and creation passed in ${engine.name()} ${colorScheme}`)
+  console.log(`Linear Issues, durable comments, text edits, status changes, labels, assignees, creation, and linked pull requests passed in ${engine.name()} ${colorScheme}`)
 }
 finally {
   globalThis.fetch = previousFetch

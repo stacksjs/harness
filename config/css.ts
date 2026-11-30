@@ -857,6 +857,12 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-issue-thread-list] { list-style: none; padding: 0; margin-block: 6px; }
 [data-issue-thread-list] li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-block-end: 1px solid var(--workspace-line); }
 [data-issue-thread-list] a { color: var(--workspace-accent); padding-block: 10px; overflow-wrap: anywhere; }
+[data-issue-relations] [data-issue-pull-disclosure] { margin-block-start: 0; }
+[data-issue-pull-disclosure] summary h3 { display: inline; }
+[data-issue-pull-disclosure] summary:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
+[data-issue-pull-disclosure] a:has([data-issue-pull-reference]) { display: grid; gap: 2px; padding-block: 7px; }
+[data-issue-pull-reference] { font-size: 12px; color: var(--workspace-muted); }
+[data-issue-pull-disclosure] > p { font-size: 13px; margin-block-start: 6px; }
 [data-issue-pull-state] {
   flex: none; font-size: 12px; background: var(--workspace-hover); border-radius: 5px; padding: 2px 6px;
 }

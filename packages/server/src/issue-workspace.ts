@@ -32,7 +32,7 @@ const searchLimit = 1000
 const involvementQualifiers = { assigned: 'assignee', authored: 'author', mentioned: 'mentions' } as const
 const dates = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 
-export type IssueRelatedRequest = { href: string, label: string, status?: string }
+export type IssueRelatedRequest = { href: string, label: string, status?: string, reference?: string }
 
 export interface IssueScope {
   state: 'open' | 'closed' | 'all'
@@ -429,6 +429,14 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
       }
     }
   }
+  const relatedRequests = selected?.relatedRequests ?? []
+  if (selected?.tracker === 'linear') {
+    for (const related of relatedRequests) {
+      const key = related.href.toLowerCase()
+      const local = pullRequests.get(key)
+      pullRequests.set(key, local ? { ...related, href: local.href } : related)
+    }
+  }
   let draftHref = ''
   if (selected) {
     // The shared composer reviews the project and waits for an explicit send.
@@ -480,8 +488,8 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     findAssignee, assigneeChoices: people?.options ?? [], lookupLimited: Boolean(choices?.failed || choices?.more),
     savedViewScope, savedViewDetail: savedViewDetail.toString(),
     listSelectionFields: selected ? [...savedViewDetail, ['selectionProfile', String(profile)]] : [],
-    linkedThreads, threadChoices, pullRequests: [...pullRequests.values(), ...(selected?.relatedRequests ?? [])],
-    relatedRequestsIncomplete: selected?.tracker === 'forgejo' && selected.relatedRequestsIncomplete,
+    linkedThreads, threadChoices, pullRequests: [...pullRequests.values(), ...(selected?.tracker === 'linear' ? [] : relatedRequests)],
+    relatedRequestsIncomplete: (selected?.tracker === 'forgejo' || selected?.tracker === 'linear') && selected.relatedRequestsIncomplete,
     canEditHostedLabels: (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear') && selected.canEditLabels,
     canEditHostedAssignees: (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear') && selected.canEditAssignees,
     canEditMetadata: Boolean(selected && (metadata?.canEdit || hostedAuthority?.canTriage)),
