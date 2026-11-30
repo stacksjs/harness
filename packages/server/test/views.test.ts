@@ -2,7 +2,7 @@ import type { HarnessState, ProfileState, SessionState, TurnState } from '@harne
 import { describe, expect, it } from 'bun:test'
 import { join } from 'node:path'
 import { apply, emptyState } from '@harness/engine'
-import { searchThreads } from '../src/thread-search'
+import { searchThreadMentions, searchThreads } from '../src/thread-search'
 import { renderHarnessTemplate, renderHarnessView, viewProps } from '../src/views'
 
 /**
@@ -172,6 +172,36 @@ describe('thread search', () => {
     expect(searchThreads(state, 1, 'api.*')).toEqual([])
     expect(searchThreads(state, 1, 'ap')).toEqual([])
     expect(searchThreads(state, 1, '字形')).toMatchObject([{ id: 100, turnId: 1 }])
+  })
+
+  it('finds accented words and curly apostrophes while keeping the original message', () => {
+    const state = stateWith()
+    const first = 'E\u0301cole fermée à Lyon'
+    const second = '部署 John’s service after migration'
+    state.sessions.set(100, session({ turns: [
+      turn({ prompt: 'Weekly notes' }),
+      turn({ id: 2, prompt: first }),
+      turn({ id: 3, response: second }),
+    ] }))
+
+    expect(searchThreads(state, 1, 'fermée ec')).toMatchObject([{ id: 100, turnId: 2, excerpt: first }])
+    expect(searchThreads(state, 1, 'ECOLE fermee')).toMatchObject([{ id: 100, turnId: 2, excerpt: first }])
+    expect(searchThreads(state, 1, "部署 John's")).toMatchObject([{ id: 100, turnId: 3, excerpt: second }])
+    expect(searchThreads(state, 1, '部署 John’s')).toMatchObject([{ id: 100, turnId: 3, excerpt: second }])
+    expect(searchThreads(state, 1, '部署 service Lyon')).toEqual([])
+
+    state.sessions.set(101, session({ id: 101, navigation: { title: 'École John’s notes' } }))
+    expect(searchThreads(state, 1, "ecole John's")).toEqual([{ id: 101, title: 'École John’s notes', project: 'alpha' }])
+    expect(searchThreadMentions(state, 1, "ecole John's")).toEqual([{ id: 101, title: 'École John’s notes', project: 'alpha' }])
+  })
+
+  it('locates excerpts after decomposed accents without removing marks from other scripts', () => {
+    const state = stateWith()
+    const preceding = 'e\u0301'.repeat(120)
+    state.sessions.set(100, session({ turns: [turn({ response: preceding + ' École की schedule' })] }))
+
+    expect(searchThreads(state, 1, 'ecole की')[0]?.excerpt).toEndWith('École की schedule')
+    expect(searchThreads(state, 1, 'ecole कि')).toEqual([])
   })
 
   it('finds saved pull request checkouts and links by exact repository and number', () => {

@@ -15,13 +15,44 @@ interface ThreadSearchMatch {
 
 const RESULT_LIMIT = 24
 const MENTION_LIMIT = 5
+const searchableVariants = /[‘’]|\p{Script=Latin}\p{M}+|(?=[\u0080-\uFFFF])\p{Script=Latin}/gu
+
+function foldSearchText(text: string, removed?: Array<[offset: number, length: number]>): string {
+  if (!/[\u0080-\uFFFF]/.test(text)) return text
+  return text.replace(searchableVariants, (match, offset: number) => {
+    const folded = match === '‘' || match === '’' ? "'" : match.normalize('NFD').replace(/\p{M}/gu, '')
+    const length = match.length - folded.length
+    if (length > 0) removed?.push([offset + folded.length, length])
+    return folded
+  })
+}
+
+function messageExcerpt(text: string, patterns: RegExp[]): string | undefined {
+  const folded = foldSearchText(text)
+  if (!patterns.every(pattern => pattern.test(folded))) return undefined
+
+  let offset = folded.search(patterns[0]!)
+  // A decomposed accent occupies space in the original excerpt but may be
+  // absent from its searchable text. Account for removals before the hit.
+  if (folded.length !== text.length) {
+    const removed: Array<[number, number]> = []
+    foldSearchText(text, removed)
+    for (const [at, length] of removed) {
+      if (at > offset) break
+      offset += length
+    }
+  }
+  const start = Math.max(0, offset - 36)
+  const end = Math.min(text.length, offset + 100)
+  return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ')}${end < text.length ? '…' : ''}`
+}
 
 export function threadTitle(session: SessionState): string {
   return threadDisplayTitle(session.navigation?.title, session.turns[0]?.prompt)
 }
 
 export function searchThreadMentions(state: HarnessState, profileId: number, query: string, currentSession?: number): ThreadSearchMatch[] {
-  const terms = query.toLowerCase().trim().slice(0, 120).split(/\s+/u).filter(Boolean)
+  const terms = foldSearchText(query.trim().slice(0, 120)).toLowerCase().split(/\s+/u).filter(Boolean)
   if (!state.profiles.has(profileId) || !terms.length) return []
   const exact = terms.join(' ')
   const matches: Array<ThreadSearchMatch & { rank: number, activity: number }> = []
@@ -29,9 +60,9 @@ export function searchThreadMentions(state: HarnessState, profileId: number, que
     const workspace = state.workspaces.get(session.workspaceId)
     if (workspace?.profileId !== profileId || !workspace.trusted || session.id === currentSession || session.navigation?.archivedAt) continue
     const title = threadTitle(session)
-    const foldedTitle = title.toLowerCase()
+    const foldedTitle = foldSearchText(title).toLowerCase()
     const project = workspace.scratch ? 'No project' : basename(workspace.path) || workspace.path
-    const subject = `${foldedTitle} ${project.toLowerCase()} ${session.branch.toLowerCase()}`
+    const subject = `${foldedTitle} ${foldSearchText(`${project} ${session.branch}`).toLowerCase()}`
     if (!terms.every(term => subject.includes(term))) continue
     const rank = foldedTitle === exact ? 0 : foldedTitle.startsWith(exact) ? 1
       : terms.every(term => foldedTitle.includes(term)) ? 2 : 3
@@ -43,7 +74,7 @@ export function searchThreadMentions(state: HarnessState, profileId: number, que
 
 export function searchThreads(state: HarnessState, profileId: number, query: string): ThreadSearchMatch[] {
   const subject = query.trim().slice(0, 120)
-  const terms = subject.split(/\s+/).filter(Boolean).slice(0, 12)
+  const terms = foldSearchText(subject).split(/\s+/).filter(Boolean).slice(0, 12)
   if (!state.profiles.has(profileId) || terms.length === 0) return []
   const pullReference = parsePullRequest(subject)
   const pullNumber = pullReference?.number ?? Number(/^(?:(?:pr|pull(?: request)?)\s*)?#?\s*(\d+)$/iu.exec(subject)?.[1])
@@ -52,7 +83,10 @@ export function searchThreads(state: HarnessState, profileId: number, query: str
   const matchesPullRequest = (pull: RepositoryPullRequest) => pull.number === pullNumber
     && (!pullRepository || pull.repository.toLowerCase() === pullRepository)
   const patterns = terms.map(term => new RegExp(RegExp.escape(term), 'iu'))
-  const matchesAll = (text: string) => patterns.every(pattern => pattern.test(text))
+  const matchesMetadata = (text: string) => {
+    const folded = foldSearchText(text)
+    return patterns.every(pattern => pattern.test(folded))
+  }
   const matchMessages = terms.some(term => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2}|[\p{L}\p{N}]{3}/u.test(term))
   const pullRequests: ThreadSearchMatch[] = []
   const threads: ThreadSearchMatch[] = []
@@ -74,7 +108,7 @@ export function searchThreads(state: HarnessState, profileId: number, query: str
         continue
       }
     }
-    if (threads.length < RESULT_LIMIT && matchesAll([title, project, session.branch].join(' '))) {
+    if (threads.length < RESULT_LIMIT && matchesMetadata([title, project, session.branch].join(' '))) {
       threads.push(thread)
       if (!searchPullRequests && threads.length >= RESULT_LIMIT) break
       continue
@@ -82,12 +116,8 @@ export function searchThreads(state: HarnessState, profileId: number, query: str
     if (!matchMessages || messages.length >= RESULT_LIMIT) continue
     for (let index = session.turns.length - 1; index >= 0; index--) {
       const turn = session.turns[index]!
-      const text = [assistantPromptText(turn.prompt), turn.response].find(matchesAll)
-      if (!text) continue
-      const offset = text.search(patterns[0]!)
-      const start = Math.max(0, offset - 36)
-      const end = Math.min(text.length, offset + 100)
-      const excerpt = `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ')}${end < text.length ? '…' : ''}`
+      const excerpt = messageExcerpt(assistantPromptText(turn.prompt), patterns) ?? messageExcerpt(turn.response, patterns)
+      if (excerpt === undefined) continue
       messages.push({ ...thread, excerpt, turnId: turn.id })
       break
     }

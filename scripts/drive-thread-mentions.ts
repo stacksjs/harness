@@ -75,9 +75,13 @@ try {
   await seed('revoke', { type: 'workspace.trust', workspaceId: untrusted, trusted: false })
 
   const base = 'http://127.0.0.1:' + host.server.port
+  // Compile the view before timing browser navigation, as in drive-page.ts.
+  const warmup = await host.server.fetch(new Request(base + '/s/' + destination))
+  assert.equal(warmup.ok, true)
+  await warmup.body?.cancel()
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' })
   await page.clock.setFixedTime(at)
-  page.setDefaultTimeout(12000)
+  page.setDefaultTimeout(30000)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(base + '/s/' + destination)
@@ -143,6 +147,62 @@ try {
   if (output) await phone.screenshot({ path: join(output, 'projectless-thread-picker-phone.png'), animations: 'disabled' })
   await phoneThread.tap()
   assert.equal(await phoneEditor.inputValue(), linked + ' ')
+
+  const searchExamples = [
+    { key: 'accent', text: 'École fermée à Lyon', query: 'fermée ec' },
+    { key: 'apostrophe', text: '部署 John’s service after migration', query: "部署 John's" },
+  ]
+  for (const example of searchExamples) {
+    await seed(example.key, { type: 'session.turn.start', sessionId: source, text: example.text })
+    await host.runtime.runTurn(source, host.engine.current.sessions.get(source)!.turns.at(-1)!.id, example.text)
+  }
+  await page.goto(base + '/s/' + destination)
+  const search = page.getByRole('dialog', { name: 'Search threads' })
+  const query = search.getByRole('combobox')
+  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height })
+    await page.keyboard.press('Control+k')
+    await query.waitFor()
+    const position = await query.boundingBox()
+    assert.ok(position && position.x >= 0 && position.x + position.width <= width)
+    for (const example of searchExamples) {
+      await query.fill(example.query)
+      const hit = search.getByRole('option').filter({ hasText: example.text })
+      await hit.waitFor()
+      assert.equal(await hit.count(), 1)
+      assert.equal((await query.boundingBox())?.y, position.y)
+      if (output) await page.screenshot({ path: join(output, `thread-search-${example.key}-${width}x${height}.png`), animations: 'disabled' })
+    }
+    await query.press('Escape')
+    await search.waitFor({ state: 'hidden' })
+  }
+  await page.keyboard.press('Control+k')
+  await query.fill(searchExamples[1]!.query)
+  await search.getByRole('option').filter({ hasText: searchExamples[1]!.text }).waitFor()
+  await query.press('Enter')
+  await page.waitForURL(url => url.pathname === '/s/' + source && url.hash.startsWith('#turn-'))
+  assert.equal(await page.locator('main').getByText(searchExamples[1]!.text, { exact: true }).first().isVisible(), true)
+
+  for (let index = 0; index < 24; index++) {
+    const sessionId = await seed(`crowded-${index}`, { type: 'session.create', workspaceId: workspace, driverKind: 'codex' })
+    await seed(`crowded-title-${index}`, { type: 'session.organize', sessionId, action: 'rename', title: `Crowded search ${index + 1}` })
+  }
+  await page.setViewportSize({ width: 390, height: 520 })
+  await page.keyboard.press('Control+k')
+  await query.fill('Crowded search')
+  const results = search.getByRole('listbox')
+  const last = results.getByRole('option').last()
+  await results.getByRole('option').nth(23).waitFor()
+  assert.equal(await results.evaluate(list => list.scrollHeight > list.clientHeight), true)
+  const position = await query.boundingBox()
+  await query.press('ArrowUp')
+  await page.waitForFunction(() => {
+    const list = document.querySelector('[data-thread-search-list]')
+    return Boolean(list && list.scrollTop > 0)
+  })
+  assert.equal(await last.getAttribute('aria-selected'), 'true')
+  assert.equal((await query.boundingBox())?.y, position?.y)
+  if (output) await page.screenshot({ path: join(output, 'thread-search-scroll-390x520.png'), animations: 'disabled' })
   assert.deepEqual(errors, [])
   console.log(`THREAD MENTIONS PASS ${engine.name()} ${colorScheme}`)
 }
