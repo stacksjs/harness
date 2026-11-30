@@ -189,6 +189,7 @@ export interface TurnState {
   replacesTurnId?: number
   restartedFromTurnId?: number
   restartRequestedAt?: number
+  recoveryLaunch?: 'prepared' | 'claimed'
   /** The provider confirmed this binding while running this turn. */
   boundProviderSessionId?: string
   /** Workflow-backed runs have their own restart and retry policy. */
@@ -921,6 +922,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.freshContext ? { freshContext: true } : {}),
         ...(p.replacesTurnId === undefined ? {} : { replacesTurnId: p.replacesTurnId }),
         ...(p.restartedFromTurnId === undefined ? {} : { restartedFromTurnId: p.restartedFromTurnId, restartRequestedAt: event.at }),
+        ...(p.prepareRecoveryLaunch ? { recoveryLaunch: 'prepared' } : {}),
         ...(event.commandId.startsWith('workflow_agent_') ? { startedByWorkflow: true } : {}),
         ...(p.codexSelection ? { codexSelection: p.codexSelection } : {}),
         ...(p.modelSelection ? { modelSelection: p.modelSelection } : {}),
@@ -1149,6 +1151,13 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         t.cost = p.cost
       }
       session.state = 'idle'
+      break
+    }
+
+    case 'turn.recovery-claimed': {
+      const active = state.sessions.get(event.sessionId)?.turns.at(-1)
+      if (active?.id === p.turnId && active.status === 'running' && active.recoveryLaunch === 'prepared')
+        active.recoveryLaunch = 'claimed'
       break
     }
 

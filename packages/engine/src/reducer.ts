@@ -177,6 +177,14 @@ function restartLimitReached(session: SessionState, at: number): boolean {
   return session.turns.length >= restartAttemptLimit
 }
 
+function eligibleForRestart(state: HarnessState, session: SessionState, at: number): boolean {
+  return session.state === 'running' && session.pendingApprovals.length === 0 && session.pendingInputs.length === 0
+    && !session.handoff?.pending && !session.pendingRewind && !session.conversationRewind && !providerConversation(session)?.resumeSessionAt
+    && !session.navigation?.archivedAt && !session.navigation?.settledAt && (session.navigation?.snoozedUntil ?? 0) <= at
+    && state.workspaces.get(session.workspaceId)?.trusted === true
+    && workspaceSettings(state, session.workspaceId).continueThreadsAfterRestart
+}
+
 function checkoutRewindPending(state: HarnessState, session: SessionState, checkingOwnRewind = false): boolean {
   for (const other of state.sessions.values()) {
     if ((other.pendingRewind || (other.conversationRewind?.checkpointId && (!checkingOwnRewind || other.id !== session.id)))
@@ -1414,25 +1422,38 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       if (!session || turn?.id !== command.turnId || turn.status !== 'running') return []
       const interrupted: AppendableEvent = { sessionId: session.id, commandId, at, payload: { type: 'turn.interrupted', turnId: turn.id } }
       const logout = !turn.attachments?.length && turn.prompt.trim().toLowerCase() === '/logout'
-      if (session.state !== 'running' || turn.compaction || logout || turn.startedByWorkflow || restartLimitReached(session, at)
+      if (turn.recoveryLaunch === 'prepared') return []
+      if (turn.compaction || logout || turn.startedByWorkflow || restartLimitReached(session, at)
         || !session.providerSessionId || turn.boundProviderSessionId !== session.providerSessionId
         || (!turn.response.trim() && !turn.toolCalls.length && !turn.steerable)
-        || session.pendingApprovals.length || session.pendingInputs.length
-        || session.handoff?.pending || session.pendingRewind || session.conversationRewind || providerConversation(session)?.resumeSessionAt
-        || session.navigation?.archivedAt || session.navigation?.settledAt || (session.navigation?.snoozedUntil ?? 0) > at
-        || !state.workspaces.get(session.workspaceId)?.trusted
-        || !workspaceSettings(state, session.workspaceId).continueThreadsAfterRestart) return [interrupted]
+        || !eligibleForRestart(state, session, at)) return [interrupted]
 
       const prompt = 'The Harness host restarted and interrupted the previous turn. Continue the unfinished work in this conversation. Check the current state and verify which previous actions completed before repeating anything that could change files or external systems. If you cannot determine what is safe to continue, explain what remains uncertain.'
       const result: AppendableEvent[] = [interrupted, {
         sessionId: session.id,
         commandId,
         at,
-        payload: { ...turnStarted(session, prompt), restartedFromTurnId: turn.id },
+        payload: { ...turnStarted(session, prompt), restartedFromTurnId: turn.id, prepareRecoveryLaunch: true },
       }]
       if (session.followUps.entries.length)
         result.push({ sessionId: session.id, commandId, at, payload: { type: 'queue.held' } })
       return result
+    }
+
+    case 'thread.recovery.claim': {
+      const session = state.sessions.get(command.sessionId)
+      const turn = session?.turns.at(-1)
+      if (!session || turn?.id !== command.turnId || turn.status !== 'running' || turn.recoveryLaunch !== 'prepared') return []
+      const source = session.turns.at(-2)
+      const allowed = eligibleForRestart(state, session, at) && session.providerSessionId
+        && source?.id === turn.restartedFromTurnId && source?.boundProviderSessionId === session.providerSessionId
+        && source.status === 'interrupted'
+      return [{
+        sessionId: session.id,
+        commandId,
+        at,
+        payload: { type: allowed ? 'turn.recovery-claimed' : 'turn.interrupted', turnId: turn.id },
+      }]
     }
 
     case 'session.turn.interrupt': {

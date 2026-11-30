@@ -337,6 +337,16 @@ export class ProviderRuntime {
     const session = this.options.engine.current.sessions.get(sessionId)
     const turn = session?.turns.at(-1)
     if (!session || turn?.id !== turnId || turn.status !== 'running') return
+    if (turn.recoveryLaunch) {
+      const result = await this.options.engine.dispatchInternal({
+        id: `recovery_launch_${sessionId}_${turnId}`,
+        at: this.now(),
+        command: { type: 'thread.recovery.claim', sessionId, turnId },
+      })
+      if (result.replayed) return
+      if (result.events.length) this.options.onEvents?.(result.events)
+      if (!result.events.some(event => event.payload.type === 'turn.recovery-claimed') || turn.status !== 'running') return
+    }
     const compaction = turn.compaction === true
     const attachments = turn.attachments
 

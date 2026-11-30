@@ -200,6 +200,7 @@ export type InternalCommand =
   | { type: 'thread.history.import', workspaceId: number, driverKind: 'claude' | 'codex' | 'pi', providerInstanceId?: number, history: ImportedThreadHistory }
   | { type: 'thread.turn.interrupt', sessionId: number, turnId: number }
   | { type: 'thread.turn.recover', sessionId: number, turnId: number }
+  | { type: 'thread.recovery.claim', sessionId: number, turnId: number }
   | { type: 'thread.snooze.elapsed', sessionId: number, until: number }
   | { type: 'thread.settle.inactive', sessionId: number }
   | { type: 'thread.steer.ready', sessionId: number, turnId: number, canReplaceWithImage?: true }

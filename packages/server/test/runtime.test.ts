@@ -4485,6 +4485,79 @@ describe('a restart does not strand a turn', () => {
     90_000,
   )
 
+  it.each(['prepared', 'claimed', 'disabled', 'untrusted', 'stopped'] as const)(
+    'replays a continuation across its launch boundary (%s)',
+    async (phase) => {
+      const databasePath = join(dir, 'test.sqlite')
+      const launches: StartTurnInput[] = []
+      const { driver } = fakeDriver([])
+      const resolveDriver = () => ({
+        ...driver,
+        async create(config: DriverConfig) {
+          return {
+            ...await driver.create(config),
+            async *startTurn(input: StartTurnInput): AsyncIterable<ProviderEvent> {
+              launches.push(input)
+              yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+            },
+          }
+        },
+      })
+      harness = await serve({ port, databasePath, resolveDriver })
+      const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+      const { sessionId } = await bootstrap(client)
+      client.close()
+      const dispatch = (id: string, command: Command) => harness.engine.dispatchInternal({ id, at: Date.now(), command })
+      await dispatch('prepare-source-turn', { type: 'session.turn.start', sessionId, text: 'Check the workspace.' })
+      const turnId = harness.engine.current.sessions.get(sessionId)!.turns.at(-1)!.id
+      const providerSessionId = 'native-prepared-thread'
+      await dispatch('prepare-source-binding', { type: 'thread.session.set', sessionId, turnId, providerSessionId })
+      await dispatch('prepare-source-reply', { type: 'thread.message.assistant.delta', sessionId, turnId, text: 'Checking.' })
+      await dispatch('prepare-source-queue', { type: 'session.queue.add', sessionId, text: 'Keep this for later.' })
+      await dispatch(`boot_interrupt_${sessionId}_${turnId}`, { type: 'thread.turn.recover', sessionId, turnId })
+      const prepared = harness.engine.current.sessions.get(sessionId)!.turns.at(-1)!
+      expect(prepared).toMatchObject({ status: 'running', restartedFromTurnId: turnId, recoveryLaunch: 'prepared' })
+      if (phase === 'claimed') {
+        const claim = { type: 'thread.recovery.claim', sessionId, turnId: prepared.id } as const
+        const claimed = await dispatch(`recovery_launch_${sessionId}_${prepared.id}`, claim)
+        expect(claimed.events.map(event => event.payload.type)).toEqual(['turn.recovery-claimed'])
+        expect((await dispatch(`recovery_launch_${sessionId}_${prepared.id}`, claim)).replayed).toBe(true)
+        expect((await dispatch('second-claim', claim)).events).toEqual([])
+      }
+      if (phase === 'disabled')
+        await dispatch('disable-after-prepare', { type: 'settings.update', changes: { continueThreadsAfterRestart: false } })
+      if (phase === 'untrusted')
+        await dispatch('untrust-after-prepare', { type: 'workspace.trust', workspaceId: derivedId('c_w'), trusted: false })
+      if (phase === 'stopped')
+        await dispatch('stop-after-prepare', { type: 'session.turn.interrupt', sessionId })
+
+      // Close the database before any provider sees the prepared prompt.
+      expect(launches).toEqual([])
+      harness.stop()
+      port = 0
+      harness = await serve({ port, databasePath, resolveDriver })
+      const restored = harness.engine.current.sessions.get(sessionId)!
+      const continuation = restored.turns.at(-1)!
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline && continuation.status === 'running') await Bun.sleep(10)
+      expect(restored.turns).toHaveLength(2)
+      expect(restored.turns[0]?.status).toBe('interrupted')
+      expect(continuation.id).toBe(prepared.id)
+      expect(restored.followUps).toMatchObject({ held: true, entries: [{ id: 'prepare-source-queue' }] })
+      if (phase === 'prepared') {
+        expect(continuation).toMatchObject({ status: 'complete', recoveryLaunch: 'claimed' })
+        expect(launches).toEqual([expect.objectContaining({
+          providerSessionId, requireResume: true, restartContinuation: true, text: prepared.prompt,
+        })])
+      }
+      else {
+        expect(continuation.status).toBe('interrupted')
+        expect(launches).toEqual([])
+      }
+    },
+    30_000,
+  )
+
   it('leaves a session that was already idle alone', async () => {
     const database = join(dir, 'test.sqlite')
     const { driver } = fakeDriver([{ type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }])

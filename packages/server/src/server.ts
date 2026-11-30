@@ -592,9 +592,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     return { workspace: added.workspaceId, profile: added.profileId }
   })
 
-  // Persist interruption and any native continuation in one command. A
-  // second crash between acceptance and launch leaves a visible interruption.
-  const restartContinuations: HarnessEvent[][] = []
+  // A prepared continuation can survive a second boot. Once its launch
+  // was claimed, another boot requires a fresh acknowledgment from the provider.
+  const restartContinuations: Array<{ sessionId: number, turnId: number, text: string }> = []
   for (const session of engine.current.sessions.values()) {
     if (session.gitBranchAttempt) await resolveRepositoryBranch(session, session.gitBranchAttempt, false).catch(() => {})
     if (session.worktreeIntent) await runtime.recoverWorktree(session.id)
@@ -617,13 +617,16 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }
     const turn = session.turns.at(-1)
     if (isTurnActive(session.state) && turn?.status === 'running') {
-      const result = await engine.dispatchInternal({
-        id: `boot_interrupt_${session.id}_${turn.id}`,
-        at: Date.now(),
-        command: { type: 'thread.turn.recover', sessionId: session.id, turnId: turn.id },
-      })
-      if (!result.replayed && result.events.some(event => event.payload.type === 'turn.started'))
-        restartContinuations.push(result.events)
+      if (turn.recoveryLaunch !== 'prepared') {
+        await engine.dispatchInternal({
+          id: `boot_interrupt_${session.id}_${turn.id}`,
+          at: Date.now(),
+          command: { type: 'thread.turn.recover', sessionId: session.id, turnId: turn.id },
+        })
+      }
+      const continuation = session.turns.at(-1)
+      if (continuation?.status === 'running' && continuation.recoveryLaunch === 'prepared')
+        restartContinuations.push({ sessionId: session.id, turnId: continuation.id, text: continuation.prompt })
     }
     else if (session.followUps.entries.length && !session.followUps.held) {
       await engine.dispatchInternal({
@@ -1899,8 +1902,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   function startAcceptedTurn(events: HarnessEvent[], allowProjectCommands = false): void {
     const event = events.find(item => item.payload.type === 'turn.started')
     const payload = event?.payload
-    if (!event || payload?.type !== 'turn.started' || closing) return
-    const { sessionId } = event
+    if (event && payload?.type === 'turn.started') startTurn(event.sessionId, payload, allowProjectCommands)
+  }
+
+  function startTurn(sessionId: number, payload: { turnId: number, text?: string, replacesTurnId?: number }, allowProjectCommands = false): void {
+    if (closing) return
     cancelIdleCompaction(sessionId)
     const previous = turnExecutions.get(sessionId)
     const interruption = payload.replacesTurnId === undefined ? undefined
@@ -1914,7 +1920,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }).catch(async () => {
       if (closing) return
       const result = await engine.dispatchInternal({
-        id: `launch_failure_${event.commandId}`, at: Date.now(),
+        id: `launch_failure_${sessionId}_${payload.turnId}`, at: Date.now(),
         command: { type: 'thread.error', sessionId, turnId: payload.turnId, message: 'The provider could not start. Check its connection before sending another message.' },
       })
       broadcast(result.events)
@@ -3489,7 +3495,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   scheduleThreadMaintenance()
   runPendingSettlements()
   projectClones.recover()
-  for (const events of restartContinuations) startAcceptedTurn(events)
+  for (const continuation of restartContinuations) startTurn(continuation.sessionId, continuation)
   workflows?.wake()
   return {
     server,
