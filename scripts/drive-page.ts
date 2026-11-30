@@ -4722,6 +4722,43 @@ try {
   finally {
     await legacyAndroidPage.close()
   }
+  const recordingPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion })
+  try {
+    await recordingPage.addInitScript(() => {
+      let frame = 0
+      Object.defineProperty(globalThis, 'craft', { value: { screenCapture: { captureWebView: async () => {
+        const canvas = document.createElement('canvas')
+        canvas.width = 320
+        canvas.height = 240
+        const context = canvas.getContext('2d')!
+        context.fillStyle = ++frame % 2 ? '#124e47' : '#56345f'
+        document.documentElement.dataset.recordingFixtureFrames = String(frame)
+        context.fillRect(0, 0, canvas.width, canvas.height)
+        return canvas.toDataURL('image/png')
+      } } } })
+    })
+    await recordingPage.goto(new URL(ledgerPath, baseUrl).href)
+    await recordingPage.getByRole('button', { name: 'Open workspace browser' }).click()
+    const pane = recordingPage.getByRole('region', { name: 'Browser', exact: true })
+    const address = pane.getByRole('textbox', { name: 'Preview address' })
+    await address.fill(loopback)
+    await address.press('Enter')
+    await pane.frameLocator('iframe:not([hidden])').getByRole('heading', { name: 'Local development preview' }).waitFor()
+    await pane.getByRole('button', { name: 'Record preview', exact: true }).click()
+    const stopRecording = pane.getByRole('button', { name: 'Stop preview recording', exact: true })
+    await stopRecording.waitFor()
+    await capture('workspace-browser-recording', recordingPage)
+    await recordingPage.waitForFunction(() => Number(document.documentElement.dataset.recordingFixtureFrames) >= 4)
+    const upload = recordingPage.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/composer-attachments?'))
+    await stopRecording.click()
+    check('a browser recording uploads as a draft attachment', (await upload).ok())
+    const removeClip = recordingPage.getByRole('button', { name: /Remove browser-preview\.(mp4|webm)/ })
+    await removeClip.waitFor()
+    await removeClip.click()
+  }
+  finally {
+    await recordingPage.close()
+  }
   const visitPreview = async (address: string) => {
     await previewAddress.fill(address)
     await previewAddress.press('Enter')

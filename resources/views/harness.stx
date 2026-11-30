@@ -3223,6 +3223,9 @@ defineClientPayload({
   const browserPreviewEmbedded = state(false)
   const browserPreviewCaptureAvailable = state(false)
   const browserPreviewCapturing = state(false)
+  const previewRecordingPhase = state('idle')
+  let activePreviewRecording = null
+  const previewRecordingAvailable = derived(() => browserPreviewCaptureAvailable() && Boolean(browserPreviewTools()?.canRecordBrowserPreview()))
   const browserPreviewCaptureStatus = state('')
   let browserPreviewCaptureGeneration = 0
   const browserPreviewCrop = state(null)
@@ -3234,6 +3237,7 @@ defineClientPayload({
   let previewCropDrag = null
   onDestroy(() => {
     browserPreviewCaptureGeneration++
+    cancelPreviewRecording()
     releaseBrowserPreviewCrop()
   })
   const storedBrowserPreview = useLocalStorage(`harness.browser-preview.v1:${activeProfile || 0}:${promptScope}`, null, { listenToStorageChanges: false })
@@ -4088,6 +4092,7 @@ defineClientPayload({
   }
 
   function closeBrowserPreview(restoreFocus = true) {
+    cancelPreviewRecording()
     cancelPreviewResize()
     browserPreviewOpen.set(false)
     const trigger = browserPreviewTrigger
@@ -4330,6 +4335,7 @@ defineClientPayload({
   }
 
   function setBrowserPreview(tabs, active) {
+    cancelPreviewRecording()
     cancelPreviewResize()
     browserPreviewCaptureStatus.set('')
     previewSizeError.set('')
@@ -4339,6 +4345,7 @@ defineClientPayload({
   }
 
   function setPreviewViewport(viewport) {
+    cancelPreviewRecording()
     const id = activePreviewTab()?.id
     if (!id) return
     cancelPreviewResize()
@@ -4414,6 +4421,7 @@ defineClientPayload({
     if (!scale) return
     const target = event.currentTarget
     target.setPointerCapture(event.pointerId)
+    cancelPreviewRecording()
     target.focus({ preventScroll: true })
     event.preventDefault()
     previewResize = { direction, target, pointerId: event.pointerId, x: event.clientX, y: event.clientY, viewport, scale }
@@ -4526,19 +4534,65 @@ defineClientPayload({
     setBrowserPreview(browserPreviewTabs().map(entry => entry.id === tab.id ? { ...tab, index: tab.index + direction } : entry), tab.id)
   }
 
-  function addPreviewAttachment(screenshot) {
+  function addPreviewAttachment(file, status = 'Capture added to draft.') {
     const actions = composerFileActions()
     if (!actions || threadNavigation().archivedAt || startPending() || editingFollowUp())
       throw new Error('This composer cannot accept files right now.')
     const count = composerFiles().length
-    actions.add([screenshot])
+    actions.add([file])
     if (composerFiles().length === count)
       throw new Error(composerFilesError() || 'The capture could not be attached to the draft.')
-    if (wideWorkspace()) browserPreviewCaptureStatus.set('Capture added to draft.')
+    if (wideWorkspace()) browserPreviewCaptureStatus.set(status)
     else {
       closeBrowserPreview(false)
       void nextTick(() => promptRef.current?.focus())
     }
+  }
+
+  function cancelPreviewRecording() {
+    const recording = activePreviewRecording
+    activePreviewRecording = null
+    previewRecordingPhase.set('idle')
+    recording?.cancel()
+  }
+
+  async function togglePreviewRecording() {
+    if (activePreviewRecording) {
+      previewRecordingPhase.set('saving')
+      activePreviewRecording.stop()
+      return
+    }
+    const platform = desktop()?.screenCapture
+    const tab = activePreviewTab()
+    const pane = browserPreviewPane.current
+    if (!previewRecordingAvailable() || !platform || !tab || !pane || !activePreviewUrl()
+      || !composerFileActions() || browserPreviewCapturing() || previewResize || browserPreviewCropDialog.current?.open) return
+    previewError.set('')
+    browserPreviewCaptureStatus.set('')
+    let recording
+    try {
+      recording = browserPreviewTools().recordBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect))
+      activePreviewRecording = recording
+      previewRecordingPhase.set('recording')
+      const file = await recording.result
+      if (activePreviewRecording !== recording) return
+      addPreviewAttachment(file, 'Recording added to draft.')
+    }
+    catch (error) {
+      if (!recording || activePreviewRecording === recording)
+        previewError.set(error.message || 'Could not record this preview.')
+    }
+    finally {
+      if (activePreviewRecording === recording) {
+        activePreviewRecording = null
+        previewRecordingPhase.set('idle')
+      }
+    }
+  }
+
+  function capturePreviewAction(event) {
+    if (event.shiftKey && previewRecordingAvailable()) void togglePreviewRecording()
+    else void attachBrowserPreview(false, event)
   }
 
   async function attachBrowserPreview(crop = false, event) {
@@ -4546,7 +4600,7 @@ defineClientPayload({
     const tab = activePreviewTab()
     const pane = browserPreviewPane.current
     const url = activePreviewUrl()
-    if (previewResize || !platform?.captureWebView || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
+    if (activePreviewRecording || previewResize || !platform?.captureWebView || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
     const generation = ++browserPreviewCaptureGeneration
     const trigger = event?.currentTarget
     previewError.set('')
@@ -4680,6 +4734,7 @@ defineClientPayload({
   }
 
   function reloadBrowserPreview() {
+    cancelPreviewRecording()
     previewError.set('')
     previewAddressDraft.set(activePreviewUrl())
     browserPreviewTools()?.reloadPreviewFrame(browserPreviewPane.current, activePreviewTab()?.id)

@@ -40,6 +40,7 @@ export { readClipboardText, writeClipboardText } from './packages/server/src/bro
 export { createFileMentionPicker } from './packages/server/src/browser-file-mentions'
 export { createWorkspaceFiles, workspaceFileLocation, copyWorkspaceFileLink, scrollWorkspaceFileLine } from './packages/server/src/browser-workspace-files'
 export { MAX_PREVIEW_TABS, PREVIEW_DEVICE_PRESETS, canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, cropBrowserPreview, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCropFromPoints, previewCropPoint, previewViewportScale, previewViewportStyle, recentPreviewAddresses, reloadPreviewFrame, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, waitForProjectPreview, watchPreviewArea, watchPreviewServers } from './packages/server/src/browser-preview'
+export { PREVIEW_RECORDING_SECONDS, canRecordBrowserPreview, recordBrowserPreview } from './packages/server/src/browser-preview-recording'
 export { sendModelBatch } from './packages/server/src/browser-model-batch'
 export { createFollowUpActions } from './packages/server/src/browser-follow-ups'
 export { watchSubagentTranscript } from './packages/server/src/browser-subagent-transcript'

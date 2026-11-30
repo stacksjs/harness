@@ -1450,7 +1450,9 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-preview-tab] > button:first-child { padding-block: 7px; text-align: start; font-size: 12px; }
 [data-preview-address] { border-block: 1px solid var(--workspace-line); }
 [data-preview-address] > input { min-height: 32px; appearance: none; background: transparent; color: inherit; border: 1px solid var(--workspace-line); font-size: 13px; }
-[data-preview-address] .harness-icon-button:disabled, [data-browser-pane] header .harness-icon-button:disabled { opacity: .4; }
+[data-preview-record-button][data-recording="true"] { color: #b91c1c; }
+.dark [data-preview-record-button][data-recording="true"] { color: #fca5a5; }
+[data-preview-address] .harness-icon-button:disabled, [data-browser-pane] header button:disabled { opacity: .4; }
 [data-preview-device-controls]:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-block-end: 1px solid var(--workspace-line); }
 [data-preview-device-controls] input, [data-preview-device-controls] select {
   min-height: 32px; min-width: 0; padding-inline: 6px; color: inherit; background: var(--workspace-surface); font-size: 12px; border: 1px solid var(--workspace-line); border-radius: 6px;

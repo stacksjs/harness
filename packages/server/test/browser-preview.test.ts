@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -53,6 +53,29 @@ describe('workspace browser addresses', () => {
       .toEqual({ x: 0.5, y: 1 / 6, width: 0.5, height: 5 / 6 })
     expect(previewCaptureRectangle({ left: 1001, top: 100, right: 1050, bottom: 200 }, 1000, 600)).toBeNull()
     expect(previewCaptureRectangle({ left: 0, top: 0, right: 1, bottom: 1 }, 0, 0)).toBeNull()
+  })
+
+  it('rejects recording captures that are covered before or during the native snapshot', async () => {
+    const frame = {
+      hidden: false,
+      getBoundingClientRect: () => ({ left: 20, top: 20, right: 280, bottom: 200 }),
+    }
+    let covered = true
+    const pane = {
+      ownerDocument: { defaultView: { innerWidth: 300, innerHeight: 240 }, elementFromPoint: () => covered ? null : frame },
+      querySelector: () => frame,
+    } as unknown as HTMLElement
+    let called = false
+    await expect(captureBrowserPreview(pane, 1, async () => {
+      called = true
+      return ''
+    }, true)).rejects.toThrow('Recording stopped because the preview was covered.')
+    expect(called).toBeFalse()
+    covered = false
+    await expect(captureBrowserPreview(pane, 1, async () => {
+      covered = true
+      return 'data:image/png;base64,'
+    }, true)).rejects.toThrow('Recording stopped because the preview was covered.')
   })
 
   it('maps a reverse drag from the scaled preview to capture pixels', () => {

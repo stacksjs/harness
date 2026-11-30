@@ -220,14 +220,29 @@ export function previewCaptureRectangle(rect: Pick<DOMRectReadOnly, 'left' | 'ri
   return { x: left / width, y: top / height, width: (right - left) / width, height: (bottom - top) / height }
 }
 
-export async function captureBrowserPreview(pane: HTMLElement, tabId: number, capture: (rect: PreviewCaptureRectangle) => Promise<string>): Promise<File> {
+export async function captureBrowserPreview(
+  pane: HTMLElement,
+  tabId: number,
+  capture: (rect: PreviewCaptureRectangle) => Promise<string>,
+  requireUnobstructed = false,
+): Promise<File> {
   const frame = pane.querySelector<HTMLIFrameElement>(`iframe[data-preview-frame="${tabId}"]`)
   const viewport = pane.ownerDocument.defaultView
   const region = frame && !frame.hidden && viewport
     ? previewCaptureRectangle(frame.getBoundingClientRect(), viewport.innerWidth, viewport.innerHeight)
     : null
-  if (!region) throw new Error('Open a visible preview before taking a capture.')
+  if (!region || !frame || !viewport) throw new Error('Open a visible preview before taking a capture.')
+  const assertVisible = () => {
+    const points = [[0.02, 0.02], [0.98, 0.02], [0.5, 0.5], [0.02, 0.98], [0.98, 0.98]] as const
+    const covered = points.some(([x, y]) => pane.ownerDocument.elementFromPoint(
+      (region.x + region.width * x) * viewport.innerWidth,
+      (region.y + region.height * y) * viewport.innerHeight,
+    ) !== frame)
+    if (covered) throw new Error('Recording stopped because the preview was covered.')
+  }
+  if (requireUnobstructed) assertVisible()
   const png = await capture(region)
+  if (requireUnobstructed) assertVisible()
   if (typeof png !== 'string' || !png.startsWith('data:image/png;base64,'))
     throw new Error('Craft did not return a preview image.')
   const blob = await (await fetch(png)).blob()
