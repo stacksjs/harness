@@ -1514,7 +1514,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       ? `<p class="err">${error.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] ?? c))}</p>`
       : '<p class="hint">Enter the code shown in Harness Settings or in the host terminal.</p>'
     return `<!doctype html><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pair with Harness</title>
 <style>
   :root { color-scheme: light dark; font-family: ui-sans-serif, -apple-system, system-ui, sans-serif }
