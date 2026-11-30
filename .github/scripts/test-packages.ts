@@ -23,7 +23,10 @@ for (const name of readdirSync('packages').sort()) {
 
   console.log(`\n── ${dir}`)
   const result = spawnSync('bun', ['test'], { cwd: dir, stdio: 'inherit' })
-  if (result.status !== 0) failed = true
+  if (result.status === 0) continue
+  failed = true
+  const reason = result.error?.message ?? (result.signal ? `terminated by ${result.signal}` : `exited with code ${result.status}`)
+  console.error(`${dir}: bun test ${reason}`)
 }
 
 process.exit(failed ? 1 : 0)
