@@ -558,6 +558,34 @@ describe('viewProps — shaping the read model for the page', () => {
     expect(draft.projectSettings).toEqual({ terminalShell: 'den' })
   })
 
+  it('serves the profile that owns the project in view, apart from the project', () => {
+    const state = stateWith()
+    state.profiles.get(1)!.settings = { defaultDriver: 'codex' }
+    state.workspaces.get(10)!.settings = { terminalShell: 'den' }
+
+    const thread = viewProps(state, { sessionId: 100, serverUrl: 'ws://x/ws' })
+    expect(thread.profileSettingsId).toBe(1)
+    expect(thread.profileSettings).toEqual({ defaultDriver: 'codex' })
+    // The three scopes travel apart, so a row can say which one it follows.
+    expect(thread.projectSettings).toEqual({ terminalShell: 'den' })
+    expect(thread.hostSettings.defaultDriver).toBe('claude')
+
+    // A project in the other profile reports that profile, not this one.
+    const other = viewProps(state, { workspaceId: 20, profileId: 2, serverUrl: 'ws://x/ws' })
+    expect(other.profileSettingsId).toBe(2)
+    expect(other.profileSettings).toEqual({})
+  })
+
+  it('names the selected profile when no project is open', () => {
+    const state = stateWith()
+    state.profiles.get(2)!.settings = { defaultDriver: 'codex' }
+
+    const props = viewProps(state, { profileId: 2, withoutProject: true, serverUrl: 'ws://x/ws' })
+    expect(props.projectSettingsId).toBe(0)
+    expect(props.profileSettingsId).toBe(2)
+    expect(props.profileSettings).toEqual({ defaultDriver: 'codex' })
+  })
+
   it('pins nothing for a project that answers nothing, and names no project without one', () => {
     const props = viewProps(stateWith(), { sessionId: 100, serverUrl: 'ws://x/ws' })
     expect(props.projectSettings).toEqual({})

@@ -43,7 +43,7 @@ export type { FollowUpQueue, QueuedFollowUp, SteeringOutcome } from './follow-up
 
 export { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, acceptedProjectSettings, acceptedSettingKeys, acceptedSettings, defaultHostSettings, defaultSnoozePresets, effectiveSettings, hostSettings, maxSnoozeMinutes, maxSnoozePresets, projectSettingsDelta, sameSnoozePresets, settingsDelta, snoozeDays, snoozePresetKey } from './settings'
 export { claudeCompactionReturnAt } from './idle-compaction'
-export type { ClaudeAccountCompaction, ClaudeIdleCompaction, FollowUpBehavior, HostSettings, ProjectSettings, SnoozeDay, SnoozePreset, TerminalShell } from './settings'
+export type { ClaudeAccountCompaction, ClaudeIdleCompaction, FollowUpBehavior, HostSettings, ProfileSettings, ProjectSettings, SnoozeDay, SnoozePreset, TerminalShell } from './settings'
 
 export { maximumThreadSnooze, pinOrder, threadDisplayTitle, threadPlacementKeys, threadUndoDuration } from './thread-navigation'
 export type { ThreadDrop, ThreadNavigation, ThreadOrganizationAction, ThreadPlacement, ThreadUndoOffer, ThreadUndoRecord, ThreadUndoResult, ThreadUndoScopeUpdate } from './thread-navigation'

@@ -438,7 +438,10 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       // object on every keystroke would otherwise fill the log with events
       // that changed nothing, and "when did this change?" would stop having
       // an answer.
-      if (command.workspaceId === undefined) {
+      if (command.workspaceId !== undefined && command.profileId !== undefined)
+        throw new InvalidCommand('Change a setting for a project or for a profile, not both.')
+
+      if (command.workspaceId === undefined && command.profileId === undefined) {
         const changes = settingsDelta(state.settings, command.changes)
         if (Object.keys(changes).length === 0)
           throw new InvalidCommand('settings.update changes nothing')
@@ -446,12 +449,18 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         return [{ sessionId: GLOBAL_SESSION_ID, commandId, at, payload: { type: 'settings.updated', changes } }]
       }
 
-      const workspace = state.workspaces.get(command.workspaceId)
-      if (!workspace) throw new InvalidCommand('That project is not open on this host.')
-      // Measured against what the project itself pins, not against the answer
+      // Measured against what this scope itself pins, not against the answer
       // in force: pinning the agent the host currently defaults to is a real
       // change, because it stops following the host.
-      const pinned = workspace.settings ?? {}
+      const scope = command.workspaceId === undefined
+        ? state.profiles.get(command.profileId!)
+        : state.workspaces.get(command.workspaceId)
+      if (!scope) {
+        throw new InvalidCommand(command.workspaceId === undefined
+          ? 'That profile is not on this host.'
+          : 'That project is not open on this host.')
+      }
+      const pinned = scope.settings ?? {}
       const changes = projectSettingsDelta(pinned, command.changes)
       const inherit = acceptedProjectSettingKeys(command.inherit).filter(key => pinned[key] !== undefined)
       if (Object.keys(changes).length === 0 && inherit.length === 0)
@@ -464,7 +473,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         payload: {
           type: 'settings.updated',
           changes,
-          workspaceId: command.workspaceId,
+          ...(command.workspaceId === undefined ? { profileId: command.profileId } : { workspaceId: command.workspaceId }),
           ...(inherit.length ? { inherit } : {}),
         },
       }]

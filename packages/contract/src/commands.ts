@@ -148,6 +148,13 @@ export type ClientCommand =
      * an absence.
      */
     workspaceId?: number
+    /**
+     * Or the profile's own answer, which every project in it that pins
+     * nothing follows. One scope per command: a change belongs to the host,
+     * to a profile, or to a project, and naming two of them is a mistake
+     * rather than a precedence question.
+     */
+    profileId?: number
     inherit?: Array<keyof HostSettings>
   }
   | { type: 'profile.create', name: string, icon?: string, tint?: string }

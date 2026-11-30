@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { decode, defaultHostSettings, encode } from '@harness/contract'
 import { ChatGptCredentialStore, CodexDriver, PREVIEW_THREAD_ENV } from '@harness/drivers'
-import { derivedId, reduce } from '@harness/engine'
+import { derivedId, reduce, workspaceSettings } from '@harness/engine'
 import { ClaudeInstance } from '../../drivers/src/claude'
 import { addSavedProvider, removeSavedProvider } from '../src/provider-instances'
 import { ProviderRuntime } from '../src/runtime'
@@ -154,6 +154,13 @@ class Client {
     this.send({ t: 'read-settings', workspaceId })
     const frame = await this.waitForFrame(frame => frame?.t === 'host-settings' && frame.workspaceId === workspaceId, 3000)
     return frame ? { settings: frame.settings, projectSettings: frame.projectSettings } : null
+  }
+
+  /** The host's own answers and one profile's, which travel apart too. */
+  async readProfileSettings(profileId: number): Promise<{ settings: HostSettings, profileSettings: Partial<HostSettings> } | null> {
+    this.send({ t: 'read-settings', profileId })
+    const frame = await this.waitForFrame(frame => frame?.t === 'host-settings' && frame.profileId === profileId, 3000)
+    return frame ? { settings: frame.settings, profileSettings: frame.profileSettings } : null
   }
 
   async subscribeCreatedSession(id: string): Promise<number> {
@@ -4516,6 +4523,82 @@ describe('host settings belong to the host', () => {
     port = 0
     harness = await serve({ port, databasePath: otherDatabase, resolveDriver: () => driver })
     expect(harness.engine.current.settings).toEqual(defaultHostSettings)
+  })
+
+  it('lets a profile answer for itself, under the host and over its projects', async () => {
+    const database = join(dir, 'test.sqlite')
+    const { driver } = fakeDriver([])
+    harness = await serve({ port, databasePath: database, resolveDriver: () => driver })
+
+    const endpoint = `ws://127.0.0.1:${port}/ws`
+    const first = await Client.connect(endpoint)
+    const observer = await Client.connect(endpoint)
+    first.send({ t: 'dispatch', envelope: { id: 'c_client', at: 1, command: { type: 'profile.create', name: 'Client work' } } })
+    first.send({ t: 'dispatch', envelope: { id: 'c_personal', at: 2, command: { type: 'profile.create', name: 'Personal' } } })
+    const client = derivedId('c_client')
+    const personal = derivedId('c_personal')
+    first.send({ t: 'dispatch', envelope: { id: 'c_api', at: 3, command: { type: 'workspace.add', profileId: client, path: dir } } })
+    const api = derivedId('c_api')
+    expect((await first.waitForDispatch('c_api'))?.t).toBe('dispatched')
+
+    const changes = { defaultDriver: 'codex', terminalShell: 'den' } as const
+    first.send({ t: 'dispatch', envelope: { id: 'c_profile', at: 4, command: { type: 'settings.update', profileId: client, changes } } })
+    expect((await first.waitForDispatch('c_profile'))?.t).toBe('dispatched')
+    expect(harness.engine.current.settings).toEqual(defaultHostSettings)
+    expect(harness.engine.current.profiles.get(client)?.settings).toEqual(changes)
+    expect(harness.engine.current.profiles.get(personal)?.settings).toBeUndefined()
+
+    // A second client of the same host is served the same answer for the same
+    // profile, alongside the host's rather than merged into it.
+    expect(await observer.waitFor('settings.updated')).toEqual({ type: 'settings.updated', profileId: client, changes })
+    expect(await observer.readProfileSettings(client)).toEqual({ settings: defaultHostSettings, profileSettings: changes })
+    expect(await observer.readProfileSettings(personal)).toEqual({ settings: defaultHostSettings, profileSettings: {} })
+
+    // The project in that profile follows it until it answers for itself, and
+    // handing its answer back falls to the profile rather than to the host.
+    expect(workspaceSettings(harness.engine.current, api).defaultDriver).toBe('codex')
+    first.send({ t: 'dispatch', envelope: { id: 'c_project', at: 5, command: { type: 'settings.update', workspaceId: api, changes: { defaultDriver: 'claude' } } } })
+    expect((await first.waitForDispatch('c_project'))?.t).toBe('dispatched')
+    expect(workspaceSettings(harness.engine.current, api).defaultDriver).toBe('claude')
+    first.send({
+      t: 'dispatch',
+      envelope: { id: 'c_inherit', at: 6, command: { type: 'settings.update', workspaceId: api, changes: {}, inherit: ['defaultDriver'] } },
+    })
+    expect((await first.waitForDispatch('c_inherit'))?.t).toBe('dispatched')
+    expect(workspaceSettings(harness.engine.current, api).defaultDriver).toBe('codex')
+    observer.close()
+    first.close()
+    harness.stop()
+
+    // In the log, so a fresh process over the same database still has it.
+    harness = await serve({ port, databasePath: database, resolveDriver: () => driver })
+    const reconnected = await Client.connect(endpoint)
+    expect(await reconnected.readProfileSettings(client)).toEqual({ settings: defaultHostSettings, profileSettings: changes })
+    reconnected.close()
+  })
+
+  it('refuses a profile this host does not have, and a command naming two scopes', async () => {
+    const { driver } = fakeDriver([])
+    harness = await serve({ port, databasePath: join(dir, 'test.sqlite'), resolveDriver: () => driver })
+    const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+
+    client.send({
+      t: 'dispatch',
+      envelope: { id: 'c_ghost_profile', at: 1, command: { type: 'settings.update', profileId: 4242, changes: { defaultDriver: 'codex' } } },
+    })
+    expect((await client.waitForDispatch('c_ghost_profile'))?.t).toBe('rejected')
+    client.send({ t: 'dispatch', envelope: { id: 'c_two', at: 2, command: { type: 'profile.create', name: 'P' } } })
+    client.send({
+      t: 'dispatch',
+      envelope: {
+        id: 'c_both',
+        at: 3,
+        command: { type: 'settings.update', profileId: derivedId('c_two'), workspaceId: 1, changes: { defaultDriver: 'codex' } },
+      },
+    })
+    expect((await client.waitForDispatch('c_both'))?.t).toBe('rejected')
+    expect(harness.engine.current.settings).toEqual(defaultHostSettings)
+    client.close()
   })
 
   it('lets one project answer for itself without moving the host or another project', async () => {

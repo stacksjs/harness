@@ -7,7 +7,7 @@
  * has run.
  */
 
-import type { ClaudeAccountCompaction, HostSettings, PermissionMode, ProjectSettings, ThreadNavigation } from '@harness/contract'
+import type { ClaudeAccountCompaction, HostSettings, PermissionMode, ProfileSettings, ProjectSettings, ThreadNavigation } from '@harness/contract'
 import { approvalOutcomeLabel, assistantCitationHref, assistantPromptText, handoffDivider, isPermissionModeAbove, modelSelectionLabel, permissionModes, splitAssistantCitations, supportsPermissionMode, terminalExcerptLabel } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, isForkableResponse, isolatedRewindScope, providerConversation } from '@harness/engine'
@@ -89,6 +89,13 @@ export interface ViewProps {
    */
   projectSettings: ProjectSettings
   projectSettingsId: number
+  /**
+   * The same for the profile that project belongs to, which sits between it
+   * and the host. Apart from the project's own answers, because a row has to
+   * show which of the three scopes it is following.
+   */
+  profileSettings: ProfileSettings
+  profileSettingsId: number
   /**
    * The keyboard registry, rendered into the Keyboard section.
    *
@@ -224,6 +231,11 @@ export function viewProps(state: HarnessState, options: {
     ?? null
 
   const settingsWorkspaceId = active?.workspaceId ?? draftWorkspace?.id
+  // The profile the page is looking at: the one that owns the project in
+  // view, or the selected profile when no project is open.
+  const settingsProfileId = (settingsWorkspaceId === undefined
+    ? undefined
+    : state.workspaces.get(settingsWorkspaceId)?.profileId) ?? selectedProfile?.id
   const selectedWorkspace = activeWorkspace ?? (draftWorkspace && state.workspaces.get(draftWorkspace.id))
   const providerProfileId = (active ? state.workspaces.get(active.workspaceId)?.profileId : undefined) ?? selectedProfile?.id ?? null
   return {
@@ -257,6 +269,8 @@ export function viewProps(state: HarnessState, options: {
     hostSettings: { ...state.settings },
     projectSettingsId: settingsWorkspaceId ?? 0,
     projectSettings: { ...(settingsWorkspaceId === undefined ? undefined : state.workspaces.get(settingsWorkspaceId)?.settings) },
+    profileSettingsId: settingsProfileId ?? 0,
+    profileSettings: { ...(settingsProfileId === undefined ? undefined : state.profiles.get(settingsProfileId)?.settings) },
     keybindings: keybindingCommands.map((command) => {
       const chord = parseChord(command.chord)
       const appleChord = parseChord(command.appleChord ?? command.chord)
