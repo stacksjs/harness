@@ -4,10 +4,6 @@ import { createServer } from 'node:net'
 import { isLoopbackHost, PREVIEW_TUNNEL_FRAME_BYTES, PREVIEW_TUNNEL_QUEUE_BYTES } from '@harness/server'
 import { directOrigin } from '@harness/server/direct-environment'
 
-// The app also loads DOM types, which hide Bun's header-aware constructor.
-// eslint-disable-next-line general/no-unused-vars
-const ForwardWebSocket = WebSocket as unknown as new (url: string, options: Bun.WebSocketOptions) => WebSocket
-
 export function previewHost(value: string): string {
   const origin = directOrigin(value)
   if (!origin) throw new Error('Enter a Harness host origin without a path.')
@@ -67,7 +63,8 @@ export async function openPreviewForward(options: { origin: string, sessionId: n
       return
     }
     clients.add(local)
-    const remote = new ForwardWebSocket(url.href, { headers })
+    // The browser types hide Bun's WebSocket constructor overload for headers.
+    const remote = Reflect.construct(WebSocket, [url.href, { headers } satisfies Bun.WebSocketOptions]) as WebSocket
     remote.binaryType = 'arraybuffer'
     const deadline = setTimeout(() => local.destroy(), 8000)
     let buffered: ReturnType<typeof setTimeout> | undefined
