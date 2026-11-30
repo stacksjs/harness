@@ -668,6 +668,21 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           })
           invalidateRenders()
         },
+        onRenew: async (device, tokenHash) => {
+          try {
+            const result = await engine.dispatchInternal({
+              id: `renew_${crypto.randomUUID()}`,
+              at: Date.now(),
+              command: { type: 'device.renew', deviceId: device.id, previousTokenHash: device.tokenHash, tokenHash },
+            })
+            broadcast(result.events)
+          }
+          catch (error) {
+            if (error instanceof InvalidCommand) return false
+            throw error
+          }
+          return true
+        },
       })
     : null
 
@@ -1509,7 +1524,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
   const pairingHeaders = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }
 
-  function pairingPage(error: string | null, destination = '/'): string {
+  function pairingPage(error: string | null, destination = '/', renewing = false): string {
+    const action = renewing ? 'Renew this device' : 'Pair this device'
     const message = error
       ? `<p class="err">${error.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] ?? c))}</p>`
       : '<p class="hint">Enter the code shown in Harness Settings or in the host terminal.</p>'
@@ -1538,13 +1554,14 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 <form data-pair-confirm method="post" action="/pair">
   <h1>Pair with Harness</h1>
   ${message}
-  <p class="hint" hidden data-pair-link-confirmation></p>
+  <p class="hint" hidden data-pair-link-confirmation data-renewal="${renewing}"></p>
   <input name="code" aria-label="Pairing code" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off"
         spellcheck="false" placeholder="XXXX-XXXX" required>
   <input type="hidden" name="environment" value="">
   <input type="hidden" name="name" value="">
+  <input type="hidden" name="renewal" value="${renewing ? '1' : ''}">
   <input type="hidden" name="next" value="${escapeTranscriptText(destination)}">
-  <button type="submit">Pair this device</button>
+  <button type="submit">${action}</button>
 </form>
 <details data-pair-link-entry hidden>
   <summary>Use a pairing link</summary>
@@ -1583,7 +1600,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     document.querySelector('input[name=code]').value = fields.code
     document.querySelector('input[name=environment]').value = fields.environment
     const confirmation = document.querySelector('[data-pair-link-confirmation]')
-    confirmation.textContent = 'Pair this device with ' + location.host + '?'
+    const message = confirmation.dataset.renewal === 'true' ? 'Renew this device’s access to ' : 'Pair this device with '
+    confirmation.textContent = message + location.host + '?'
     confirmation.hidden = false
     document.querySelector('p.hint:not([data-pair-link-confirmation])')?.setAttribute('hidden', '')
     document.querySelector('[data-pair-confirm] button').focus()
@@ -1624,30 +1642,33 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   async function pairingResponse(request: Request, url: URL): Promise<Response> {
     if (!access) return new Response('not found', { status: 404 })
 
+    const deviceId = access.authenticate(request).deviceId
+    const isPaired = Boolean(deviceId && deviceId !== 'local')
     if (request.method !== 'POST') {
-      return new Response(pairingPage(null), { headers: pairingHeaders })
+      return new Response(pairingPage(null, '/', isPaired), { headers: pairingHeaders })
     }
 
     const form = await request.formData().catch(() => null)
     if (!form) return new Response(pairingPage('that form did not arrive intact'), { status: 400, headers: pairingHeaders })
 
     const destination = pairingReturn(form.get('next'))
+    const renewing = isPaired || form.get('renewal') === '1'
     const suppliedEnvironment = form.get('environment')
     if (suppliedEnvironment) {
       const descriptor = await getEnvironment().catch(() => null)
       if (!descriptor) {
-        return new Response(pairingPage('Environment identity unavailable. Try again from the original link.', destination), { status: 503, headers: pairingHeaders })
+        return new Response(pairingPage('Environment identity unavailable. Try again from the original link.', destination, renewing), { status: 503, headers: pairingHeaders })
       }
       if (suppliedEnvironment !== descriptor.environmentId) {
-        return new Response(pairingPage('This link was created for a different Harness environment.', destination), { status: 400, headers: pairingHeaders })
+        return new Response(pairingPage('This link was created for a different Harness environment.', destination, renewing), { status: 400, headers: pairingHeaders })
       }
     }
-    const result = await access.redeem(String(form.get('code') ?? ''), String(form.get('name') ?? ''))
+    const result = await access.redeem(String(form.get('code') ?? ''), String(form.get('name') ?? ''), renewing ? request : undefined)
     if (!result.ok) {
-      return new Response(pairingPage(result.reason, destination), { status: 401, headers: pairingHeaders })
+      return new Response(pairingPage(result.reason, destination, isPaired), { status: 401, headers: pairingHeaders })
     }
 
-    console.warn(`[access] paired a new device from ${url.host}`)
+    console.warn(`[access] ${renewing ? 'renewed a device' : 'paired a new device'} from ${url.host}`)
     // 303 so the browser follows with GET; the cookie rides along and the
     // device lands on the app already authenticated.
     return new Response(null, {
@@ -1765,19 +1786,18 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const profile = engine.current.workspaces.get(event.payload.workspaceId)?.profileId
         if (profile !== undefined) changedProfiles.add(profile)
       }
-      // A revoke has to reach the connection, not just the next handshake.
-      // Closed before the event is delivered, so the socket being cut off does
-      // not first get told why in a frame it could act on.
-      if (event.payload.type === 'device.revoked') {
-        const revoked = event.payload.deviceId
+      // Close existing connections before publishing the credential change.
+      if (event.payload.type === 'device.revoked' || event.payload.type === 'device.renewed') {
+        const { deviceId } = event.payload
+        const reason = event.payload.type === 'device.revoked' ? 'access revoked' : 'access renewed'
         for (const socket of sockets) {
-          if (socket.data.deviceId !== revoked) continue
+          if (socket.data.deviceId !== deviceId) continue
           attentionSockets.delete(socket)
           resumableAttentionSockets.delete(socket)
           // 4001: application-defined. The client treats it as terminal rather
           // than reconnecting into a rejection loop.
           try {
-            socket.close(4001, 'access revoked')
+            socket.close(4001, reason)
           }
           catch {
             // Already gone, which is the outcome we wanted.

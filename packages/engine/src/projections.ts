@@ -612,6 +612,12 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       })
       break
 
+    case 'device.renewed': {
+      const device = state.devices.get(p.deviceId)
+      if (device) device.tokenHash = p.tokenHash
+      break
+    }
+
     case 'device.revoked':
       state.devices.delete(p.deviceId)
       break

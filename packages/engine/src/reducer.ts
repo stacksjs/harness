@@ -709,6 +709,20 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       }]
     }
 
+    case 'device.renew': {
+      const device = state.devices.get(command.deviceId)
+      if (!device || device.tokenHash !== command.previousTokenHash)
+        throw new InvalidCommand('this device credential changed before renewal')
+      if (!command.tokenHash.trim() || command.tokenHash === device.tokenHash)
+        throw new InvalidCommand('renewal needs a new credential')
+      return [{
+        sessionId: GLOBAL_SESSION_ID,
+        commandId,
+        at,
+        payload: { type: 'device.renewed', deviceId: device.id, tokenHash: command.tokenHash },
+      }]
+    }
+
     case 'device.revoke': {
       if (!state.devices.has(command.deviceId))
         throw new InvalidCommand(`no such device: ${command.deviceId}`)

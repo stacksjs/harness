@@ -152,7 +152,9 @@ export interface AccessOptions {
   /** Paired devices, read fresh on each check so a revoke takes effect at once. */
   devices: () => Iterable<PairedDevice>
   /** Called when a code is redeemed, to record the device in the log. */
-  onPair: (device: { id: string, name: string, tokenHash: string }) => Promise<void>
+  onPair: (device: PairedDevice) => Promise<void>
+  /** Replace the current credential only if it still matches the device. */
+  onRenew: (device: PairedDevice, tokenHash: string) => Promise<boolean>
 }
 
 export class AccessControl {
@@ -195,7 +197,7 @@ export class AccessControl {
    * Single-use on success: a code that stayed valid for its whole five minutes
    * would let anyone who glanced at the screen pair a second device later.
    */
-  async redeem(input: string, deviceName: string): Promise<{ ok: true, token: string } | { ok: false, reason: string }> {
+  async redeem(input: string, deviceName: string, renewalRequest?: Request): Promise<{ ok: true, token: string } | { ok: false, reason: string }> {
     if (!this.options.remote) return { ok: false, reason: 'this server is not accepting remote devices' }
     if (!this.code || Date.now() >= this.codeExpires) {
       this.code = null
@@ -215,12 +217,25 @@ export class AccessControl {
       return { ok: false, reason: `that code is not right (${this.attemptsLeft} attempts left)` }
     }
 
+    const previousToken = renewalRequest && credentialFrom(renewalRequest)
+    const device = previousToken ? this.findPairedDevice(hashToken(previousToken)) : undefined
+    if (renewalRequest && !device)
+      return { ok: false, reason: 'This device is signed out. Reopen the pairing link to connect again.' }
+
     this.code = null
     const token = mintToken()
+    const tokenHash = hashToken(token)
+    if (device) {
+      const renewed = await this.options.onRenew(device, tokenHash)
+      return renewed
+        ? { ok: true, token }
+        : { ok: false, reason: 'This device credential changed. Ask the host for another pairing code.' }
+    }
+
     await this.options.onPair({
       id: `dev_${randomBytes(6).toString('hex')}`,
       name: deviceName.trim().slice(0, 60) || 'a device',
-      tokenHash: hashToken(token),
+      tokenHash,
     })
     return { ok: true, token }
   }
@@ -242,10 +257,14 @@ export class AccessControl {
     if (hashesMatch(hash, hashToken(this.localToken)))
       return { ok: true, deviceId: 'local' }
 
+    const device = this.findPairedDevice(hash)
+    return device ? { ok: true, deviceId: device.id } : { ok: false, reason: 'unknown-token' }
+  }
+
+  private findPairedDevice(hash: string): PairedDevice | undefined {
     for (const device of this.options.devices()) {
-      if (hashesMatch(hash, device.tokenHash)) return { ok: true, deviceId: device.id }
+      if (hashesMatch(hash, device.tokenHash)) return device
     }
-    return { ok: false, reason: 'unknown-token' }
   }
 }
 

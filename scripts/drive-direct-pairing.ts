@@ -99,6 +99,31 @@ try {
   assert.deepEqual(await (await phone.request.get(base + environmentDescriptorPath)).json(), descriptor)
   assert.equal((await phone.request.post(base + '/pair/new')).status(), 403)
 
+  const previousCookie = (await phone.context().cookies(base)).find(cookie => cookie.name === 'harness_token')
+  assert.ok(previousCookie)
+  const [before] = host.engine.current.devices.values()
+  assert.ok(before)
+  await local.getByRole('button', { name: 'Pair a device…', exact: true }).click()
+  await local.waitForFunction(previous =>
+    document.querySelector<HTMLInputElement>('[aria-label="One-time pairing link"]')?.value !== previous, link)
+  const renewalLink = await linkBox.inputValue()
+  await phone.goto(renewalLink, { waitUntil: 'domcontentloaded' }).catch(() => {
+    throw new Error('The phone browser could not open the fixture renewal invitation.')
+  })
+  await phone.waitForURL(url => url.href === base + '/pair')
+  await phone.getByText('Renew this device’s access to ' + invitation.host + '?').waitFor()
+  const renew = phone.getByRole('button', { name: 'Renew this device' })
+  if (output)
+    await phone.screenshot({ path: join(output, 'phone-renewal-390x844.png'), animations: 'disabled', maskColor: '#72777f', mask: [codeInput] })
+  await renew.click()
+  await phone.waitForURL(base + '/')
+  const newCookie = (await phone.context().cookies(base)).find(cookie => cookie.name === 'harness_token')
+  assert.ok(newCookie && newCookie.value !== previousCookie.value, 'Renewal replaces the cookie')
+  assert.equal((await fetch(base + environmentDescriptorPath, { headers: { cookie: 'harness_token=' + previousCookie.value } })).status, 401)
+  assert.deepEqual(await (await phone.request.get(base + environmentDescriptorPath)).json(), descriptor)
+  assert.equal(host.engine.current.devices.size, 1)
+  assert.equal(host.engine.current.devices.get(before.id)?.name, title)
+
   await local.reload()
   await local.getByText(title, { exact: true }).waitFor()
   const revoke = local.getByRole('button', { name: 'Revoke', exact: true })
@@ -114,7 +139,7 @@ try {
   await confirmation.getByRole('button', { name: 'Revoke access', exact: true }).click()
   await local.getByText('No devices are paired.', { exact: true }).waitFor()
   assert.equal((await phone.request.get(base + environmentDescriptorPath)).status(), 401)
-  console.log('PASS one-time link, QR render, paste, device confirmation, environment identity, and revocation', engine.name(), colorScheme)
+  console.log('PASS one-time link, QR render, paste, device confirmation, environment identity, renewal, and revocation', engine.name(), colorScheme)
 }
 finally {
   await browser.close()

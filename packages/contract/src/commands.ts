@@ -255,6 +255,7 @@ export type InternalCommand =
    * without being able to reproduce one.
    */
   | { type: 'device.pair', deviceId: string, name: string, tokenHash: string }
+  | { type: 'device.renew', deviceId: string, previousTokenHash: string, tokenHash: string }
 
 export type Command = ClientCommand | InternalCommand
 

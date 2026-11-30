@@ -242,6 +242,7 @@ export type EventPayload =
   | { type: 'workspace.promoted', workspaceId: number }
   | { type: 'workspace.trust-changed', workspaceId: number, trusted: boolean }
   | { type: 'device.paired', deviceId: string, name: string, tokenHash: string, at: number }
+  | { type: 'device.renewed', deviceId: string, tokenHash: string }
   | { type: 'device.revoked', deviceId: string }
 
 export type HarnessEvent = EventBase & { payload: EventPayload }

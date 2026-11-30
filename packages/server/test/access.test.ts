@@ -17,6 +17,10 @@ function control(devices: Array<{ id: string, name: string, tokenHash: string }>
     remote: true,
     devices: () => paired,
     onPair: async (device) => { paired.push(device) },
+    onRenew: async (device, tokenHash) => {
+      device.tokenHash = tokenHash
+      return true
+    },
   })
   return { access, paired }
 }
@@ -162,7 +166,7 @@ describe('authenticating', () => {
   })
 
   it('lets everything through when remote access is off', () => {
-    const access = new AccessControl({ remote: false, devices: () => [], onPair: async () => {} })
+    const access = new AccessControl({ remote: false, devices: () => [], onPair: async () => {}, onRenew: async () => false })
     expect(access.authenticate(request()).ok).toBe(true)
     expect(access.required).toBe(false)
   })

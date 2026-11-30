@@ -3158,6 +3158,79 @@ describe('environment identity and device administration', () => {
     }
   })
 
+  it('renews a paired browser without creating another device and closes its old socket', async () => {
+    const databasePath = join(dir, 'pairing-renewal.sqlite')
+    const localTokenPath = join(dir, 'pairing-renewal-token')
+    prepareDatabase(databasePath)
+    let host = await serve({ port: 0, remote: true, databasePath, localTokenPath })
+    let previousSocket: TestClient | undefined
+    let renewedSocket: TestClient | undefined
+    try {
+      const origin = `http://127.0.0.1:${host.server.port}`
+      const socket = origin.replace('http:', 'ws:') + '/ws'
+      const paired = await host.access!.redeem(host.access!.openPairing().code, 'Existing phone')
+      if (!paired.ok) throw new Error('Fixture pairing failed')
+      const initial = [...host.engine.current.devices.values()][0]!
+      const deviceId = initial.id
+      const pairedAt = initial.pairedAt
+      const initialHash = initial.tokenHash
+      const oldCookie = 'harness_token=' + paired.token
+      previousSocket = await TestClient.connect(socket, paired.token)
+      const disconnected = previousSocket.whenClosed()
+
+      const mint = host.access!.openPairing()
+      const confirm = (cookie: string) => fetch(origin + '/pair', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { cookie },
+        body: new URLSearchParams({ code: mint.code, name: 'Another name', renewal: '1' }),
+      })
+      const page = await fetch(origin + '/pair', { headers: { cookie: oldCookie } })
+      expect(await page.text()).toContain('Renew this device')
+      const stale = await confirm('harness_token=stale')
+      expect(stale.status).toBe(401)
+      expect(host.access!.pairingOpen).toBe(true)
+      const concurrent = await Promise.all([confirm(oldCookie), confirm(oldCookie)])
+      expect(concurrent.map(response => response.status).sort()).toEqual([303, 401])
+      const renewed = concurrent.find(response => response.status === 303)!
+      const newCookie = renewed.headers.get('set-cookie')!.split(';')[0]!
+      const newToken = newCookie.slice('harness_token='.length)
+      expect(newCookie !== oldCookie).toBe(true)
+      expect(await disconnected).toMatchObject({ code: 4001, reason: 'access renewed' })
+
+      const read = (base: string, cookie: string) => fetch(base + environmentDescriptorPath, { headers: { cookie } })
+      expect((await read(origin, oldCookie)).status).toBe(401)
+      expect((await read(origin, newCookie)).status).toBe(200)
+      expect(host.engine.current.devices.size).toBe(1)
+      expect(host.engine.current.devices.get(deviceId)).toMatchObject({ id: deviceId, name: 'Existing phone', pairedAt })
+      renewedSocket = await TestClient.connect(socket, newToken)
+      renewedSocket.send({
+        t: 'dispatch', envelope: {
+          id: 'client-forged-renewal', at: Date.now(),
+          command: { type: 'device.renew', deviceId, previousTokenHash: initialHash, tokenHash: 'client value' },
+        },
+      })
+      expect(await renewedSocket.until('rejected')).toMatchObject({ id: 'client-forged-renewal' })
+      await expect(host.engine.dispatchInternal({
+        id: 'late-renewal', at: Date.now(),
+        command: { type: 'device.renew', deviceId, previousTokenHash: initialHash, tokenHash: 'stale value' },
+      })).rejects.toThrow('credential changed')
+
+      host.stop()
+      host = await serve({ port: 0, remote: true, databasePath, localTokenPath })
+      const restarted = `http://127.0.0.1:${host.server.port}`
+      expect(host.engine.current.devices.size).toBe(1)
+      expect(host.engine.current.devices.get(deviceId)?.pairedAt).toBe(pairedAt)
+      expect((await read(restarted, oldCookie)).status).toBe(401)
+      expect((await read(restarted, newCookie)).status).toBe(200)
+    }
+    finally {
+      previousSocket?.close()
+      renewedSocket?.close()
+      host.stop()
+    }
+  })
+
   it('serves a stable authenticated descriptor while reserving pairing and revocation for the host', async () => {
     const databasePath = join(dir, 'environment.sqlite')
     const localTokenPath = join(dir, 'environment-token')
