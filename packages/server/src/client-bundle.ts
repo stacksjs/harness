@@ -40,7 +40,7 @@ export { readClipboardText, writeClipboardText } from './packages/server/src/bro
 export { createFileMentionPicker } from './packages/server/src/browser-file-mentions'
 export { createWorkspaceFiles, workspaceFileLocation, copyWorkspaceFileLink, scrollWorkspaceFileLine } from './packages/server/src/browser-workspace-files'
 export { MAX_PREVIEW_TABS, PREVIEW_DEVICE_PRESETS, PREVIEW_INK_COLOR, PREVIEW_INK_OUTLINE, annotateBrowserPreview, canEmbedBrowserPreview, captureBrowserPreview, captureHostPreview, clipPreviewCrop, cropBrowserPreview, navigatePreviewTab, normalizePreviewElement, normalizePreviewViewport, previewAddress, previewCropFromPoints, previewCropPoint, previewEmbeddedPoint, previewInkPath, previewViewportScale, previewViewportStyle, recentPreviewAddresses, reloadPreviewFrame, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, waitForProjectPreview, watchPreviewArea, watchPreviewServers } from './packages/server/src/browser-preview'
-export { PREVIEW_RECORDING_SECONDS, canRecordBrowserPreview, recordBrowserPreview } from './packages/server/src/browser-preview-recording'
+export { PREVIEW_RECORDING_SECONDS, canRecordBrowserPreview, recordBrowserPreview, recordHostPreview } from './packages/server/src/browser-preview-recording'
 export { canOpenPreviewWindow, openPreviewWindow } from './packages/server/src/browser-preview-window'
 export { canPrepareHostPreviewPictureInPicture, canPreparePreviewPictureInPicture, prepareHostPreviewPictureInPicture, preparePreviewPictureInPicture } from './packages/server/src/browser-preview-picture-in-picture'
 export { followHostPreview, hostPreviewAvailable, hostPreviewKeyInput, hostPreviewPoint } from './packages/server/src/browser-host-preview'

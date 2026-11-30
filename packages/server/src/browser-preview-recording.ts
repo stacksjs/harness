@@ -17,10 +17,24 @@ export function canRecordBrowserPreview(): boolean {
 }
 
 export function recordBrowserPreview(pane: HTMLElement, tabId: number, capture: CaptureFrame) {
-  const mime = recordingMime()
-  if (!mime) throw new Error('This Craft webview does not support preview recording.')
+  return recordPreviewFrames(pane.ownerDocument, async () =>
+    createImageBitmap(await captureBrowserPreview(pane, tabId, capture, true)),
+  )
+}
 
-  const host = pane.ownerDocument
+export function recordHostPreview(source: HTMLCanvasElement) {
+  return recordPreviewFrames(source.ownerDocument, () => {
+    if (!source.isConnected || source.hidden || !source.width || !source.height || !source.getClientRects().length)
+      throw new Error('Recording stopped when the host preview was hidden.')
+    return source
+  })
+}
+
+type PreviewRecordingFrame = ImageBitmap | HTMLCanvasElement
+
+function recordPreviewFrames(host: Document, readFrame: () => PreviewRecordingFrame | Promise<PreviewRecordingFrame>) {
+  const mime = recordingMime()
+  if (!mime) throw new Error('This client does not support preview recording.')
   const result = Promise.withResolvers<File>()
   const canvas = host.createElement('canvas')
   const context = canvas.getContext('2d')
@@ -59,7 +73,7 @@ export function recordBrowserPreview(pane: HTMLElement, tabId: number, capture: 
     if (host.visibilityState === 'hidden') finish(new Error('Recording stopped when the preview was hidden.'))
   }
 
-  function startEncoder(frame: ImageBitmap): void {
+  function startEncoder(frame: PreviewRecordingFrame): void {
     const scale = Math.min(1, maxEdge / Math.max(frame.width, frame.height))
     canvas.width = Math.max(2, 2 * Math.floor(frame.width * scale / 2))
     canvas.height = Math.max(2, 2 * Math.floor(frame.height * scale / 2))
@@ -86,20 +100,18 @@ export function recordBrowserPreview(pane: HTMLElement, tabId: number, capture: 
 
   async function sample(): Promise<void> {
     const start = performance.now()
-    frameDeadline = setTimeout(() => finish(new Error('Craft timed out while capturing the preview.')), 5000)
+    frameDeadline = setTimeout(() => finish(new Error('The preview frame could not be captured in time.')), 5000)
     try {
-      const screenshot = await captureBrowserPreview(pane, tabId, capture, true)
-      if (ended) return
-      const frame = await createImageBitmap(screenshot)
+      const frame = await readFrame()
       try {
         if (ended) return
         if (!recorder) startEncoder(frame)
         context!.drawImage(frame, 0, 0, canvas.width, canvas.height)
       }
       finally {
-        frame.close()
+        if ('close' in frame) frame.close()
       }
-      // Keep at most one native snapshot in flight, even on slower webviews.
+      // Keep at most one frame capture in flight.
       nextFrame = setTimeout(() => void sample(), Math.max(0, 1000 / frameRate - (performance.now() - start)))
     }
     catch (error) {

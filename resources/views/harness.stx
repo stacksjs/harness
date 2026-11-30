@@ -3311,7 +3311,7 @@ defineClientPayload({
   const browserPreviewCapturing = state(false)
   const previewRecordingPhase = state('idle')
   let activePreviewRecording = null
-  const previewRecordingAvailable = derived(() => browserPreviewCaptureAvailable() && Boolean(browserPreviewTools()?.canRecordBrowserPreview()))
+  const previewRecordingAvailable = derived(() => previewStillCaptureAvailable() && Boolean(browserPreviewTools()?.canRecordBrowserPreview()))
   const browserPreviewCaptureStatus = state('')
   let browserPreviewCaptureGeneration = 0
   const browserPreviewCrop = state(null)
@@ -5133,13 +5133,15 @@ defineClientPayload({
     const platform = desktop()?.screenCapture
     const tab = activePreviewTab()
     const pane = browserPreviewPane.current
-    if (!previewRecordingAvailable() || !platform || !tab || !pane || !activePreviewUrl()
-      || !composerFileActions() || browserPreviewCapturing() || previewResize || browserPreviewCropDialog.current?.open) return
+    const canvas = hostPreviewSelected() ? hostPreviewCanvas.current : null
+    if (!previewRecordingAvailable() || !previewStillCaptureReady() || !tab || !pane || previewResize || browserPreviewCropDialog.current?.open) return
+    if (hostPreviewSelected() ? !canvas : !platform?.captureWebView) return
     previewError.set('')
     browserPreviewCaptureStatus.set('')
     let recording
     try {
-      recording = browserPreviewTools().recordBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect))
+      const tools = browserPreviewTools()
+      recording = canvas ? tools.recordHostPreview(canvas) : tools.recordBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect))
       activePreviewRecording = recording
       previewRecordingPhase.set('recording')
       const file = await recording.result
@@ -5159,7 +5161,7 @@ defineClientPayload({
   }
 
   function capturePreviewAction(event) {
-    if (event.shiftKey && !hostPreviewSelected() && previewRecordingAvailable()) void togglePreviewRecording()
+    if (event.shiftKey && previewRecordingAvailable()) void togglePreviewRecording()
     else void attachBrowserPreview('capture', event)
   }
 
@@ -5209,6 +5211,7 @@ defineClientPayload({
   }
 
   function discardHostPreviewCapture() {
+    cancelPreviewRecording()
     browserPreviewCaptureGeneration++
     browserPreviewCapturing.set(false)
     if (browserPreviewCrop()?.host) browserPreviewCropDialog.current?.close()
