@@ -27,6 +27,8 @@ interface ThreadSearchMatch {
 }
 
 const RESULT_LIMIT = 24
+const PALETTE_THREAD_LIMIT = 20
+const PALETTE_MESSAGE_LIMIT = 10
 const RECENT_THREAD_LIMIT = 12
 const MENTION_LIMIT = 5
 const PR_TITLE_LIMIT = 3
@@ -196,7 +198,9 @@ export function searchThreads(
   query: string,
   history?: ReadonlyMap<number, ThreadSearchUsage>,
   now = Date.now(),
+  palette = false,
 ): ThreadSearchMatch[] {
+  const threadLimit = palette ? PALETTE_THREAD_LIMIT : RESULT_LIMIT
   const subject = query.trim().slice(0, 120)
   const terms = foldSearchText(subject).split(/\s+/).filter(Boolean).slice(0, 12)
   if (!state.profiles.has(profileId) || terms.length === 0) return []
@@ -240,9 +244,10 @@ export function searchThreads(
         ? session.pullRequest
         : session.linkedPullRequests?.find(matchesPullRequest)
       if (pullRequest) {
-        pullRequests.push({ ...thread, pullRequest: `${pullRequest.repository}#${pullRequest.number}` })
         pullRequestIds.add(thread.id)
-        if (pullRequests.length >= RESULT_LIMIT) return pullRequests
+        if (pullRequests.length < threadLimit)
+          pullRequests.push({ ...thread, pullRequest: `${pullRequest.repository}#${pullRequest.number}` })
+        if (!palette && pullRequests.length >= RESULT_LIMIT) return pullRequests
       }
     }
   }
@@ -269,7 +274,7 @@ export function searchThreads(
   })
 
   const results: ThreadSearchMatch[] = [...pullRequests]
-  for (const { session, thread, fields, pullTitles, match, typos } of ranked) {
+  for (const { session, thread, fields, pullTitles, match, typos } of ranked.slice(0, threadLimit - results.length)) {
     if (match.primaryRanges.length) {
       results.push({ ...thread, titleParts: metadataParts(thread.title, match.primaryRanges) })
     }
@@ -291,10 +296,10 @@ export function searchThreads(
       }
       else results.push(thread)
     }
-    if (results.length >= RESULT_LIMIT) return results
   }
 
-  if (!matchMessages) return results
+  if (!matchMessages || (!palette && results.length >= RESULT_LIMIT)) return results
+  const resultLimit = palette ? results.length + PALETTE_MESSAGE_LIMIT : RESULT_LIMIT
   const titleMatches = new Set(ranked.map(({ thread }) => thread.id))
   for (const { session, thread } of metadata) {
     if (titleMatches.has(thread.id)) continue
@@ -307,7 +312,7 @@ export function searchThreads(
       results.push({ ...thread, excerpt, detail, turnId: turn.id })
       break
     }
-    if (results.length >= RESULT_LIMIT) break
+    if (results.length >= resultLimit) break
   }
   return results
 }

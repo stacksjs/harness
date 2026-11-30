@@ -2780,16 +2780,18 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const profileId = Number(url.searchParams.get('profile'))
         const query = url.searchParams.get('q') ?? ''
         const current = Number(url.searchParams.get('session')) || undefined
+        const mode = url.searchParams.get('mode')
         let results: ReturnType<typeof searchThreads> = []
-        if (url.searchParams.get('mode') === 'mention') {
+        if (mode === 'mention') {
           const session = current === undefined ? undefined : engine.current.sessions.get(current)
           const scopedProfile = session && engine.current.workspaces.get(session.workspaceId)?.profileId
           if (current === undefined || scopedProfile === profileId)
             results = searchThreadMentions(engine.current, profileId, query, current)
         }
         else if (engine.current.profiles.has(profileId)) {
-          if (query.trim()) results = searchThreads(engine.current, profileId, query, threadSearchHistory.read(profileId))
-          else if (url.searchParams.get('mode') === 'recent')
+          if (query.trim())
+            results = searchThreads(engine.current, profileId, query, threadSearchHistory.read(profileId), Date.now(), mode === 'palette')
+          else if (mode === 'recent')
             results = recentSearchThreads(engine.current, profileId, current, threadSearchHistory.read(profileId))
         }
         return Response.json({ results }, {

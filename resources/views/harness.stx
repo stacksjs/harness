@@ -1034,24 +1034,26 @@ defineClientPayload({
         <button type="button" @click="copyDraftPromptLink($event, true)" :hidden="!showShareCommand('copy prompt link with repo and model', true)">Copy prompt link with repo and model</button>
         <button type="button" @click="copyThreadLink($event)" :hidden="!showShareCommand('copy thread link', false, true)">Copy thread link</button>
       </div>
-      <h3 :hidden="!!shareSearch() || !threadSearchResults().length" class="mt-3 text-[12px] text-neutral-600 dark:text-neutral-300">Recent threads</h3>
-      <ul id="thread-search-list" data-thread-search-list ref="threadSearchListBox" role="listbox" aria-label="Matching threads" :aria-label="shareSearch() ? 'Matching threads' : 'Recent threads'" :hidden="!threadSearchChoices().length" class="overflow-y-auto mt-2 min-h-0">
-        <li :for="(result, index) in threadSearchChoices()" :key="result.id" :id="'thread-search-result-' + result.id" data-thread-search-option role="option" :aria-selected="threadSearchIndex() === index ? 'true' : 'false'" @click="chooseThreadSearchResult(result)" class="px-3 py-2 rounded-[6px] cursor-pointer">
-          <div class="flex gap-2 items-center justify-between">
-            <span class="min-w-0 font-medium text-[13px] truncate">
-              <span :if="!result.titleParts" :text="result.title"></span><template :for="(part, partIndex) in result.titleParts || []" :key="partIndex"><mark :if="part.matched" class="font-semibold text-neutral-950 dark:text-neutral-50 bg-transparent" :text="part.text"></mark><span :if="!part.matched" :text="part.text"></span></template>
-            </span>
-            <span class="max-w-[40%] text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="result.project"></span>
+      <div id="thread-search-list" data-thread-search-list ref="threadSearchListBox" role="listbox" aria-label="Matching threads" :aria-label="shareSearch() ? 'Matching threads' : 'Recent threads'" :hidden="!threadSearchChoices().length" class="overflow-y-auto mt-2 min-h-0">
+        <div :for="group in threadSearchGroups()" :key="group.label" role="group" :aria-label="group.label">
+          <p aria-hidden="true" class="px-3 py-1 text-[12px] text-neutral-600 dark:text-neutral-300" :text="group.label"></p>
+          <div :for="result in group.items" :key="result.id" :id="'thread-search-result-' + result.id" data-thread-search-option role="option" :aria-selected="selectedThreadSearchId() === 'thread-search-result-' + result.id ? 'true' : 'false'" @click="chooseThreadSearchResult(result)" class="px-3 py-2 rounded-[6px] cursor-pointer">
+            <div class="flex gap-2 items-center justify-between">
+              <span class="min-w-0 font-medium text-[13px] truncate">
+                <span :if="!result.titleParts" :text="result.title"></span><template :for="(part, partIndex) in result.titleParts || []" :key="partIndex"><mark :if="part.matched" class="font-semibold text-neutral-950 dark:text-neutral-50 bg-transparent" :text="part.text"></mark><span :if="!part.matched" :text="part.text"></span></template>
+              </span>
+              <span class="max-w-[40%] text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="result.project"></span>
+            </div>
+            <p :if="result.detail" class="flex flex-wrap gap-x-1.5 mt-1 text-[12px] text-neutral-600 dark:text-neutral-300">
+              <span class="min-w-0 truncate">
+                <span class="font-medium" :text="result.detail?.label + ':'"></span><span> </span><template :for="(part, partIndex) in result.detail?.parts || []" :key="partIndex"><mark :if="part.matched" class="font-semibold text-neutral-950 dark:text-neutral-50 bg-transparent" :text="part.text"></mark><span :if="!part.matched" :text="part.text"></span></template>
+              </span>
+              <span :if="result.pullRequest" class="min-w-0 truncate" :text="result.pullRequest"></span>
+            </p>
+            <p :if="!result.detail && (result.pullRequest || result.excerpt)" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300" :text="result.pullRequest || result.excerpt"></p>
           </div>
-          <p :if="result.detail" class="flex flex-wrap gap-x-1.5 mt-1 text-[12px] text-neutral-600 dark:text-neutral-300">
-            <span class="min-w-0 truncate">
-              <span class="font-medium" :text="result.detail?.label + ':'"></span><span> </span><template :for="(part, partIndex) in result.detail?.parts || []" :key="partIndex"><mark :if="part.matched" class="font-semibold text-neutral-950 dark:text-neutral-50 bg-transparent" :text="part.text"></mark><span :if="!part.matched" :text="part.text"></span></template>
-            </span>
-            <span :if="result.pullRequest" class="min-w-0 truncate" :text="result.pullRequest"></span>
-          </p>
-          <p :if="!result.detail && (result.pullRequest || result.excerpt)" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300" :text="result.pullRequest || result.excerpt"></p>
-        </li>
-      </ul>
+        </div>
+      </div>
     </div>
   </dialog>
 
@@ -3628,7 +3630,15 @@ defineClientPayload({
       { id: 'focus-previous', title: 'Focus previous workspace area', focusDirection: -1 },
     ].filter(command => words.every(word => command.title.toLowerCase().includes(word)))
   })
-  const threadSearchChoices = derived(() => [...focusSearchCommands(), ...threadSearchResults()])
+  const threadSearchGroups = derived(() => {
+    const results = threadSearchResults()
+    return [
+      { label: 'Actions', items: focusSearchCommands() },
+      { label: shareSearch() ? 'Threads' : 'Recent threads', items: results.filter(result => !result.turnId) },
+      { label: 'In messages', items: results.filter(result => result.turnId) },
+    ].filter(group => group.items.length)
+  })
+  const threadSearchChoices = derived(() => threadSearchGroups().flatMap(group => group.items))
   const selectedThreadSearchId = derived(() => {
     const id = threadSearchChoices()[threadSearchIndex()]?.id
     return id === undefined ? undefined : `thread-search-result-${id}`
@@ -5897,9 +5907,8 @@ defineClientPayload({
     threadSearchRequest = request
     if (query && !focusSearchCommands().length) threadSearchStatus.set('Searching…')
     try {
-      const params = new URLSearchParams({ profile: String(activeProfile), q: query })
+      const params = new URLSearchParams({ profile: String(activeProfile), q: query, mode: query ? 'palette' : 'recent' })
       if (!query) {
-        params.set('mode', 'recent')
         if (sessionId) params.set('session', String(sessionId))
       }
       const response = await fetch(`/threads/search?${params}`, { signal: request.signal })
@@ -5963,7 +5972,7 @@ defineClientPayload({
     const step = event.key === 'ArrowDown' ? 1 : -1
     const index = (threadSearchIndex() + step + results.length) % results.length
     threadSearchIndex.set(index)
-    threadSearchList.current?.children[index]?.scrollIntoView({ block: 'nearest' })
+    threadSearchList.current?.querySelectorAll('[data-thread-search-option]')[index]?.scrollIntoView({ block: 'nearest' })
   }
 
   function saveDriverChoice() {

@@ -221,6 +221,22 @@ describe('thread search', () => {
     expect(searchThreads(state, 99, 'parser')).toEqual([])
   })
 
+  it('reserves palette space for message-only matches when the thread group is full', () => {
+    const state = stateWith()
+    state.sessions.clear()
+    for (let id = 1; id <= 24; id++)
+      state.sessions.set(id, session({ id, navigation: { title: `Manifest report ${id}` },
+        turns: [turn({ response: 'Publish the signed manifest' })] }))
+    for (let id = 25; id <= 38; id++)
+      state.sessions.set(id, session({ id, navigation: { title: `Deployment ${id}` },
+        turns: [turn({ response: 'Publish the signed manifest' })] }))
+    const results = searchThreads(state, 1, 'manifest', undefined, 0, true)
+    expect(results.slice(0, 20).every(result => !result.turnId)).toBe(true)
+    expect(results.slice(20)).toHaveLength(10)
+    expect(results.slice(20).every(result => result.id >= 25 && result.turnId === 1)).toBe(true)
+    expect(searchThreads(state, 1, 'manifest')).toHaveLength(24)
+  })
+
   it('keeps an exact title and whole title words ahead of popular branch and project hits', () => {
     const state = stateWith()
     const now = Date.parse('2026-11-30T12:00:00Z')
