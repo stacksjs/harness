@@ -7,7 +7,7 @@
  */
 
 import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, InternalCommand, ModelTurnSelection, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
-import { acceptedClaudeAccountCompaction, acceptedSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isPermissionMode, isCompactCommand, maximumThreadSnooze, offeredToolApproval, projectSettingsDelta, sameIssue, settingsDelta, supportsPermissionMode, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
+import { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isPermissionMode, isCompactCommand, maximumThreadSnooze, offeredToolApproval, projectSettingsDelta, sameIssue, settingsDelta, supportsPermissionMode, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
 import { activeThreadOrder, checkpointReviewRepositories, conversationRewindPoint, forkResponsePoint, inactivityDeadline, isTurnActive, isolatedRewindScope, isVisiblePin, modelFavoriteIndex, profilePinnedThreads, providerConversation, sharesCheckout, threadShelf, workspaceSettings } from './projections'
 import { claudeIdleCompaction, effectiveClaudeCompaction } from './idle-compaction'
 import type { AppendableEvent } from './store'
@@ -419,7 +419,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       // change, because it stops following the host.
       const pinned = workspace.settings ?? {}
       const changes = projectSettingsDelta(pinned, command.changes)
-      const inherit = acceptedSettingKeys(command.inherit).filter(key => key !== 'keepAwakeWhileAgentsWork' && pinned[key] !== undefined)
+      const inherit = acceptedProjectSettingKeys(command.inherit).filter(key => pinned[key] !== undefined)
       if (Object.keys(changes).length === 0 && inherit.length === 0)
         throw new InvalidCommand('settings.update changes nothing')
 

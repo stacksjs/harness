@@ -303,6 +303,7 @@ describe('thread permission policy', () => {
         'paired-project-mode': { type: 'settings.update', workspaceId, changes: { defaultPermissionMode: 'full-access' } },
         'paired-inherit-mode': { type: 'settings.update', workspaceId, changes: {}, inherit: ['defaultPermissionMode'] },
         'paired-sleep-preference': { type: 'settings.update', changes: { keepAwakeWhileAgentsWork: false } },
+        'paired-update-preference': { type: 'settings.update', changes: { enableProviderUpdateChecks: false } },
       }
       for (const [id, command] of Object.entries(blocked)) {
         send(device, id, command)
@@ -4068,6 +4069,65 @@ describe('thread wake scheduling', () => {
 })
 
 describe('host settings belong to the host', () => {
+  it('checks releases for scoped provider versions only while the host enables it', async () => {
+    const { driver } = fakeDriver([])
+    driver.probe = async config => ({ status: 'ready', version: config.binaryPath?.endsWith('/newer') ? 'Claude Code 2.2.0' : 'Claude Code 2.0.0' })
+    const databasePath = join(dir, 'test.sqlite')
+    {
+      using db = new Database(databasePath)
+      db.exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY, name TEXT NOT NULL)')
+      db.exec('CREATE TABLE provider_instances (id INTEGER PRIMARY KEY, profile_id INTEGER, driver_kind TEXT, binary_path TEXT, resolved_home TEXT, config TEXT, status TEXT)')
+    }
+    const requests: string[] = []
+    harness = await serve({
+      port,
+      databasePath,
+      resolveDriver: kind => kind === 'claude' ? driver : null,
+      async fetchProviderRelease(url) {
+        requests.push(url)
+        return Response.json({ name: '@anthropic-ai/claude-code', version: '2.1.0' })
+      },
+    })
+    const url = `http://127.0.0.1:${port}`
+    const endpoint = `${url}/drivers?workspace=${derivedId('c_w')}`
+    const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    const send = (id: string, command: Command) => client.send({ t: 'dispatch', envelope: { id, at: Date.now(), command } })
+    try {
+      await bootstrap(client)
+      const accountId = addSavedProvider(databasePath, derivedId('c_p'), { kind: 'claude', name: 'Newer account', binaryPath: '/fixture/newer' })
+      const olderAccountId = addSavedProvider(databasePath, derivedId('c_p'), { kind: 'claude', name: 'Older account', binaryPath: '/fixture/older' })
+      expect(await fetch(endpoint).then(response => response.json())).not.toHaveProperty('updates')
+      expect(requests).toEqual([])
+      const before = await fetch(endpoint + '&updates=1').then(response => response.json()) as { updates: unknown[], accounts: unknown[] }
+      expect(before.updates).toEqual([
+        { kind: 'claude', installed: '2.0.0', latest: '2.1.0' },
+        { kind: 'claude', id: olderAccountId, name: 'Older account', installed: '2.0.0', latest: '2.1.0' },
+      ])
+      expect(before.accounts).toContainEqual(expect.objectContaining({ id: accountId, version: 'Claude Code 2.2.0' }))
+      expect(requests).toEqual(['https://registry.npmjs.org/@anthropic-ai/claude-code/latest'])
+      send('updates-project', { type: 'settings.update', workspaceId: derivedId('c_w'), changes: { enableProviderUpdateChecks: false } })
+      expect(await client.waitForDispatch('updates-project')).toMatchObject({ t: 'rejected' })
+      send('updates-off', { type: 'settings.update', changes: { enableProviderUpdateChecks: false } })
+      expect(await client.waitForDispatch('updates-off')).toMatchObject({ t: 'dispatched' })
+      expect(await fetch(endpoint + '&updates=1').then(response => response.json())).toMatchObject({
+        updates: [], drivers: expect.arrayContaining([expect.objectContaining({ kind: 'claude', status: 'ready' })]),
+      })
+      client.close()
+      harness.stop()
+      harness = await serve({ port, databasePath, resolveDriver: () => driver, async fetchProviderRelease(url) {
+        requests.push(url)
+        return new Response(null, { status: 503 })
+      } })
+      expect(harness.engine.current.settings.enableProviderUpdateChecks).toBe(false)
+      const after = await fetch(endpoint + '&updates=1').then(response => response.json())
+      expect(after).toMatchObject({ updates: [] })
+      expect(requests).toHaveLength(1)
+    }
+    finally {
+      client.close()
+    }
+  })
+
   it('shares one sleep inhibitor and applies a saved host preference to running turns', async () => {
     const gate = Promise.withResolvers<void>()
     const { driver } = fakeDriver([

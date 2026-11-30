@@ -101,6 +101,8 @@ export interface HostSettings {
   autoSettleAfterDays: number | null
   /** Prevent idle sleep while agents are working on this host. */
   keepAwakeWhileAgentsWork: boolean
+  /** Look for newer provider CLI releases when viewing Providers. */
+  enableProviderUpdateChecks: boolean
   /** Ordered menu presets; an empty list leaves only the custom-date action. */
   snoozePresets: readonly SnoozePreset[]
 }
@@ -117,6 +119,7 @@ export const defaultHostSettings: Readonly<HostSettings> = Object.freeze({
   claudeAutoCompactAfter: null,
   autoSettleAfterDays: 7,
   keepAwakeWhileAgentsWork: true,
+  enableProviderUpdateChecks: true,
   snoozePresets: defaultSnoozePresets,
 })
 
@@ -133,7 +136,7 @@ export function hostSettings(): HostSettings {
  * one project and a later change to the host default leaves that project
  * alone, while every project that pinned nothing follows along.
  */
-export type ProjectSettings = Partial<Omit<HostSettings, 'keepAwakeWhileAgentsWork'>>
+export type ProjectSettings = Partial<Omit<HostSettings, 'keepAwakeWhileAgentsWork' | 'enableProviderUpdateChecks'>>
 
 const SETTING_KEYS = Object.keys(defaultHostSettings) as Array<keyof HostSettings>
 
@@ -151,6 +154,21 @@ export function acceptedSettingKeys(value: unknown): Array<keyof HostSettings> {
   return Array.isArray(value) ? SETTING_KEYS.filter(key => value.includes(key)) : []
 }
 
+function projectSettingKey(key: keyof HostSettings): key is keyof ProjectSettings {
+  return key !== 'keepAwakeWhileAgentsWork' && key !== 'enableProviderUpdateChecks'
+}
+
+export function acceptedProjectSettingKeys(value: unknown): Array<keyof ProjectSettings> {
+  return acceptedSettingKeys(value).filter(projectSettingKey)
+}
+
+export function acceptedProjectSettings(value: unknown): ProjectSettings {
+  const settings = acceptedSettings(value)
+  delete settings.keepAwakeWhileAgentsWork
+  delete settings.enableProviderUpdateChecks
+  return settings
+}
+
 /**
  * Only the accepted changes that differ from what this project already pins.
  *
@@ -159,10 +177,9 @@ export function acceptedSettingKeys(value: unknown): Array<keyof HostSettings> {
  * that agent for this project against a later change to the host default.
  */
 export function projectSettingsDelta(current: ProjectSettings, changes: unknown): ProjectSettings {
-  const accepted = acceptedSettings(changes)
+  const accepted = acceptedProjectSettings(changes)
   const delta: ProjectSettings = {}
-  for (const [key, value] of Object.entries(accepted) as Array<[keyof HostSettings, never]>) {
-    if (key === 'keepAwakeWhileAgentsWork') continue
+  for (const [key, value] of Object.entries(accepted) as Array<[keyof ProjectSettings, never]>) {
     const held = current[key]
     const unchanged = key === 'snoozePresets'
       ? held !== undefined && sameSnoozePresets(held as readonly SnoozePreset[], value)
@@ -203,6 +220,8 @@ export function acceptedSettings(changes: unknown): Partial<HostSettings> {
     accepted.autoSettleAfterDays = days
   if (typeof source.keepAwakeWhileAgentsWork === 'boolean')
     accepted.keepAwakeWhileAgentsWork = source.keepAwakeWhileAgentsWork
+  if (typeof source.enableProviderUpdateChecks === 'boolean')
+    accepted.enableProviderUpdateChecks = source.enableProviderUpdateChecks
   const presets = acceptedSnoozePresets(source.snoozePresets)
   if (presets) accepted.snoozePresets = presets
   return accepted

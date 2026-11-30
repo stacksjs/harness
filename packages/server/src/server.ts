@@ -61,6 +61,8 @@ import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome,
 import type { LaunchSleepInhibitor } from './keep-awake'
 import { hostSleepInhibitor, keepAwake } from './keep-awake'
 import { ProviderModelNames } from './provider-model-names'
+import type { ProviderReleaseFetch } from './provider-releases'
+import { providerReleases } from './provider-releases'
 import { kiroCredentialDirectory, KiroCredentialStore, respondKiroAccounts } from './kiro-accounts'
 import { ProviderRuntime, releaseWorktrees, sessionWorkspacePath, worktreesOfProfile } from './runtime'
 import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
@@ -108,6 +110,8 @@ export interface ServeOptions {
   workflowWebhooks?: boolean
   /** Injectable so tests bind a fake driver instead of spawning a real agent. */
   resolveDriver?: (kind: DriverKind) => Driver | null
+  /** Supplies release metadata for an isolated provider fixture. */
+  fetchProviderRelease?: ProviderReleaseFetch
   /**
    * Resolve a session's workspace path. Defaults to the projection.
    *
@@ -531,6 +535,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }).catch(() => {})
   }
   const resolveDriver = options.resolveDriver ?? resolveRegisteredDriver
+  const fetchProviderRelease = options.fetchProviderRelease ?? (options.resolveDriver ? undefined : fetch)
+  const checkProviderRelease = fetchProviderRelease && providerReleases(fetchProviderRelease)
   type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'models' | 'agents' | 'usage' | 'authentication'>
   const driverProbes = new Map<string, { at: number, refreshed: boolean, result: Promise<PublicProbe> }>()
 
@@ -2313,6 +2319,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           if (!socket.data.canUseHostPrivileges) {
             if (command.type === 'settings.update' && command.changes?.keepAwakeWhileAgentsWork !== undefined)
               throw new Error('Change the sleep preference on the Harness host.')
+            if (command.type === 'settings.update' && command.changes?.enableProviderUpdateChecks !== undefined)
+              throw new Error('Change provider update checks on the Harness host.')
             if (command.type === 'session.permission.set'
               || ((command.type === 'session.create' || command.type === 'session.scratch.create') && command.permissionMode !== undefined)
               || (command.type === 'settings.update' && (command.changes?.defaultPermissionMode !== undefined
@@ -2749,7 +2757,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             return { ...account, status: 'failed' }
           }
         }))
-        return Promise.all([drivers, accounts]).then(([drivers, accounts]) => {
+        return Promise.all([drivers, accounts]).then(async ([drivers, accounts]) => {
           if (catalogWorkspace) {
             for (const driver of drivers)
               providerModelNames.remember(catalogWorkspace, driver.kind, undefined, {}, driver.status === 'ready' ? driver.models : undefined)
@@ -2758,9 +2766,18 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
                 account.status === 'ready' && 'models' in account ? account.models : undefined)
             }
           }
+          const updatesRequested = url.searchParams.get('updates') === '1'
+          const updates = updatesRequested && hostPrivileges && checkProviderRelease && engine.current.settings.enableProviderUpdateChecks
+            ? (await Promise.all([...drivers, ...accounts].map(async (candidate) => {
+                if (!('version' in candidate)) return
+                const update = await checkProviderRelease(candidate.kind, candidate.version)
+                if (update) return { kind: candidate.kind, ...update, ...('id' in candidate && 'name' in candidate && { id: candidate.id, name: candidate.name }) }
+              }))).filter(update => update !== undefined)
+            : []
           return Response.json({
             drivers,
             accounts,
+            ...(updatesRequested && { updates: engine.current.settings.enableProviderUpdateChecks ? updates : [] }),
             canEditProviderAccounts: hostPrivileges,
             ...(includeModels ? {
               favorites: profile?.modelFavorites?.filter(favorite => favorite.providerInstanceId === undefined

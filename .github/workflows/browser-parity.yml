@@ -13,6 +13,7 @@ on:
       - 'scripts/drive-approval-feedback.ts'
       - 'scripts/drive-permission-modes.ts'
       - 'scripts/drive-chat-settings.ts'
+      - 'scripts/drive-provider-updates.ts'
       - 'scripts/drive-assistant-citations.ts'
       - 'scripts/drive-thread-mentions.ts'
       - 'scripts/drive-terminal-typography.ts'
@@ -38,6 +39,7 @@ on:
       - 'scripts/drive-approval-feedback.ts'
       - 'scripts/drive-permission-modes.ts'
       - 'scripts/drive-chat-settings.ts'
+      - 'scripts/drive-provider-updates.ts'
       - 'scripts/drive-assistant-citations.ts'
       - 'scripts/drive-thread-mentions.ts'
       - 'scripts/drive-terminal-typography.ts'
@@ -97,6 +99,9 @@ jobs:
       - run: bun --config=/dev/null scripts/drive-chat-settings.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity
+      - run: bun --config=/dev/null scripts/drive-provider-updates.ts
+        env:
+          HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/provider-updates
       - run: bun --config=/dev/null scripts/drive-assistant-citations.ts
         env:
           HARNESS_SCREENSHOT_DIR: ${{ runner.temp }}/harness-browser-parity/assistant-citations

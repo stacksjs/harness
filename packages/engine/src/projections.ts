@@ -8,7 +8,7 @@
 
 import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, PermissionFallback, PermissionMode, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
-import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, isPermissionMode, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
+import { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, acceptedProjectSettings, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, isPermissionMode, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
 import type { ThreadUndoStack } from './thread-undo'
 
@@ -460,9 +460,8 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       // no longer accepts was written by one that did, and replaying it
       // verbatim would put the projection somewhere the type says it cannot
       // be. The setting falls back to its default instead.
-      const changes = acceptedSettings(p.changes)
       if (p.workspaceId === undefined) {
-        Object.assign(state.settings, changes)
+        Object.assign(state.settings, acceptedSettings(p.changes))
         return state
       }
       // A project that has since been forgotten leaves nothing to carry: the
@@ -470,11 +469,8 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       // not there would invent one.
       const workspace = state.workspaces.get(p.workspaceId)
       if (!workspace) return state
-      delete changes.keepAwakeWhileAgentsWork
-      const settings: ProjectSettings = { ...workspace.settings, ...changes }
-      for (const key of acceptedSettingKeys(p.inherit)) {
-        if (key !== 'keepAwakeWhileAgentsWork') delete settings[key]
-      }
+      const settings: ProjectSettings = { ...workspace.settings, ...acceptedProjectSettings(p.changes) }
+      for (const key of acceptedProjectSettingKeys(p.inherit)) delete settings[key]
       // An empty override is the same state as never having pinned anything,
       // so it is stored as that rather than as an empty object a later replay
       // would have to treat as equivalent anyway.

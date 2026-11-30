@@ -38,7 +38,7 @@ export { MAX_COMPOSER_ATTACHMENTS } from './composer-attachments'
 export { applyFollowUpEvent } from './follow-ups'
 export type { FollowUpQueue, QueuedFollowUp, SteeringOutcome } from './follow-ups'
 
-export { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, defaultHostSettings, defaultSnoozePresets, effectiveSettings, hostSettings, maxSnoozeMinutes, maxSnoozePresets, projectSettingsDelta, sameSnoozePresets, settingsDelta, snoozeDays, snoozePresetKey } from './settings'
+export { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, acceptedProjectSettings, acceptedSettingKeys, acceptedSettings, defaultHostSettings, defaultSnoozePresets, effectiveSettings, hostSettings, maxSnoozeMinutes, maxSnoozePresets, projectSettingsDelta, sameSnoozePresets, settingsDelta, snoozeDays, snoozePresetKey } from './settings'
 export { claudeCompactionReturnAt } from './idle-compaction'
 export type { ClaudeAccountCompaction, ClaudeIdleCompaction, FollowUpBehavior, HostSettings, ProjectSettings, SnoozeDay, SnoozePreset, TerminalShell } from './settings'
 

@@ -1431,6 +1431,16 @@ defineClientPayload({
       </section>
       <section :hidden="settingsSelection() !== 'providers'" data-settings-pane>
       <h3 data-workspace-focus-target data-settings-section="providers" tabindex="-1">Providers</h3>
+      <section :hidden="!showProviderUpdates()" aria-label="Provider updates" class="mb-3">
+        <h4 class="mb-2 font-medium text-sm">Updates available</h4>
+        <ul data-settings-fields aria-live="polite">
+          <li :for="update in availableProviderUpdates()" :key="update.key" data-settings-field>
+            <span :text="update.label"></span>
+            <span class="text-neutral-600 text-xs dark:text-neutral-300" :text="update.versions"></span>
+          </li>
+        </ul>
+      </section>
+
       {{--
         One row per agent CLI, filled by the same `/drivers` probe that
         annotates the pickers. "Log in" runs the CLI's own login flow in the
@@ -1621,6 +1631,24 @@ defineClientPayload({
       </section>
       <section :hidden="settingsSelection() !== 'maintenance'" data-settings-pane>
         <h3 data-workspace-focus-target data-settings-section="maintenance" tabindex="-1">Maintenance</h3>
+        <fieldset class="mt-5 p-0 border-0">
+          <legend class="font-semibold text-[13px]">Updates</legend>
+          <div data-settings-fields class="mt-2">
+            <label class="flex flex-col gap-3 items-start sm:flex-row sm:items-center sm:justify-between p-3 text-sm">
+              <span>
+                <span class="block font-medium">Check provider versions</span>
+                <span id="provider-update-checks-help" class="block mt-1 text-neutral-600 text-xs dark:text-neutral-300">Compare installed CLI versions with public releases when you open Providers.</span>
+              </span>
+              <input type="checkbox" class="shrink-0 size-5 accent-neutral-900 dark:accent-neutral-100"
+                aria-label="Check provider versions" aria-describedby="provider-update-checks-help"
+                :checked="settings().enableProviderUpdateChecks" :disabled="!canChangePermissions"
+                @change="updateSettings({ enableProviderUpdateChecks: $event.currentTarget.checked })">
+            </label>
+            <button type="button" :disabled="!canChangePermissions" @click="updateSettings({ enableProviderUpdateChecks: true })"
+              class="mb-3 mx-3 px-3 min-h-11 font-medium text-xs hover:bg-black/5 dark:hover:bg-white/10 border border-black/15 rounded-lg dark:border-white/20 disabled:opacity-50">Reset provider update checks</button>
+          </div>
+        </fieldset>
+
         <fieldset class="mt-5 p-0 border-0">
           <legend class="font-semibold text-[13px]">Background activity</legend>
           <div data-settings-fields class="mt-2">
@@ -3153,7 +3181,7 @@ defineClientPayload({
     return settingsSections.filter(section => section.label.toLowerCase().includes(query) || section.id.includes(query)
       || (section.id === 'threads' && ['snooze options', 'auto-settle inactive threads'].some(label => label.includes(query)))
       || (section.id === 'appearance' && ['terminal font family', 'terminal font size', 'terminal typography'].some(label => label.includes(query)))
-      || (section.id === 'maintenance' && ['background activity', 'keep awake while agents work'].some(label => label.includes(query)))
+      || (section.id === 'maintenance' && ['background activity', 'keep awake while agents work', 'check provider versions', 'provider update checks'].some(label => label.includes(query)))
       || (section.id === 'chat' && ['composer', 'send shortcut', 'follow-up behavior', 'activity', 'tool calls in chat', 'zen'].some(label => label.includes(query))))
   })
   const settingsSelectionLabel = derived(() => settingsSections.find(section => section.id === settingsSelection())?.label || 'General')
@@ -3759,6 +3787,7 @@ defineClientPayload({
     repositorySyncRequest?.abort()
     repositoryPullRequestRequest?.abort()
     providerCatalogRequest?.controller.abort()
+    providerUpdateRequest?.abort()
     clearCodexUsage()
     draftWorktreeRequest?.abort()
     shareRepositoryRequest?.abort()
@@ -4778,6 +4807,9 @@ defineClientPayload({
   const modelFavorites = state([])
   let modelFavoritesRevision = 0
   let providerCatalogRequest
+  let providerUpdateRequest
+  const availableProviderUpdates = state([])
+  const showProviderUpdates = derived(() => settings().enableProviderUpdateChecks && availableProviderUpdates().length > 0)
   let codexUsageRequest
   const codexUsageState = state('idle')
   const codexUsageAccounts = state([])
@@ -5300,6 +5332,25 @@ defineClientPayload({
   // probes the CLIs (installed? signed in? version?) and both pickers carry
   // the answer in their option labels, with unusable agents disabled — a
   // driver you cannot run should not be one click from a dead session.
+  async function annotateProviderUpdates(catalogUrl) {
+    providerUpdateRequest?.abort()
+    if (settingsSelection() !== 'providers' || !canChangePermissions || !settings().enableProviderUpdateChecks) {
+      availableProviderUpdates.set([])
+      return
+    }
+    const controller = new AbortController()
+    providerUpdateRequest = controller
+    const body = await fetch(catalogUrl + '&updates=1', { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null).catch(() => null)
+    if (providerUpdateRequest !== controller || controller.signal.aborted || settingsSelection() !== 'providers'
+      || !settings().enableProviderUpdateChecks) return
+    availableProviderUpdates.set((body?.updates || []).map(update => ({
+      key: update.id ?? update.kind,
+      label: (DRIVER_LABELS[update.kind] || update.kind) + (update.name ? ' · ' + update.name : ''),
+      versions: update.installed + ' → ' + update.latest,
+    })))
+  }
+
   async function annotateDriverPickers(refresh = false) {
     if (workspaceStatusPaused) return
     const workspace = Number(activeWorkspaceId) || draftProject?.id || 0
@@ -5308,6 +5359,8 @@ defineClientPayload({
     const url = `/drivers?workspace=${workspace}&profile=${Number(providerProfileId) || Number(activeProfile) || 0}${modelsQuery}${scratchQuery}${refresh === true ? '&refresh=kiro' : ''}`
     if (providerCatalogRequest?.url === url && !providerCatalogRequest.controller.signal.aborted) return
     providerCatalogRequest?.controller.abort()
+    providerUpdateRequest?.abort()
+    availableProviderUpdates.set([])
     const controller = new AbortController()
     const request = { url, controller }
     providerCatalogRequest = request
@@ -5325,6 +5378,7 @@ defineClientPayload({
       return
     }
     const { drivers, accounts = [], favorites = [] } = catalog
+    void annotateProviderUpdates(url)
     canEditProviderAccounts.set(catalog.canEditProviderAccounts === true)
     if (modelsQuery && favoritesRevision === modelFavoritesRevision) modelFavorites.set(favorites)
     const selected = agentChoice(activeDriverValue())
@@ -9621,6 +9675,9 @@ defineClientPayload({
         return true
       }
       settings.update(previous => ({ ...previous, ...event.changes }))
+      if (event.changes.enableProviderUpdateChecks !== undefined && settingsSelection() === 'providers')
+        void annotateDriverPickers()
+
       if (event.changes.snoozePresets) snoozeEditor()?.receive(event.changes.snoozePresets)
       return true
     }
