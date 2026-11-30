@@ -537,7 +537,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
 export function renderIssueActivityMarkdown(html: string, items: IssueActivityItem[], description?: string, preview?: string) {
   const bodies = new Map(items.flatMap(item => item.kind === 'comment' && item.body ? [[String(item.id), item.body]] : []))
   if (description) bodies.set('description', description)
-  if (preview) bodies.set('preview', preview)
+  if (preview?.trim()) bodies.set('preview', preview)
   return new HTMLRewriter().on('[data-issue-markdown]', { element(element) {
     const text = bodies.get(element.getAttribute('data-issue-markdown') ?? '')
     if (text) element.setInnerContent(renderPullRequestCommentMarkdown(text), { html: true })
