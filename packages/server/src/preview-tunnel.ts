@@ -5,6 +5,11 @@ import { isLoopbackHost } from './access'
 export const PREVIEW_TUNNEL_FRAME_BYTES = 64 * 1024
 export const PREVIEW_TUNNEL_QUEUE_BYTES = 256 * 1024
 
+export interface PreviewForwardInventory {
+  status: 'ready' | 'unavailable'
+  ports: { port: number, label: string }[]
+}
+
 export interface PreviewTunnelTarget {
   deviceId: string
   tokenHash?: string
@@ -19,11 +24,12 @@ interface PreviewTunnelSocket {
   close: (code?: number, reason?: string) => void
 }
 
-export function previewTunnelDestination(address: string, port: number): Pick<PreviewTunnelTarget, 'hostname' | 'port'> | undefined {
+export function previewTunnelDestination(address: string): Pick<PreviewTunnelTarget, 'hostname' | 'port'> | undefined {
   const url = URL.parse(address)
-  if (!url || url.protocol !== 'http:' || Number(url.port || '80') !== port || !isLoopbackHost(url.hostname)) return
+  if (!url || url.protocol !== 'http:' || !isLoopbackHost(url.hostname)) return
+  const port = Number(url.port || '80')
   const hostname = url.hostname.replace(/^\[|\]$/gu, '')
-  if (isIP(hostname)) return { hostname, port }
+  if (port > 0 && isIP(hostname)) return { hostname, port }
 }
 
 export class PreviewTunnels<Client extends PreviewTunnelSocket> {

@@ -12,7 +12,7 @@ import { Database } from 'bun:sqlite'
 import { Terminal } from '@harness/ansi'
 import { decode, encode, environmentDescriptorPath } from '@harness/contract'
 import { derivedId } from '@harness/engine'
-import { openPreviewForward, pairPreviewForward } from '../../../app/Support/preview-forward'
+import { listPreviewForwards, openPreviewForward, pairPreviewForward } from '../../../app/Support/preview-forward'
 import * as clientBundle from '../src/client-bundle'
 import { describeEnvironment } from '../src/environment-identity'
 import { issueWorkspace } from '../src/issue-workspace'
@@ -3493,8 +3493,14 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
     const deadline = Date.now() + 12_000
     while (!existsSync(portFile) && Date.now() < deadline) await Bun.sleep(100)
     const port = Number(readFileSync(portFile, 'utf8'))
-    const endpoint = (thread: number, target: number) => `${origin}/s/${thread}/preview-tunnel?port=${target}`
+    const tunnelRoute = (thread: number) => `${origin}/s/${thread}/preview-tunnel`
+    const endpoint = (thread: number, target: number) => `${tunnelRoute(thread)}?port=${target}`
     const headers = { authorization: `Bearer ${paired}` }
+    const inventory = (thread: number) => listPreviewForwards({ origin, sessionId: thread, token: paired })
+    expect(await inventory(sessionId)).toEqual({ status: 'ready', ports: [{ port, label: expect.any(String) }] })
+    expect(await inventory(siblingId)).toEqual({ status: 'ready', ports: [] })
+    expect((await fetch(tunnelRoute(sessionId), { headers: { cookie: `harness_token=${paired}` } })).status).toBe(403)
+    expect((await fetch(tunnelRoute(sessionId) + '?port=', { headers })).status).toBe(400)
     expect((await fetch(endpoint(sessionId, port))).status).toBe(401)
     expect((await fetch(endpoint(sessionId, port), { headers: { cookie: `harness_token=${paired}` } })).status).toBe(403)
     expect((await fetch(endpoint(sessionId, port), { headers: { ...headers, origin: 'https://outside.invalid' } })).status).toBe(403)
@@ -3518,6 +3524,7 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
     expect(await admin.until('dispatched')).toMatchObject({ id: 'forward-revoke' })
     expect(await disconnected).toBeDefined()
     expect((await fetch(endpoint(sessionId, port), { headers })).status).toBe(401)
+    await expect(inventory(sessionId)).rejects.toThrow('Pair with the Harness host')
     expect(await fetch(localOrigin).then(() => true, () => false)).toBe(false)
     await local.close()
     expect(await fetch(localOrigin).then(() => true, () => false)).toBe(false)

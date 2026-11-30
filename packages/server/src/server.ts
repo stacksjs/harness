@@ -42,7 +42,7 @@ import { trustedIssueRepositories } from './issue-repositories'
 import { ComposerAttachments } from './composer-attachments'
 import { buildClientCodec, buildNativeProbe } from './client-bundle'
 import { readPreviewServers } from './preview-servers'
-import type { PreviewTunnelTarget } from './preview-tunnel'
+import type { PreviewForwardInventory, PreviewTunnelTarget } from './preview-tunnel'
 import { PreviewTunnels, previewTunnelDestination } from './preview-tunnel'
 import { ProjectClones } from './project-clones'
 import type { ProjectScript } from './project-scripts'
@@ -3124,16 +3124,28 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const deviceId = access.authenticate(request).deviceId
         if (!deviceId) return new Response(null, { status: 401, headers })
         if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
-        const rawPort = url.searchParams.get('port') ?? ''
+        const rawPort = url.searchParams.get('port')
+        const enumerate = rawPort === null && !request.headers.has('upgrade')
         const port = Number(rawPort)
-        if (!/^\d{1,5}$/u.test(rawPort) || port < 1 || port > 65535) return new Response(null, { status: 400, headers })
+        if (!enumerate && (!rawPort || !/^\d{1,5}$/u.test(rawPort) || port < 1 || port > 65535)) return new Response(null, { status: 400, headers })
         const id = Number(previewTunnelRoute[1])
         const session = engine.current.sessions.get(id)
         if (!session || !previewScopeAvailable(session.workspaceId, id)) return new Response(null, { status: 404, headers })
         const result = await threadPreviewServers(session.workspaceId, id)
         if (access.authenticate(request).deviceId !== deviceId) return new Response(null, { status: 401, headers })
         if (!previewScopeAvailable(session.workspaceId, id)) return new Response(null, { status: 404, headers })
-        const target = result.servers.map(server => previewTunnelDestination(server.url, port)).find(Boolean)
+        if (enumerate) {
+          const ports = new Map<number, string>()
+          for (const server of result.servers) {
+            const target = previewTunnelDestination(server.url)
+            if (target && !ports.has(target.port)) ports.set(target.port, server.label)
+          }
+          return Response.json({
+            status: result.status,
+            ports: [...ports].sort(([left], [right]) => left - right).map(([port, label]) => ({ port, label })),
+          } satisfies PreviewForwardInventory, { headers })
+        }
+        const target = result.servers.map(server => previewTunnelDestination(server.url)).find(target => target?.port === port)
         if (!target) return Response.json({ error: 'This port is not a running preview for the selected thread.' }, { status: 404, headers })
         if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response(null, { status: 204, headers })
         const upgraded = srv.upgrade(request, {
