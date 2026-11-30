@@ -3251,6 +3251,16 @@ defineClientPayload({
   const activePreviewUrl = derived(() => activePreviewTab()?.history[activePreviewTab().index] || '')
   const previewDevicePresets = derived(() => browserPreviewTools()?.PREVIEW_DEVICE_PRESETS || [])
   const previewViewport = derived(() => activePreviewTab()?.viewport)
+  const previewResizeDraft = state(null)
+  const effectivePreviewViewport = derived(() => previewResizeDraft() || previewViewport())
+  let previewResize = null
+  const previewResizeHandles = [
+    { direction: 'west', label: 'Resize preview from left edge' },
+    { direction: 'east', label: 'Resize preview from right edge' },
+    { direction: 'south', label: 'Resize preview from bottom edge' },
+    { direction: 'southwest', label: 'Resize preview from bottom-left corner' },
+    { direction: 'southeast', label: 'Resize preview from bottom-right corner' },
+  ]
   const previewViewportPreset = useRef('previewViewportPresetBox')
   const previewDocuments = useRef('previewDocumentsBox')
   const previewArea = state({ width: 0, height: 0 })
@@ -3263,7 +3273,7 @@ defineClientPayload({
     const area = previewDocuments.current
     if (browserPreviewOpen() && tools && area) stopPreviewArea = tools.watchPreviewArea(area, size => previewArea.set(size))
   })
-  onDestroy(() => stopPreviewArea?.())
+  onDestroy(() => { stopPreviewArea?.(); cancelPreviewResize() })
   const previewServers = state(null)
   const previewServerRows = derived(() => previewServers()?.servers || [])
   const browserPreviewReload = useRef('browserPreviewReloadBox')
@@ -4078,6 +4088,7 @@ defineClientPayload({
   }
 
   function closeBrowserPreview(restoreFocus = true) {
+    cancelPreviewResize()
     browserPreviewOpen.set(false)
     const trigger = browserPreviewTrigger
     browserPreviewTrigger = null
@@ -4319,6 +4330,7 @@ defineClientPayload({
   }
 
   function setBrowserPreview(tabs, active) {
+    cancelPreviewResize()
     browserPreviewCaptureStatus.set('')
     previewSizeError.set('')
     storeBrowserPreview({ tabs, active })
@@ -4329,6 +4341,7 @@ defineClientPayload({
   function setPreviewViewport(viewport) {
     const id = activePreviewTab()?.id
     if (!id) return
+    cancelPreviewResize()
     browserPreviewCaptureGeneration++
     browserPreviewCapturing.set(false)
     browserPreviewCaptureStatus.set('')
@@ -4386,7 +4399,66 @@ defineClientPayload({
   }
 
   function previewFrameStyle(tab) {
-    return browserPreviewTools()?.previewViewportStyle(tab.viewport, previewArea())
+    const viewport = tab.id === activePreviewTab()?.id ? effectivePreviewViewport() : tab.viewport
+    return browserPreviewTools()?.previewViewportStyle(viewport, previewArea())
+  }
+
+  function previewHandleStyle() {
+    return browserPreviewTools()?.previewViewportStyle(effectivePreviewViewport(), previewArea(), true)
+  }
+
+  function startPreviewResize(direction, event) {
+    const viewport = previewViewport()
+    if (!viewport || event.button !== 0 || previewResize) return
+    const scale = browserPreviewTools().previewViewportScale(viewport, previewArea())
+    if (!scale) return
+    const target = event.currentTarget
+    target.setPointerCapture(event.pointerId)
+    target.focus({ preventScroll: true })
+    event.preventDefault()
+    previewResize = { direction, target, pointerId: event.pointerId, x: event.clientX, y: event.clientY, viewport, scale }
+    previewSizeError.set('')
+    // An in-flight snapshot belongs to the original viewport.
+    browserPreviewCaptureGeneration++
+    browserPreviewCapturing.set(false)
+  }
+
+  function movePreviewResize(event) {
+    const drag = previewResize
+    if (!drag || drag.pointerId !== event.pointerId) return
+    // The opposite edge moves as well because the preview stays centered.
+    const deltaX = 2 * (event.clientX - drag.x) / drag.scale
+    const deltaY = 2 * (event.clientY - drag.y) / drag.scale
+    previewResizeDraft.set(browserPreviewTools().resizePreviewFromHandle(drag.viewport, drag.direction, deltaX, deltaY))
+  }
+
+  function cancelPreviewResize(event) {
+    const drag = previewResize
+    if (!drag || (event && event.pointerId !== drag.pointerId)) return
+    previewResize = null
+    previewResizeDraft.set(null)
+    if (drag.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId)
+  }
+
+  function finishPreviewResize(event) {
+    const drag = previewResize
+    if (!drag || drag.pointerId !== event.pointerId) return
+    movePreviewResize(event)
+    const next = previewResizeDraft()
+    cancelPreviewResize(event)
+    if (next && (next.width !== drag.viewport.width || next.height !== drag.viewport.height)) setPreviewViewport(next)
+  }
+
+  function resizePreviewWithKeys(direction, event) {
+    const viewport = previewViewport()
+    if (!viewport || previewResize) return
+    const step = event.shiftKey ? 50 : 10
+    const deltaX = direction !== 'south' ? ({ ArrowLeft: -step, ArrowRight: step })[event.key] || 0 : 0
+    const deltaY = direction.startsWith('south') ? ({ ArrowUp: -step, ArrowDown: step })[event.key] || 0 : 0
+    if (!deltaX && !deltaY) return
+    event.preventDefault()
+    const next = browserPreviewTools().resizePreviewFromHandle(viewport, direction, deltaX, deltaY)
+    if (next.width !== viewport.width || next.height !== viewport.height) setPreviewViewport(next)
   }
 
   function selectPreviewTab(id) {
@@ -4474,7 +4546,7 @@ defineClientPayload({
     const tab = activePreviewTab()
     const pane = browserPreviewPane.current
     const url = activePreviewUrl()
-    if (!platform?.captureWebView || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
+    if (previewResize || !platform?.captureWebView || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
     const generation = ++browserPreviewCaptureGeneration
     const trigger = event?.currentTarget
     previewError.set('')
@@ -10180,6 +10252,11 @@ defineClientPayload({
     if (recordingKeybinding()) {
       event.preventDefault()
       captureKeybinding(event)
+      return
+    }
+    if (previewResize && event.key === 'Escape') {
+      event.preventDefault()
+      cancelPreviewResize()
       return
     }
     if (event.defaultPrevented || permissionDialog.current?.open || browserPreviewCropDialog.current?.open) return

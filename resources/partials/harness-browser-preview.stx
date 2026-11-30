@@ -49,9 +49,9 @@
       </template>
     </select>
     <div data-preview-dimension-fields role="group" aria-label="Dimensions in CSS pixels">
-      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview width" :value="previewViewport()?.width || ''" @change="changePreviewViewportDimension('width', $event)">
+      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview width" :value="effectivePreviewViewport()?.width || ''" @change="changePreviewViewportDimension('width', $event)">
       <span aria-hidden="true">×</span>
-      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview height" :value="previewViewport()?.height || ''" @change="changePreviewViewportDimension('height', $event)">
+      <input type="number" inputmode="numeric" min="240" max="3840" step="1" aria-label="Preview height" :value="effectivePreviewViewport()?.height || ''" @change="changePreviewViewportDimension('height', $event)">
     </div>
     <button type="button" @click="rotatePreviewViewport" class="harness-icon-button" aria-label="Rotate preview" title="Rotate preview">
       <span class="size-4 i-hugeicons-rotate-clockwise" aria-hidden="true"></span>
@@ -109,6 +109,13 @@
           <iframe :data-preview-frame="tab.id" :title="'Preview of ' + previewTabLabel(tab)" :data-device="Boolean(tab.viewport)" :style="previewFrameStyle(tab)" :src="tab.history[tab.index]" :hidden="activePreviewTab()?.id !== tab.id" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer"></iframe>
         </template>
       </template>
+    </template>
+    <template :if="activePreviewUrl() && browserPreviewEmbedded() && previewViewport() && Boolean(previewHandleStyle())">
+      <div data-preview-resize-handles :style="previewHandleStyle()" role="group" aria-label="Preview resize handles">
+        <template :for="handle in previewResizeHandles" :key="handle.direction">
+          <button type="button" :data-preview-resize="handle.direction" :aria-label="handle.label + '. Use arrow keys to resize.'" @pointerdown="startPreviewResize(handle.direction, $event)" @pointermove="movePreviewResize" @pointerup="finishPreviewResize" @pointercancel="cancelPreviewResize" @lostpointercapture="cancelPreviewResize" @keydown="resizePreviewWithKeys(handle.direction, $event)"></button>
+        </template>
+      </div>
     </template>
     <template :if="activePreviewUrl() && !browserPreviewEmbedded()">
       <div class="grid absolute inset-0 place-content-center px-4">

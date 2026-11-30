@@ -1462,6 +1462,22 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-preview-device-controls] button[aria-pressed="true"], [data-browser-pane] header button[aria-pressed="true"] { background: var(--workspace-hover); }
 [data-preview-documents][data-device="true"] { overflow: hidden; background: var(--workspace-navigation); }
 [data-preview-documents] iframe[data-device="true"] { position: absolute; left: 50%; top: 50%; transform-origin: center; box-shadow: 0 0 0 1px var(--workspace-line); }
+[data-preview-resize-handles] { position: absolute; z-index: 1; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+[data-preview-resize] { position: absolute; pointer-events: auto; touch-action: none; display: grid; place-items: center; color: inherit; }
+[data-preview-resize]:hover, [data-preview-resize]:focus-visible, [data-preview-resize]:active { background: var(--workspace-hover); }
+[data-preview-resize]::after { content: ""; background: currentColor; opacity: .5; border-radius: 1px; }
+[data-preview-resize="west"], [data-preview-resize="east"] { top: 0; height: 100%; width: var(--preview-resize-rail); cursor: ew-resize; }
+[data-preview-resize="west"], [data-preview-resize="southwest"] { right: 100%; }
+[data-preview-resize="east"], [data-preview-resize="southeast"] { left: 100%; }
+[data-preview-resize="west"]::after, [data-preview-resize="east"]::after { width: 2px; height: 24px; }
+[data-preview-resize="south"], [data-preview-resize="southwest"], [data-preview-resize="southeast"] { top: 100%; height: var(--preview-resize-rail); }
+[data-preview-resize="south"] { left: 0; width: 100%; cursor: ns-resize; }
+[data-preview-resize="south"]::after { width: 24px; height: 2px; }
+[data-preview-resize="southwest"], [data-preview-resize="southeast"] { width: var(--preview-resize-rail); }
+[data-preview-resize="southwest"] { cursor: nesw-resize; }
+[data-preview-resize="southeast"] { cursor: nwse-resize; }
+[data-preview-resize="southwest"]::after, [data-preview-resize="southeast"]::after { width: 12px; height: 2px; transform: rotate(-45deg); }
+[data-preview-resize="southeast"]::after { transform: rotate(45deg); }
 @media (max-width: 47.99rem) {
   [data-preview-device-controls]:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
   [data-preview-device-controls] select { grid-column: 1 / -1; }

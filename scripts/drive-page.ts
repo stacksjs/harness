@@ -4745,6 +4745,12 @@ try {
   check('device presets set the embedded CSS viewport and retain existing page state',
     await activeFrame.locator('body').evaluate(() => innerWidth === 390 && innerHeight === 844)
     && await activeFrame.getByRole('button', { name: 'Updated' }).isVisible())
+  const rightResizeHandle = browserPane.getByRole('button', { name: 'Resize preview from right edge. Use arrow keys to resize.' })
+  await rightResizeHandle.press('ArrowRight')
+  await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('[data-preview-frame]:not([hidden])')?.style.width === '400px')
+  check('the preview resize handle changes the CSS viewport with the keyboard',
+    await activeFrame.locator('body').evaluate(() => innerWidth === 400 && innerHeight === 844))
+  await browserPane.getByRole('combobox', { name: 'Device preset' }).selectOption('iphone-12-pro')
   await browserPane.getByRole('button', { name: 'Rotate preview' }).click()
   await page.waitForFunction(() => document.querySelector<HTMLIFrameElement>('[data-preview-frame]:not([hidden])')?.style.width === '844px')
   check('rotating a preview swaps its CSS viewport dimensions',

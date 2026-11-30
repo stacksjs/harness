@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewViewportStyle, recentPreviewAddresses, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -29,10 +29,23 @@ describe('workspace browser addresses', () => {
   it('keeps device pixels independent of the scaled surface and preserves a locked ratio', () => {
     const viewport = { width: 800, height: 400, aspectRatio: 2 }
     expect(previewViewportStyle(viewport, { width: 480, height: 200 }))
-      .toBe('width:800px;height:400px;transform:translate(-50%,-50%) scale(0.5)')
+      .toBe('width:800px;height:400px;transform:translate(-50%,-50%) scale(0.38)')
     expect(previewViewportStyle(undefined, { width: 480, height: 200 })).toBeNull()
     expect(resizePreviewViewport(viewport, 'height', 600)).toEqual({ width: 1200, height: 600, aspectRatio: 2 })
     expect(resizePreviewViewport(viewport, 'width', 250)).toBeUndefined()
+  })
+
+  it('keeps pointer and keyboard resizing within the same viewport limits', () => {
+    const start = { width: 800, height: 400 }
+    expect(resizePreviewFromHandle(start, 'west', -80, 200)).toEqual({ width: 880, height: 400 })
+    expect(resizePreviewFromHandle(start, 'southeast', 50, -100)).toEqual({ width: 850, height: 300 })
+    expect(resizePreviewFromHandle(start, 'south', 300, -200)).toEqual({ width: 800, height: 240 })
+    expect(resizePreviewFromHandle({ ...start, aspectRatio: 2 }, 'southeast', 20, 100))
+      .toEqual({ width: 1000, height: 500, aspectRatio: 2 })
+    expect(resizePreviewFromHandle({ width: 3840, height: 2100 }, 'south', 0, 200))
+      .toEqual({ width: 3840, height: 2160 })
+    expect(resizePreviewFromHandle({ width: 1920, height: 1080, aspectRatio: 16 / 9 }, 'east', 6000, 0))
+      .toEqual({ width: 3840, height: 2160, aspectRatio: 16 / 9 })
   })
 
   it('clips a preview capture to the visible webview and normalizes its coordinates', () => {

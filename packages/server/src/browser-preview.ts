@@ -51,10 +51,49 @@ export function resizePreviewViewport(viewport: PreviewViewport, axis: 'width' |
   return normalizePreviewViewport({ width, height, aspectRatio: ratio })
 }
 
-export function previewViewportStyle(viewport: PreviewViewport | undefined, area: Pick<PreviewViewport, 'width' | 'height'>): string | null {
-  if (!viewport || area.width <= 0 || area.height <= 0) return null
-  const scale = Math.min(1, area.width / viewport.width, area.height / viewport.height)
-  return `width:${viewport.width}px;height:${viewport.height}px;transform:translate(-50%,-50%) scale(${scale})`
+// Keep a 24 px hit area outside the rendered page on each resize edge.
+const PREVIEW_RESIZE_RAIL = 24
+
+export function previewViewportScale(viewport: PreviewViewport, area: Pick<PreviewViewport, 'width' | 'height'>): number {
+  return Math.max(0, Math.min(1, (area.width - 2 * PREVIEW_RESIZE_RAIL) / viewport.width, (area.height - 2 * PREVIEW_RESIZE_RAIL) / viewport.height))
+}
+
+export function previewViewportStyle(viewport: PreviewViewport | undefined, area: Pick<PreviewViewport, 'width' | 'height'>, handles = false): string | null {
+  if (!viewport) return null
+  const scale = previewViewportScale(viewport, area)
+  if (!scale) return null
+  return handles
+    ? `width:${viewport.width * scale}px;height:${viewport.height * scale}px;--preview-resize-rail:${PREVIEW_RESIZE_RAIL}px`
+    : `width:${viewport.width}px;height:${viewport.height}px;transform:translate(-50%,-50%) scale(${scale})`
+}
+
+export type PreviewResizeDirection = 'west' | 'east' | 'south' | 'southwest' | 'southeast'
+
+export function resizePreviewFromHandle(viewport: PreviewViewport, direction: PreviewResizeDirection, deltaX: number, deltaY: number): PreviewViewport {
+  const dx = direction.includes('west') ? -deltaX : direction.includes('east') ? deltaX : 0
+  const dy = direction.includes('south') ? deltaY : 0
+  if ((!dx && !dy) || !Number.isFinite(dx) || !Number.isFinite(dy)) return viewport
+
+  const widthFirst = Math.abs(dx) / viewport.width >= Math.abs(dy) / viewport.height
+  const ratio = viewport.aspectRatio
+  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(value)))
+  if (ratio) {
+    const axis = widthFirst ? 'width' : 'height'
+    const relative = widthFirst ? ratio : 1 / ratio
+    const min = Math.max(MIN_VIEWPORT_DIMENSION, Math.ceil(MIN_VIEWPORT_DIMENSION * relative))
+    const max = Math.min(MAX_VIEWPORT_DIMENSION, Math.floor(MAX_VIEWPORT_DIMENSION * relative), Math.floor(Math.sqrt(MAX_VIEWPORT_AREA * relative)))
+    const value = clamp(viewport[axis] + (widthFirst ? dx : dy), min, max)
+    // The other axis rounds to a whole pixel. At the area cap, one pixel can put it over budget.
+    return resizePreviewViewport(viewport, axis, value) || resizePreviewViewport(viewport, axis, value - 1) || viewport
+  }
+
+  let width = clamp(viewport.width + dx, MIN_VIEWPORT_DIMENSION, MAX_VIEWPORT_DIMENSION)
+  let height = clamp(viewport.height + dy, MIN_VIEWPORT_DIMENSION, MAX_VIEWPORT_DIMENSION)
+  if (width * height > MAX_VIEWPORT_AREA) {
+    if (widthFirst) width = Math.floor(MAX_VIEWPORT_AREA / height)
+    else height = Math.floor(MAX_VIEWPORT_AREA / width)
+  }
+  return width === viewport.width && height === viewport.height ? viewport : { width, height }
 }
 
 export function watchPreviewArea(element: HTMLElement, update: (area: Pick<PreviewViewport, 'width' | 'height'>) => void): () => void {
