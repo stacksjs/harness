@@ -4739,6 +4739,14 @@ try {
   await activeFrame.getByRole('button', { name: 'Updated' }).waitFor()
   check('a live local app can run its own frontend modules in the Browser pane', true)
   await browserPane.getByRole('button', { name: 'New browser tab' }).click()
+  const recentAddresses = browserPane.getByRole('list', { name: 'Recent preview addresses' })
+  const recentUrl = `http://${loopback}/`
+  await recentAddresses.getByRole('button', { name: recentUrl, exact: true }).waitFor()
+  await capture('workspace-browser-recent')
+  await recentAddresses.getByRole('button', { name: 'Remove recent address ' + recentUrl, exact: true }).press('Enter')
+  await recentAddresses.waitFor({ state: 'hidden' })
+  check('removing the last recent preview address restores focus to the address field',
+    await previewAddress.evaluate(input => input === document.activeElement))
   await visitPreview(`${loopback}/second`)
   await activeFrame.getByRole('heading', { name: 'Second preview page' }).waitFor()
   await browserPane.locator('[data-preview-select="1"]').click()

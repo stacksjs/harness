@@ -3237,6 +3237,14 @@ defineClientPayload({
     releaseBrowserPreviewCrop()
   })
   const storedBrowserPreview = useLocalStorage(`harness.browser-preview.v1:${activeProfile || 0}:${promptScope}`, null, { listenToStorageChanges: false })
+  const previewProjectId = activeScratchSession ? 0 : activeWorkspaceId || draftProject?.id
+  const previewHistoryScope = previewProjectId ? `project:${previewProjectId}` : promptScope
+  const storedPreviewRecents = useLocalStorage(`harness.preview-recents.v1:${activeProfile || 0}:${previewHistoryScope}`, [])
+  const previewOwnerOrigin = state('')
+  const previewRecents = derived(() => previewOwnerOrigin()
+    ? browserPreviewTools()?.recentPreviewAddresses(storedPreviewRecents(), previewOwnerOrigin()) || []
+    : [])
+  const previewRecentRows = derived(() => previewRecents().slice(0, 8))
   const browserPreview = state(null)
   const browserPreviewTabs = derived(() => browserPreview()?.tabs || [])
   const activePreviewTab = derived(() => browserPreviewTabs().find(tab => tab.id === browserPreview()?.active))
@@ -4045,8 +4053,9 @@ defineClientPayload({
     browserPreviewCaptureAvailable.set(typeof desktop()?.screenCapture?.captureWebView === 'function')
     try {
       if (!browserPreviewTools()) browserPreviewTools.set(await import(codecUrl))
+      previewOwnerOrigin.set(browserPreviewPane.current?.ownerDocument.location.origin || '')
       browserPreviewEmbedded.set(browserPreviewTools().canEmbedBrowserPreview(browserPreviewPane.current?.ownerDocument.defaultView || null))
-      if (!browserPreview()) browserPreview.set(browserPreviewTools().restoreBrowserPreview(storedBrowserPreview(), browserPreviewPane.current?.ownerDocument.location.origin))
+      if (!browserPreview()) browserPreview.set(browserPreviewTools().restoreBrowserPreview(storedBrowserPreview(), previewOwnerOrigin()))
       previewAddressDraft.set(activePreviewUrl())
     }
     catch { previewError.set('Could not load the browser pane. Close it and try again.') }
@@ -4071,7 +4080,7 @@ defineClientPayload({
       await browserPreviewTools().waitForProjectPreview(sessionId, url)
       if (!browserPreviewOpen() || activePreviewTab()?.id !== tabId || activePreviewUrl() !== address || previewAddressDraft() !== address) return
     }
-    openDiscoveredPreview({ url })
+    openListedPreview(url)
   }
 
   async function refreshProjectScripts() {
@@ -4327,22 +4336,30 @@ defineClientPayload({
 
   function openPreviewAddress() {
     const tab = activePreviewTab()
-    const origin = browserPreviewPane.current?.ownerDocument.location.origin
+    const origin = previewOwnerOrigin()
     if (!tab || !origin || !browserPreviewTools()) return
     const result = browserPreviewTools().previewAddress(previewAddressDraft(), origin)
     if (result.error) { previewError.set(result.error); return }
     browserPreviewAddress.current?.blur()
+    storedPreviewRecents.set(browserPreviewTools().recentPreviewAddresses([result.url, ...previewRecents()], origin))
     if (result.url === activePreviewUrl()) { reloadBrowserPreview(); return }
     const next = browserPreviewTools().navigatePreviewTab(tab, result.url)
     setBrowserPreview(browserPreviewTabs().map(entry => entry.id === tab.id ? next : entry), tab.id)
   }
 
-  function openDiscoveredPreview(server) {
-    previewAddressDraft.set(server.url)
+  function openListedPreview(url) {
+    previewAddressDraft.set(url)
     openPreviewAddress()
     void nextTick(() => {
       if (activePreviewUrl()) (browserPreviewEmbedded() ? browserPreviewReload.current : browserPreviewExternal.current)?.focus()
     })
+  }
+
+  function removePreviewRecent(url, event) {
+    const row = event.currentTarget.parentElement
+    const neighbor = row?.nextElementSibling || row?.previousElementSibling
+    storedPreviewRecents.set(previewRecents().filter(address => address !== url))
+    void nextTick(() => (neighbor?.lastElementChild || browserPreviewAddress.current)?.focus())
   }
 
   function previewServerAddress(server) {
@@ -10305,7 +10322,7 @@ defineClientPayload({
     event.preventDefault()
     await showBrowserPreview(event, false)
     if (!browserPreviewTools() || !browserPreviewOpen()) return
-    openDiscoveredPreview({ url })
+    openListedPreview(url)
   }
 
   async function launchTerminalEditor(target, signal, terminalHost) {

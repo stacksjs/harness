@@ -54,6 +54,18 @@ export function previewAddress(input: string, owner: string): { url: string } | 
   catch { return { error: 'Enter a valid website address.' } }
 }
 
+export function recentPreviewAddresses(value: unknown, owner: string): string[] {
+  if (!Array.isArray(value)) return []
+  const addresses = new Set<string>()
+  for (const input of value) {
+    if (typeof input !== 'string' || input.length > 2048) continue
+    const address = previewAddress(input, owner)
+    if ('url' in address && address.url.length <= 2048) addresses.add(address.url)
+    if (addresses.size === 50) break
+  }
+  return [...addresses]
+}
+
 export function terminalPreviewAddress(address: string, owner: string): string | null {
   const result = previewAddress(address, owner)
   return 'url' in result && loopback(new URL(result.url).hostname) ? result.url : null

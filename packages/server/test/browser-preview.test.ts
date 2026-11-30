@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, clipPreviewCrop, navigatePreviewTab, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, clipPreviewCrop, navigatePreviewTab, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, recentPreviewAddresses, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -27,6 +27,22 @@ describe('workspace browser addresses', () => {
       .toEqual({ x: 1190, y: 0, width: 10, height: 200 })
     expect(clipPreviewCrop({ x: -50, y: -40, width: 10, height: 20 }, 1200, 800)).toBeNull()
     expect(clipPreviewCrop({ x: Number.NaN, y: 0, width: 20, height: 20 }, 1200, 800)).toBeNull()
+  })
+
+  it('keeps recent preview addresses unique, bounded, and valid for this host', () => {
+    const persisted = [
+      'https://example.com/issues?q=open', 'http://localhost:3973/s/1',
+      'https://example.com', 'https://example.com/', 'javascript:alert(1)', 19,
+      ...Array.from({ length: 60 }, (_, index) => `https://example.org/${index}`),
+    ]
+    const restored = recentPreviewAddresses(persisted, local)
+    expect(restored.slice(0, 4)).toEqual([
+      'https://example.com/issues?q=open', 'https://example.com/', 'https://example.org/0', 'https://example.org/1',
+    ])
+    expect(restored).toHaveLength(50)
+    expect(recentPreviewAddresses(['https://example.org/5', ...restored], local)[0]).toBe('https://example.org/5')
+    expect(recentPreviewAddresses(['http://localhost:3000'], 'https://desk.example.org')).toEqual([])
+    expect(recentPreviewAddresses({ url: 'https://example.com' }, local)).toEqual([])
   })
 
   it('uses HTTP for bare loopback addresses and HTTPS for web addresses', () => {
