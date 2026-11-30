@@ -803,7 +803,7 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-issue-metadata-message] { font-size: 13px; margin-block: 8px; }
 @media (max-width: 767px) {
   [data-issue-metadata-editor] input[type=search] { min-block-size: 44px; font-size: 16px; }
-  #issue-status [data-issue-filter-choices] label { min-height: 44px; }
+  [data-issue-metadata-editor] [data-issue-filter-choices] label:not([hidden]) { min-block-size: 44px; }
 }
 [data-issue-meta], [data-issue-actions], [data-issue-pages] { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 [data-issue-actions], [data-issue-pages] { margin-block: 14px; }

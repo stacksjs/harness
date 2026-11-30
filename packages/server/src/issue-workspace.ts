@@ -17,7 +17,7 @@ import type { IssueRepository } from './issue-repositories'
 import { issueReferenceForSelection, mergeIssueRepositories, trustedIssueProjects, trustedIssueRepositories } from './issue-repositories'
 import { issueCreationMarker } from './issue-creation-marker'
 import { issueActivityCursor, readIssueActivity } from './issue-activity'
-import { hostedStatusEditor, issueMetadataKind, readForgejoTriageEditor, readGitLabTriageEditor, readIssueMetadata } from './issue-metadata'
+import { hostedStatusEditor, issueMetadataKind, readAzureTriageEditor, readForgejoTriageEditor, readGitLabTriageEditor, readIssueMetadata } from './issue-metadata'
 import { createIssueTextDraft, issueTextField, issueTextLimits } from './issue-text'
 import { newThreadLink, parsePullRequest } from './prompt-links'
 import { readFilterViewer, readRepositoryFilterChoices } from './pull-request-list-filters'
@@ -300,7 +300,8 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     ? readGitLabIssueText(selection, number, signal).catch(() => null) : null
   const triageRead = number && !metadataSubmission && (editMetadata === 'labels' || editMetadata === 'assignees')
     ? selection?.tracker === 'gitlab' ? readGitLabTriageEditor(selection, number, signal, editMetadata).catch(() => null)
-      : selection?.tracker === 'forgejo' ? readForgejoTriageEditor(selection, number, signal, editMetadata).catch(() => null) : null
+      : selection?.tracker === 'forgejo' ? readForgejoTriageEditor(selection, number, signal, editMetadata).catch(() => null)
+        : selection?.tracker === 'azure-devops' && editMetadata === 'labels' ? readAzureTriageEditor(selection, number, signal).catch(() => null) : null
     : null
   const targets = [...includedRepositories].flatMap(([key, repo]) =>
     !hidden.has(key) && (!repository || key === repository.key) ? [repo] : [])
@@ -471,6 +472,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     listSelectionFields: selected ? [...savedViewDetail, ['selectionProfile', String(profile)]] : [],
     linkedThreads, threadChoices, pullRequests: [...pullRequests.values(), ...(selected?.relatedRequests ?? [])],
     relatedRequestsIncomplete: selected?.tracker === 'forgejo' && selected.relatedRequestsIncomplete,
+    canEditAzureLabels: selected?.tracker === 'azure-devops' && selected.canEditLabels,
     canEditMetadata: Boolean(selected && (metadata?.canEdit || hostedAuthority?.canTriage)),
     metadataEditor: selected && !statusEdit ? metadataEditor : null,
     metadataDraft: selected && !statusEdit ? metadataSubmission?.draft : null,

@@ -528,6 +528,79 @@ export async function azureDevOpsIssueStatusWriter(repository: AzureDevOpsIssueR
   return account && workItem && azureStatusAuthority(repository, account, workItem, signal, false)
 }
 
+const labelsField = 'System.Tags'
+
+function azureLabel(value: unknown) {
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (!name || name.length > 255 || /[;\p{Cc}]/u.test(name)) return null
+  const key = createHash('sha256').update(name.toLowerCase()).digest('hex')
+  return { key, name, description: '' }
+}
+
+async function azureLabelAuthority(workItem: AzureWorkItemAuthority) {
+  const value = workItem.fields[labelsField]
+  if (value != null && typeof value !== 'string') return null
+  const source = value ?? ''
+  const labels = source.split(';').map(name => name.trim()).filter(Boolean).map(azureLabel)
+  if (labels.length > 150 || labels.some(label => !label)) return null
+  const applied = [...new Map(labels.flatMap(label => label ? [[label.key, label]] : [])).values()]
+  const triageScope = createHash('sha256').update(JSON.stringify(['azure-issue-labels', ...workItem.identity])).digest('hex')
+  const canTriage = (await workItem.patch(labelsField, source, true).catch(() => null))?.ok === true
+  return { applied, triageScope, canTriage, multipleAssignees: null }
+}
+
+export async function azureDevOpsIssueLabelWriter(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
+  const account = await azureIssueAccount(repository, signal)
+  if (!account) return null
+  const readItem = async () => {
+    const item = await azureWorkItemAuthority(repository, number, account)
+    const authority = item && await azureLabelAuthority(item)
+    return item && authority ? { item, authority } : null
+  }
+  const initial = await readItem()
+  if (!initial) return null
+  let current = initial
+  const route = '/' + encodeURIComponent(repository.project) + '/_apis/wit/tags?api-version=7.1'
+  const fetchCatalog = async () => {
+    const response = await account.request(route)
+    if (!response.ok) return null
+    const body = await response.json() as unknown
+    const entries = record(body)?.value ?? (Array.isArray(body) ? record(body[0])?.value ?? body : null)
+    if (!Array.isArray(entries)) return null
+    const choices = new Map<string, NonNullable<ReturnType<typeof azureLabel>>>()
+    for (const entry of entries) {
+      const tag = azureLabel(record(entry)?.name)
+      if (tag && !choices.has(tag.key)) choices.set(tag.key, tag)
+    }
+    return [...choices.values()].sort((left, right) => left.name.localeCompare(right.name))
+  }
+  let catalog: ReturnType<typeof fetchCatalog> | undefined
+  return {
+    authority: initial.authority,
+    async read() {
+      const updated = await readItem()
+      if (updated) current = updated
+      return updated?.authority ?? null
+    },
+    async search(query: string) {
+      const tags = await (catalog ??= fetchCatalog())
+      if (!tags) return null
+      const term = query.toLowerCase()
+      const choices = tags.filter(tag => tag.name.toLowerCase().includes(term))
+      const exact = choices.findIndex(tag => tag.name.toLowerCase() === term)
+      if (exact > 0) choices.unshift(...choices.splice(exact, 1))
+      return { choices: choices.slice(0, 50), more: choices.length > 50 }
+    },
+    async write(target: { key: string, name: string }[]) {
+      const existing = new Map(current.authority.applied.map(tag => [tag.key, tag.name]))
+      const result = await current.item.write(labelsField, target.map(tag => existing.get(tag.key) ?? tag.name).join('; '))
+      if (result === 'updated') return 'acknowledged' as const
+      if (result === 'pending') return 'ambiguous' as const
+      return result === 'stale' ? 'changed' as const : result
+    },
+  }
+}
+
 export async function azureDevOpsIssueTextWriter(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
   const account = await azureIssueAccount(repository, signal)
   const workItem = account && await azureWorkItemAuthority(repository, number, account)
@@ -557,11 +630,12 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
     accountRead.then(async (account) => {
       if (!account) return null
       const workItem = await azureWorkItemAuthority(repository, number, account).catch(() => null)
-      const [authority, statusAuthority] = workItem ? await Promise.all([
+      const [authority, statusAuthority, labelAuthority] = workItem ? await Promise.all([
         azureTextAuthority(workItem, true).catch(() => null),
         azureStatusAuthority(repository, account, workItem, signal, true).catch(() => null),
-      ]) : [null, null]
-      return { viewer: account.viewer, authority, statusAuthority }
+        azureLabelAuthority(workItem).catch(() => null),
+      ]) : [null, null, null]
+      return { viewer: account.viewer, authority, statusAuthority, labelAuthority }
     }).catch(() => null),
   ])
   signal.throwIfAborted()
@@ -582,6 +656,8 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
     state: account?.statusAuthority?.state ?? issue.state,
     status: account?.statusAuthority?.status.current ?? issue.status,
     statusAuthority: account?.statusAuthority ?? null,
+    canEditLabels: account?.labelAuthority?.canTriage === true,
+    labels: account?.labelAuthority?.applied.map(tag => ({ name: tag.name, description: '', color: '' })) ?? issue.labels,
     description: htmlBody ? azureText(body, 65_536) : body.slice(0, 65_536),
     editableText: authority?.canEditText ? { ...authority.text, scope: authority.scope } : null,
     htmlBody,

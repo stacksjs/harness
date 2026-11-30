@@ -124,6 +124,11 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
       if (address.searchParams.get('api-version') !== '7.1-preview.1') return new Response(null, { status: 400 })
       return Response.json({ authorizedUser: { id: viewer, isActive: Boolean(viewer) } })
     }
+    if (address.pathname === '/atlas/Field%20Notes/_apis/wit/tags') {
+      if (address.searchParams.get('api-version') !== '7.1') return new Response(null, { status: 400 })
+      return Response.json({ value: ['Mobile', 'Offline', 'Field Review', 'Release Notes', 'field review',
+        ...Array.from({ length: 51 }, (_, index) => 'Catalog ' + index)].map(name => ({ name })) })
+    }
     if (address.pathname === '/atlas/Field%20Notes/_apis/wit/workitemtypes/Bug/states'
       || address.pathname === '/atlas/Field%20Notes/_apis/wit/workitemtypes/Issue/states') {
       if (address.searchParams.get('api-version') !== '7.1') return new Response(null, { status: 400 })
@@ -138,7 +143,7 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
       if (address.searchParams.get('api-version') !== '7.1') return new Response(null, { status: 400 })
       const current = existsSync(fixture.itemState) ? JSON.parse(readFileSync(fixture.itemState, 'utf8')) : {
         rev: 100, id: 42, fields: { 'System.Title': 'Restore field notes', 'System.TeamProject': 'Field Notes',
-          'System.WorkItemType': 'Issue', 'System.State': 'Doing', 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>' },
+          'System.WorkItemType': 'Issue', 'System.State': 'Doing', 'System.Tags': 'Mobile; Offline', 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>' },
       }
       if (init?.method !== 'PATCH') {
         if (existsSync(fixture.itemResponseFailure)) {
@@ -150,7 +155,7 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
       if (existsSync(fixture.itemDenied)) return new Response(null, { status: 403 })
       if (new Headers(init.headers).get('content-type') !== 'application/json-patch+json') return new Response(null, { status: 400 })
       const [guard, update, ...extra] = JSON.parse(String(init.body))
-      const allowed = ['/fields/System.Title', '/fields/System.Description', '/fields/Microsoft.VSTS.TCM.ReproSteps', '/fields/System.State']
+      const allowed = ['/fields/System.Title', '/fields/System.Description', '/fields/Microsoft.VSTS.TCM.ReproSteps', '/fields/System.State', '/fields/System.Tags']
       if (extra.length || guard.op !== 'test' || guard.path !== '/rev' || update.op !== 'add' || !allowed.includes(update.path))
         return new Response(null, { status: 400 })
       if (update.path === '/fields/System.State') {
