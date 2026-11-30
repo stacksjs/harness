@@ -13,6 +13,7 @@ import { Terminal } from '@harness/ansi'
 import { decode, encode, environmentDescriptorPath } from '@harness/contract'
 import { derivedId } from '@harness/engine'
 import { listPreviewForwards, openPreviewForward, pairPreviewForward } from '../../../app/Support/preview-forward'
+import { openDesktopSshRoute } from '../../../app/Support/desktop-ssh-route'
 import * as clientBundle from '../src/client-bundle'
 import { describeEnvironment } from '../src/environment-identity'
 import { issueWorkspace } from '../src/issue-workspace'
@@ -3452,16 +3453,18 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
   const databasePath = join(dir, 'preview-forward.sqlite')
   prepareDatabase(databasePath)
   const remote = await serve({ port: 0, remote: true, databasePath, localTokenPath: join(dir, 'preview-forward-token') })
+  const desktop = await openDesktopSshRoute()
   const external = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('Unrelated listener') })
   let admin: TestClient | undefined
   let local: Awaited<ReturnType<typeof openPreviewForward>> | undefined
   let hotReload: WebSocket | undefined
   try {
     const origin = `http://127.0.0.1:${remote.server.port}`
+    desktop.setTunnel(origin)
     const token = remote.access!.localToken
     const code = await fetch(origin + '/pair/new', { method: 'POST', headers: { authorization: `Bearer ${token}` } })
       .then(response => response.json()).then(result => result.code)
-    const paired = await pairPreviewForward(origin, code)
+    const paired = await pairPreviewForward(desktop.origin, code)
     const deviceId = [...remote.engine.current.devices.keys()][0]!
     const workspaceId = derivedId('forward-project')
     const sessionId = derivedId('forward-thread')
@@ -3506,6 +3509,27 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
     expect((await fetch(endpoint(sessionId, port), { headers: { ...headers, origin: 'https://outside.invalid' } })).status).toBe(403)
     expect((await fetch(endpoint(siblingId, port), { headers })).status).toBe(404)
     expect((await fetch(endpoint(sessionId, external.port), { headers })).status).toBe(404)
+    const desktopUrl = `${desktop.origin}/__harness/preview-forwards?session=${sessionId}`
+    const desktopHeaders = { 'x-harness-desktop-preview': '1', cookie: `harness_token=${paired}`, origin: desktop.origin }
+    const managed = (method: string) => fetch(desktopUrl + '&port=' + port, { method, headers: desktopHeaders })
+    expect((await fetch(desktopUrl, { headers: { ...desktopHeaders, origin: 'https://outside.invalid' } })).status).toBe(403)
+    expect((await fetch(desktopUrl)).status).toBe(403)
+    const started = await managed('POST')
+    expect(started.status).toBe(201)
+    const forwarded = await started.json() as { url: string }
+    const managedOrigin = 'http://127.0.0.1:' + new URL(forwarded.url).port
+    expect(await (await fetch(managedOrigin)).text()).toBe('Dev service from the paired thread')
+    expect(await (await managed('GET')).json()).toMatchObject({ ports: [{ port, url: forwarded.url }] })
+    const otherDevice = await pairPreviewForward(desktop.origin, remote.access!.openPairing().code)
+    const otherHeaders = { ...desktopHeaders, cookie: `harness_token=${otherDevice}` }
+    expect(await (await fetch(desktopUrl, { headers: otherHeaders })).json()).toMatchObject({ ports: [{ port, url: null }] })
+    expect((await fetch(desktopUrl + '&port=' + port, { method: 'DELETE', headers: otherHeaders })).status).toBe(204)
+    expect(await (await fetch(managedOrigin)).text()).toBe('Dev service from the paired thread')
+    expect((await managed('DELETE')).status).toBe(204)
+    expect(await fetch(managedOrigin).then(() => true, () => false)).toBe(false)
+    const reconnected = await (await managed('POST')).json() as { url: string }
+    desktop.setTunnel()
+    expect(await fetch('http://127.0.0.1:' + new URL(reconnected.url).port).then(() => true, () => false)).toBe(false)
     local = await openPreviewForward({ origin, sessionId, port, token: paired })
     expect(new URL(local.url).hostname.endsWith('.localhost')).toBe(true)
     const localOrigin = `http://127.0.0.1:${local.port}`
@@ -3531,6 +3555,7 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
   }
   finally {
     await local?.close()
+    await desktop.close()
     hotReload?.close()
     admin?.close()
     external.stop(true)
