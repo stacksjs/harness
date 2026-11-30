@@ -6,7 +6,7 @@ import { Database } from 'bun:sqlite'
 import { chromium, webkit } from 'playwright-core'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/server'
-import { fixtureAzureCli } from '../packages/server/test/fixtures/azure-cli'
+import { fixtureAzureCli, fixtureAzureCommentRequests } from '../packages/server/test/fixtures/azure-cli'
 import { fixtureGitHubCli } from '../packages/server/test/fixtures/github-cli'
 
 const fixture = mkdtempSync(join(tmpdir(), 'harness-azure-issues-'))
@@ -35,7 +35,9 @@ const state = JSON.parse(readFileSync(github.state, 'utf8'))
 state.issues = { 'fixture/notes': [{ number: 11, title: 'GitHub note', state: 'open', html_url: 'https://github.com/fixture/notes/issues/11',
   user: { login: 'fixture-user' }, created_at: '2026-11-13T00:00:00Z', updated_at: '2026-11-15T00:00:00Z' }] }
 writeFileSync(github.state, JSON.stringify(state))
-const { azureFailure, historyFailure } = fixtureAzureCli(github.bin, fixture)
+const azure = fixtureAzureCli(github.bin, fixture)
+const { azureFailure, historyFailure, commentState, commentResponseFailure, commentDenied, viewerState } = azure
+const restoreAzure = fixtureAzureCommentRequests(azure, process.env.HARNESS_BROWSER === 'webkit')
 process.env.PATH = [github.bin, previousPath].join(delimiter)
 const startHost = (port = 0) => serve({ port, databasePath, resolveDriver: kind => ({
   kind,
@@ -97,6 +99,7 @@ try {
   const currentComment = page.getByText('Latest board note.', { exact: true })
   await currentComment.evaluate(element => element.setAttribute('data-test-still-mounted', 'true'))
   await page.route('**/issues/activity?*', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.setViewportSize({ width: 390, height: 844 })
   await older.focus()
   await older.press('Enter')
   await page.getByText('Could not load older comments. Try again.').waitFor()
@@ -111,13 +114,61 @@ try {
   assert.equal(await page.getByText('changed status to Doing').count(), 1)
   assert.ok(await older.isHidden())
   assert.match(await page.evaluate(() => document.activeElement?.textContent ?? ''), /Earlier board note\./u)
-  assert.equal(await page.getByRole('button', { name: 'Post comment' }).count(), 0)
+  assert.ok(await activity.first().evaluate(element => {
+    const bottom = element.getBoundingClientRect().bottom
+    const composer = document.querySelector('[data-issue-comment-composer]')!.getBoundingClientRect()
+    return bottom <= Math.min(innerHeight, composer.top)
+  }))
+  const composer = page.getByRole('form', { name: 'Issue comment' })
+  const post = composer.getByRole('button', { name: 'Post comment' })
+  const draft = composer.getByRole('textbox', { name: 'Add a comment' })
+  assert.ok(await post.isEnabled())
   for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]]) {
     await page.setViewportSize({ width, height })
     assert.ok(await view.isVisible())
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     if (destination) await page.screenshot({ path: join(destination, 'azure-issue-' + width + 'x' + height + '.png') })
   }
+  await draft.fill('Keep this comment if Azure denies the request.')
+  writeFileSync(commentDenied, '')
+  await post.click()
+  await composer.getByText('This Azure DevOps account cannot comment on this issue.').waitFor()
+  assert.equal(await draft.inputValue(), 'Keep this comment if Azure denies the request.')
+  rmSync(commentDenied)
+  await draft.fill('A **durable** note with `<angle brackets>`.')
+  writeFileSync(commentResponseFailure, '')
+  await post.click()
+  const reconcile = composer.getByRole('button', { name: 'Check Azure DevOps' })
+  await reconcile.waitFor()
+  assert.equal(await draft.inputValue(), 'A **durable** note with `<angle brackets>`.')
+  assert.equal(JSON.parse(readFileSync(commentState, 'utf8')).length, 1)
+  if (destination) await page.screenshot({ path: join(destination, 'azure-comment-pending.png') })
+  rmSync(commentResponseFailure)
+  const port = host.server.port
+  host.stop()
+  host = await startHost(port)
+  await reconcile.click()
+  const saved = page.locator('#issue-comment-3')
+  await saved.getByText('durable', { exact: true }).waitFor()
+  assert.equal(await saved.locator('code').innerText(), '<angle brackets>')
+  assert.match(page.url(), /#issue-comment-3$/u)
+  await page.getByText('Comment posted to Azure DevOps.').waitFor()
+  assert.equal(JSON.parse(readFileSync(commentState, 'utf8')).length, 1)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  if (destination) await page.screenshot({ path: join(destination, 'azure-comment-confirmed.png') })
+
+  await draft.fill('Keep this draft for the original account.')
+  writeFileSync(viewerState, '89001234-abcd-1111-aaaa-123456789001')
+  await post.click()
+  await composer.getByText('The issue, project, account, or submitted comment changed.', { exact: false }).waitFor()
+  assert.equal(await draft.inputValue(), 'Keep this draft for the original account.')
+  assert.equal(JSON.parse(readFileSync(commentState, 'utf8')).length, 1)
+  writeFileSync(viewerState, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+  await page.goto(originalAddress)
+  await page.getByText('Sign in to Azure DevOps on this host to comment.').waitFor()
+  assert.equal(await post.count(), 0)
+  rmSync(viewerState)
+  await page.goto(originalAddress)
   await page.getByRole('link', { name: 'Open as draft' }).click()
   await page.getByRole('button', { name: 'Open project draft' }).click()
   assert.equal(host.engine.current.sessions.size, 0)
@@ -128,7 +179,6 @@ try {
   assert.ok([derivedId('Azure notes'), derivedId('Azure mirror')].includes(session.workspaceId))
   const links = [{ tracker: 'azure-devops', host: 'dev.azure.com', repository: 'atlas/field notes', number: 42 }]
   assert.deepEqual(session.linkedIssues, links)
-  const port = host.server.port
   host.stop()
   host = await startHost(port)
   assert.deepEqual(host.engine.current.sessions.get(session.id)?.linkedIssues, links)
@@ -144,11 +194,12 @@ try {
   await page.getByText('GitHub note', { exact: true }).waitFor()
   await page.getByText('Check the host CLI sign-in and project access.', { exact: false }).waitFor()
   assert.deepEqual(errors, [])
-  console.log(engine.name() + ' ' + colorScheme + ': Azure Boards list, detail, comments, draft and restart passed')
+  console.log(engine.name() + ' ' + colorScheme + ': Azure Boards list, detail, comment posting and recovery across restart, and linked draft passed')
 }
 finally {
   host.stop()
   await browser.close()
   process.env.PATH = previousPath
+  restoreAzure()
   rmSync(fixture, { recursive: true, force: true })
 }

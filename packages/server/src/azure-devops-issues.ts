@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,11 +17,12 @@ const fields = [
 ]
 const dates = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 let markdown: InstanceType<typeof MarkdownIt> | undefined
+const guid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu
 const wiqlLiteral = (value: string) => "'" + value.replaceAll("'", "''") + "'"
 
 type RawItem = { id?: unknown, fields?: Record<string, unknown> }
 type TimedActivity = IssueActivityItem & { at: number }
-type Comment = { id?: number, workItemId?: number, text?: string, createdDate?: string, createdBy?: unknown, isDeleted?: boolean }
+type Comment = { id?: number, workItemId?: number, text?: string, format?: string, createdDate?: string, createdBy?: unknown, isDeleted?: boolean }
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' ? value as Record<string, unknown> : null
@@ -181,7 +183,6 @@ function azureText(source: unknown, limit: number) {
 }
 
 async function relatedPullRequests(repository: AzureDevOpsIssueRepository, relations: unknown, signal: AbortSignal) {
-  const guid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu
   const targets = new Map<number, { project: string, repository: string }>()
   for (const relation of Array.isArray(relations) ? relations : []) {
     const artifact = record(relation)
@@ -301,27 +302,112 @@ async function readWorkItem(repository: AzureDevOpsIssueRepository, number: numb
   return { fields, relations: item.relations }
 }
 
-async function readDiscussion(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
-  const window = /^az-(\d{1,15}):(.+)$/u.exec(cursor)
-  const continuation = window?.[2] ?? cursor
-  const upper = window ? Number(window[1]) : 0
+async function commentPage(repository: AzureDevOpsIssueRepository, number: number, continuation: string, signal: AbortSignal) {
   const result = await invoke(repository, signal, 'comments', {
     version: '7.1-preview',
     route: ['workItemId=' + number],
     query: ['$top=20', 'order=desc', 'api-version=7.1-preview.4', ...(continuation ? ['continuationToken=' + continuation] : [])],
   })
+  return parseCommentPage(result, number, continuation)
+}
+
+function parseCommentPage(result: Record<string, unknown> | null, number: number, continuation: string) {
   const entries = result?.comments
   const available = Array.isArray(entries) || (result !== null && (entries === null || result.count === 0))
-  const items = Array.isArray(entries) ? (entries as Comment[]).slice(0, 20).flatMap((comment): TimedActivity[] => {
-    if (!comment || comment.isDeleted || !positive(comment.id) || comment.workItemId !== number || typeof comment.text !== 'string') return []
-    const at = time(comment.createdDate)
-    return [{ kind: 'comment', id: comment.id, at, dateLabel: dateLabel(at),
-      author: identity(comment.createdBy, 'displayName'), body: azureText(comment.text, 32_768) }]
-  }).reverse() : []
+  const comments = Array.isArray(entries) ? (entries as Comment[]).slice(0, 20).filter(
+    (comment): comment is Comment & { id: number, text: string } =>
+      Boolean(comment && !comment.isDeleted && positive(comment.id) && comment.workItemId === number && typeof comment.text === 'string'),
+  ) : []
   const token = result?.continuationToken
   const more = typeof token === 'string' && /^[A-Za-z0-9_+/=:-]{1,1000}$/u.test(token) && token !== continuation ? token : ''
+  return { comments, available, more }
+}
+
+async function readDiscussion(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
+  const window = /^az-(\d{1,15}):(.+)$/u.exec(cursor)
+  const { comments, available, more } = await commentPage(repository, number, window?.[2] ?? cursor, signal)
+  const upper = window ? Number(window[1]) : 0
+  const items = comments.map((comment): TimedActivity => {
+    const at = time(comment.createdDate)
+    const body = comment.format === 'markdown'
+      ? comment.text.slice(0, 32_768).replace(/^<!-- harness:issue-comment:[a-f0-9-]{36} -->\r?\n\r?\n/u, '')
+      : azureText(comment.text, 32_768)
+    return { kind: 'comment', id: comment.id, at, dateLabel: dateLabel(at),
+      author: identity(comment.createdBy, 'displayName'), body }
+  }).reverse()
   const oldest = items.reduce((earliest, item) => item.at && (!earliest || item.at < earliest) ? item.at : earliest, 0)
   return { items, available, upper, lower: more ? oldest : 0, older: more ? 'az-' + oldest + ':' + more : '' }
+}
+
+async function azureCommentAccount(repository: AzureDevOpsIssueRepository, signal: AbortSignal) {
+  // Keep identity, write and recovery requests on one credential. Azure CLI's
+  // DevOps extension can't discover the organization connectionData endpoint.
+  const pat = process.env.AZURE_DEVOPS_EXT_PAT
+  const token = pat ? null : (await runAzure(repository, signal, ['account', 'get-access-token',
+    '--resource', '499b84ac-1321-427f-aa17-267ca6975798', '--query', '{accessToken:accessToken}']))?.accessToken
+  if (!pat && (typeof token !== 'string' || !token)) return null
+  const authorization = pat ? 'Basic ' + Buffer.from(':' + pat).toString('base64') : 'Bearer ' + token
+  const organization = 'https://dev.azure.com/' + repository.organization
+  const request = (route: string, body?: object) => fetch(organization + route, {
+    method: body ? 'POST' : 'GET',
+    headers: { authorization, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: 'error',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  })
+  const response = await request('/_apis/connectionData?api-version=7.1-preview.1')
+  const viewer = response.ok ? record(record(await response.json())?.authorizedUser) : null
+  const id = viewer?.id
+  if (typeof id !== 'string' || !guid.test(id) || viewer?.isActive !== true) return null
+  const account = id.toLowerCase()
+  // Azure reports an active Anonymous identity for unauthenticated public requests.
+  if (account === 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' || account === '00000000-0000-0000-0000-000000000000') return null
+  return { viewer: account, request }
+}
+
+function azureCommentScope(repository: AzureDevOpsIssueRepository, number: number, viewer: string) {
+  return viewer ? createHash('sha256').update(JSON.stringify([
+    'azure-issue-comment', repository.workspace.profileId, repository.workspace.id, repository.path, repository.key, number, viewer,
+  ])).digest('hex') : ''
+}
+
+export async function azureDevOpsIssueCommentWriter(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
+  const [account] = await Promise.all([azureCommentAccount(repository, signal), readWorkItem(repository, number, signal)])
+  if (!account) return null
+  const { viewer, request } = account
+  const scope = azureCommentScope(repository, number, viewer)
+  const endpoint = '/' + encodeURIComponent(repository.project) + '/_apis/wit/workItems/' + number + '/comments?'
+  const version = 'api-version=7.1-preview.4'
+  const matches = (comment: Comment | null, body: string) => comment && !comment.isDeleted && comment.workItemId === number
+    && typeof comment.text === 'string' && comment.text.replace(/\r\n?/gu, '\n') === body
+    && String(record(comment.createdBy)?.id ?? '').toLowerCase() === viewer && positive(comment.id) ? comment.id : null
+  return {
+    scope, blocked: '',
+    async post(body: string) {
+      const response = await request(endpoint + version + '&format=markdown', { text: body }).catch(() => null)
+      if (response?.status === 401 || response?.status === 403) return 'denied' as const
+      if (response?.status === 400 || response?.status === 422) return 'refused' as const
+      if (!response?.ok) return null
+      const comment = await response.json().catch(() => null) as Comment | null
+      return matches(comment, body)
+    },
+    async find(body: string, trusted: () => boolean) {
+      let cursor = ''
+      for (let page = 0; page < 4 && trusted(); page++) {
+        const query = new URLSearchParams({ '$top': '20', 'order': 'desc' })
+        if (cursor) query.set('continuationToken', cursor)
+        const response = await request(endpoint + version + '&' + query)
+        if (!response.ok || !trusted()) break
+        const { comments, more } = parseCommentPage(record(await response.json()), number, cursor)
+        if (!trusted()) break
+        const match = comments.find(comment => matches(comment, body))
+        if (match) return match.id
+        if (!more) break
+        cursor = more
+      }
+      return null
+    },
+  }
 }
 
 export async function readAzureDevOpsOlderComments(repository: AzureDevOpsIssueRepository, number: number, cursor: string, signal: AbortSignal) {
@@ -339,10 +425,11 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
   const closed = new Set(states.map(state => state.toLowerCase()))
   const issue = issueRow(repository, { id: number, fields: item.fields }, closed)
   if (!issue) throw new RepositoryPullRequestError('Azure DevOps did not return a readable work item.')
-  const [discussion, relatedRequests, history] = await Promise.all([
+  const [discussion, relatedRequests, history, viewer] = await Promise.all([
     readDiscussion(repository, number, cursor, signal).catch(() => null),
     relatedPullRequests(repository, item.relations, signal),
     readRevisionHistory(repository, number, closed, signal),
+    azureCommentAccount(repository, signal).catch(() => null),
   ])
   signal.throwIfAborted()
   // The live timeline starts with all saved revisions. Direct links to older
@@ -361,6 +448,7 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
     activityDegraded: history.incomplete || !discussion?.available,
     activityLimited: history.limited,
     commentTotal: positive(commentCount) ? commentCount : discussion?.items.length ?? 0,
+    commentScope: azureCommentScope(repository, number, viewer?.viewer ?? ''),
     commentPage: 0,
     moreComments: false,
     olderActivity: discussion?.older ?? '',

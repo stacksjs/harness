@@ -1,17 +1,28 @@
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export function fixtureAzureCli(bin: string, directory: string) {
   const azureFailure = join(directory, 'azure-unavailable')
   const historyFailure = join(directory, 'history-unavailable')
+  const commentState = join(directory, 'azure-comments.json')
+  const commentResponseFailure = join(directory, 'azure-comment-response-lost')
+  const commentDenied = join(directory, 'azure-comment-denied')
+  const viewerState = join(directory, 'azure-viewer')
   writeFileSync(join(bin, 'az'), `#!/usr/bin/env bun
 import { existsSync, readFileSync } from 'node:fs'
 const argv = process.argv.slice(2)
 const opt = flag => argv[argv.indexOf(flag) + 1]
 const output = data => process.stdout.write(JSON.stringify(data))
 const fail = () => process.exit(1)
+if (argv[0] === 'account' && argv[1] === 'get-access-token') {
+  if (opt('--resource') !== '499b84ac-1321-427f-aa17-267ca6975798') fail()
+  output({ accessToken: 'fixture-entra-token' })
+  process.exit(0)
+}
 if (existsSync(${JSON.stringify(azureFailure)}) || opt('--organization') !== 'https://dev.azure.com/atlas'
   || opt('--detect') !== 'false' || process.env.AZURE_EXTENSION_USE_DYNAMIC_INSTALL !== 'no') fail()
+const postedFile = ${JSON.stringify(commentState)}
+const postedComments = () => existsSync(postedFile) ? JSON.parse(readFileSync(postedFile, 'utf8')) : []
 const pullProject = '12345678-abcd-1111-aaaa-123456789000'
 const pullRepo = '12345678-abcd-2222-bbbb-123456789000'
 const workItem = (id, project = 'Field Notes') => ({ id, relations: [{ rel: 'ArtifactLink',
@@ -20,7 +31,7 @@ const workItem = (id, project = 'Field Notes') => ({ id, relations: [{ rel: 'Art
   'System.State': id === 42 ? 'Doing' : 'Shipped', 'System.CreatedDate': '2026-11-01T00:00:00Z',
   'System.ChangedDate': '2026-11-20T00:00:00Z', 'System.CreatedBy': { displayName: 'Fixture Reporter' },
   'System.AssignedTo': { uniqueName: 'reviewer@example.test' }, 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>',
-  'System.CommentCount': 2, 'System.Tags': 'Mobile; Offline',
+  'System.CommentCount': id === 42 ? 2 + postedComments().length : 0, 'System.Tags': 'Mobile; Offline',
 } })
 if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
   const id = Number(opt('--id'))
@@ -74,8 +85,10 @@ if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
     }
     case 'comments': {
       if (!argv.includes('workItemId=42')) fail()
+      const posted = postedComments()
       const older = argv.includes('continuationToken=next-42')
-      output({ continuationToken: older ? null : 'next-42', comments: [{
+      if (posted.length && existsSync(${JSON.stringify(commentResponseFailure)})) fail()
+      output({ continuationToken: older ? null : 'next-42', comments: [...(older ? [] : posted), {
         id: older ? 1 : 2, workItemId: 42, text: older ? '<p>Earlier board note.</p>' : '<p>Latest board note.</p>',
         createdDate: older ? '2026-11-18T00:00:00Z' : '2026-11-20T00:00:00Z', createdBy: { displayName: 'Fixture Reviewer' },
       }] })
@@ -85,5 +98,44 @@ if (argv[0] === 'boards' && argv.slice(1, 3).join(' ') === 'work-item show') {
   }
 } else fail()
 `, { mode: 0o700 })
-  return { azureFailure, historyFailure }
+  return { azureFailure, historyFailure, commentState, commentResponseFailure, commentDenied, viewerState }
+}
+
+export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAzureCli>, usePat = false) {
+  const before = globalThis.fetch
+  const pat = process.env.AZURE_DEVOPS_EXT_PAT
+  if (usePat) process.env.AZURE_DEVOPS_EXT_PAT = 'fixture-personal-token'
+  else delete process.env.AZURE_DEVOPS_EXT_PAT
+  const authorization = usePat ? 'Basic ' + Buffer.from(':fixture-personal-token').toString('base64') : 'Bearer fixture-entra-token'
+  const request: typeof fetch = Object.assign(async (input: URL | string | Request, init?: RequestInit) => {
+    const address = new URL(input instanceof Request ? input.url : input)
+    if (address.origin !== 'https://dev.azure.com' || !address.pathname.startsWith('/atlas/'))
+      return before(input, init)
+    if (new Headers(init?.headers).get('authorization') !== authorization) return new Response(null, { status: 401 })
+    const viewer = existsSync(fixture.viewerState) ? readFileSync(fixture.viewerState, 'utf8') : '89001234-abcd-1111-aaaa-123456789000'
+    if (address.pathname === '/atlas/_apis/connectionData') {
+      if (address.searchParams.get('api-version') !== '7.1-preview.1') return new Response(null, { status: 400 })
+      return Response.json({ authorizedUser: { id: viewer, isActive: Boolean(viewer) } })
+    }
+    if (address.pathname !== '/atlas/Field%20Notes/_apis/wit/workItems/42/comments'
+      || address.searchParams.get('api-version') !== '7.1-preview.4') return new Response(null, { status: 404 })
+    const comments = existsSync(fixture.commentState) ? JSON.parse(readFileSync(fixture.commentState, 'utf8')) : []
+    if (init?.method === 'POST') {
+      if (existsSync(fixture.commentDenied)) return new Response(null, { status: 403 })
+      if (address.searchParams.get('format') !== 'markdown') return new Response(null, { status: 400 })
+      const { text } = JSON.parse(String(init.body))
+      const comment = { id: comments.length + 3, workItemId: 42, text, format: 'markdown',
+        createdDate: '2026-11-27T18:00:00Z', createdBy: { id: viewer, displayName: 'Fixture Reviewer' } }
+      writeFileSync(fixture.commentState, JSON.stringify([comment, ...comments]))
+      if (!existsSync(fixture.commentResponseFailure)) return Response.json(comment, { status: 201 })
+    }
+    if (existsSync(fixture.commentResponseFailure)) throw new Error('Fixture connection closed after persisting the comment.')
+    return Response.json({ comments })
+  }, { preconnect: before.preconnect })
+  globalThis.fetch = request
+  return () => {
+    globalThis.fetch = before
+    if (pat !== undefined) process.env.AZURE_DEVOPS_EXT_PAT = pat
+    else delete process.env.AZURE_DEVOPS_EXT_PAT
+  }
 }

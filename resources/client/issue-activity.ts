@@ -49,9 +49,12 @@ export async function loadOlderAzureComments(event: MouseEvent) {
     if (first) section?.querySelector<HTMLElement>('[data-issue-activity-empty]')?.setAttribute('hidden', '')
     if (page.olderHref) link.setAttribute('href', page.olderHref)
     else {
-      if (link === link.ownerDocument.activeElement)
-        (first ?? section?.querySelector<HTMLElement>('#issue-comments'))?.focus({ preventScroll: true })
+      const focusTarget = link === link.ownerDocument.activeElement
+        ? first ?? section?.querySelector<HTMLElement>('#issue-comments') : undefined
+      if (focusTarget) focusTarget.focus({ preventScroll: true })
       link.remove()
+      // A sticky composer can cover a comment inserted just below the removed link.
+      if (focusTarget) focusTarget.scrollIntoView({ block: 'center', behavior: 'instant' })
     }
     status.textContent = first ? 'Older comments loaded.' : 'No additional comments on this page.'
     status.classList.add('sr-only')

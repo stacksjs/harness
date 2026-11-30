@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { readAzureDevOpsIssue, readAzureDevOpsOlderComments } from '../src/azure-devops-issues'
 import type { AzureDevOpsIssueRepository } from '../src/issue-repositories'
-import { fixtureAzureCli } from './fixtures/azure-cli'
+import { fixtureAzureCli, fixtureAzureCommentRequests } from './fixtures/azure-cli'
 
 test('orders Azure work item revisions with comments, keeps page boundaries, and preserves discussion after a partial read', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'harness-azure-history-'))
   const before = process.env.PATH
-  const { historyFailure } = fixtureAzureCli(directory, directory)
+  const azure = fixtureAzureCli(directory, directory)
+  const restoreAzure = fixtureAzureCommentRequests(azure)
   process.env.PATH = [directory, before].join(delimiter)
   const target: AzureDevOpsIssueRepository = {
     key: 'azure-devops:dev.azure.com/atlas/field notes', path: directory, tracker: 'azure-devops', host: 'dev.azure.com',
@@ -36,7 +37,7 @@ test('orders Azure work item revisions with comments, keeps page boundaries, and
     await expect(readAzureDevOpsOlderComments(target, 99, issue.olderActivity, AbortSignal.timeout(30_000)))
       .rejects.toThrow('unavailable in the selected Azure DevOps project')
 
-    writeFileSync(historyFailure, '')
+    writeFileSync(azure.historyFailure, '')
     const partial = await readAzureDevOpsIssue(target, 42, '', AbortSignal.timeout(30_000))
     expect(partial.activityAvailable).toBe(true)
     expect(partial.activityDegraded).toBe(true)
@@ -44,6 +45,7 @@ test('orders Azure work item revisions with comments, keeps page boundaries, and
   }
   finally {
     process.env.PATH = before
+    restoreAzure()
     rmSync(directory, { recursive: true, force: true })
   }
 }, 90_000)
