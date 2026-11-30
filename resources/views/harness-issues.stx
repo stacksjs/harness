@@ -634,11 +634,11 @@ function closeIssueFilters(event) {
                 @if(newerCommentsHref)<a data-issue-button href="{{ newerCommentsHref }}">Newer comments</a>@endif
               </nav>
             @endif
-            @if(selected.tracker === 'azure-devops' && !commentScope && !commentText)
+            @if((selected.tracker === 'azure-devops' || selected.tracker === 'linear') && !commentScope && !commentText)
               <p class="text-neutral-600 text-sm dark:text-neutral-400">{{ commentBlocked }}</p>
             @endif
           </section>
-          @if(selected.tracker !== 'linear' && (selected.tracker !== 'azure-devops' || commentScope || commentText))
+          @if((selected.tracker !== 'azure-devops' && selected.tracker !== 'linear') || commentScope || commentText)
             @include('../partials/harness-issue-comment-composer')
           @endif
         @else

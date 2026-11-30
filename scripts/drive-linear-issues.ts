@@ -38,13 +38,23 @@ writeFileSync(credentialFile, secret + '\n', { mode: 0o600 })
 const previousFetch = globalThis.fetch
 const address = 'https://linear.app/atlas/issue/ENG-42/restore-the-marker'
 const source = 'linear:linear.app/atlas/eng'
-const issue = { identifier: 'ENG-42', number: 42, title: 'Restore the Linear marker', url: address,
+const viewerId = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd94'
+const alternateViewerId = 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd95'
+let viewer = { id: viewerId, displayName: 'Riley' }
+const issue = { id: 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd96', identifier: 'ENG-42', number: 42, title: 'Restore the Linear marker', url: address,
   createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z', state: { name: 'In progress', type: 'started' },
   team: { key: 'ENG' }, creator: { displayName: 'Kara' }, assignee: { email: 'riley@example.test' },
   labels: { nodes: [{ name: 'Trace', color: '#123456' }] }, description: 'Mirror the **field marker** before publishing.' }
 const queries: Record<string, unknown>[] = []
 let rejected = false
 let wrongOrganization = false
+let denyComment = false
+let loseCommentResponse = false
+let partialCommentResponse = false
+let hideRecoveredComment = false
+let commentWrites = 0
+let commentAttempts = 0
+const comments = new Map<string, { id: string, body: string, issue: typeof issue, user: typeof viewer, createdAt: string }>()
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   if (String(input) !== 'https://api.linear.app/graphql') return previousFetch(input, init)
   assert.equal(new Headers(init?.headers).get('authorization'), secret)
@@ -53,7 +63,34 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   queries.push(variables)
   if (rejected) return Response.json({ errors: [{ message: secret }] }, { status: 403 })
   const organization = { urlKey: wrongOrganization ? 'another-workspace' : 'atlas' }
-  if (query.includes('HarnessLinearViewer')) return Response.json({ data: { organization, viewer: { id: 'viewer' } } })
+  if (query.includes('HarnessLinearViewer')) return Response.json({ data: { organization, viewer } })
+  if (query.includes('mutation HarnessLinearCommentCreate')) {
+    commentAttempts++
+    if (denyComment) return Response.json({ errors: [{ extensions: { code: 'FORBIDDEN' } }] })
+    const { id, issueId, body } = variables.input
+    assert.equal(issueId, issue.id)
+    assert.match(id, /^[a-f0-9-]{36}$/u)
+    assert.ok(!comments.has(id), 'duplicate Linear comment submission')
+    assert.ok(!body.includes('harness:issue-comment'))
+    const comment = { id, body, issue, user: viewer, createdAt: new Date(now).toISOString() }
+    comments.set(id, comment)
+    commentWrites++
+    if (loseCommentResponse) throw new Error('fixture lost response after Linear committed the comment')
+    if (partialCommentResponse) return Response.json({
+      data: { commentCreate: { success: true } },
+      errors: [{ path: ['commentCreate', 'comment', 'user'], extensions: { code: 'FORBIDDEN' } }],
+    })
+    return Response.json({ data: { commentCreate: { success: true, comment } } })
+  }
+  if (query.includes('query HarnessLinearComment(')) {
+    const comment = hideRecoveredComment ? undefined : comments.get(variables.id)
+    if (!comment) return Response.json({ errors: [{ message: 'Fixture comment is not visible yet' }] })
+    return Response.json({ data: { organization, viewer, comment } })
+  }
+  if (query.includes('query HarnessLinearCommentAuthority(')) {
+    assert.equal(variables.id, 'ENG-42')
+    return Response.json({ data: { organization, viewer, issue } })
+  }
   if (query.includes('HarnessLinearIssues')) {
     assert.equal(variables.filter.team.key.eq, 'ENG')
     const issueRows = variables.after ? [issue] : [{ ...issue, identifier: 'OPS-42', team: { key: 'OPS' }, url: 'https://linear.app/atlas/issue/OPS-42' }]
@@ -62,10 +99,10 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   }
   assert.equal(variables.id, 'ENG-42')
   const older = variables.before === 'previous'
-  return Response.json({ data: { organization, issue: { ...issue, comments: { nodes: [{
+  return Response.json({ data: { organization, viewer, issue: { ...issue, comments: { nodes: [{
     id: '9caba813-1ecf-437a-93bb-debbaa1decac', createdAt: '2026-11-14T00:00:00Z',
     body: older ? 'Earlier Linear note.' : 'Latest **Linear note**.', user: { displayName: 'Riley' },
-  }], pageInfo: { hasPreviousPage: !older, startCursor: 'previous' } } } } })
+  }, ...(older || hideRecoveredComment ? [] : comments.values())], pageInfo: { hasPreviousPage: !older, startCursor: 'previous' } } } } })
 }, { preconnect: previousFetch.preconnect })
 const oldBindings = process.env.HARNESS_LINEAR_TEAMS
 const startHost = (port = 0) => serve({ port, databasePath, resolveDriver: kind => ({
@@ -104,7 +141,7 @@ try {
   assert.match(await rows.first().innerText(), /GitHub marker/u)
   await page.goto(url + '/issues?' + new URLSearchParams({ repository: source, q: 'ENG-42', involvement: 'assigned', label: 'Trace', assignee: 'riley@example.test' }))
   assert.match(await rows.first().innerText(), /ENG-42/u)
-  assert.ok(queries.some(query => String(JSON.stringify(query.filter)).includes('"eq":"viewer"') && String(JSON.stringify(query.filter)).includes('riley@example.test')))
+  assert.ok(queries.some(query => String(JSON.stringify(query.filter)).includes(viewerId) && String(JSON.stringify(query.filter)).includes('riley@example.test')))
   await rows.filter({ hasText: 'Restore the Linear marker' }).click()
   await page.getByText('In progress', { exact: true }).waitFor()
   assert.equal(await page.getByRole('link', { name: 'View on Linear' }).getAttribute('href'), address)
@@ -113,7 +150,7 @@ try {
   await page.getByRole('link', { name: 'Older comments' }).click()
   await page.getByText('Earlier Linear note.', { exact: true }).waitFor()
   await page.getByRole('link', { name: 'Latest comments' }).click()
-  assert.equal(await page.getByRole('button', { name: 'Post comment' }).count(), 0)
+  await page.getByRole('button', { name: 'Post comment' }).waitFor()
   const draft = page.getByRole('link', { name: 'Open as draft' })
   const draftLink = new URL((await draft.getAttribute('href'))!, url)
   assert.equal(draftLink.searchParams.get('issue'), address)
@@ -128,6 +165,72 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     if (destination) await page.screenshot({ path: join(destination, 'linear-' + width + 'x' + height + '.png') })
   }
+  const form = page.getByRole('form', { name: 'Issue comment' })
+  const input = form.getByRole('textbox', { name: 'Add a comment' })
+  await input.fill('Review the **field marker** from Linear.')
+  denyComment = true
+  await form.getByRole('button', { name: 'Post comment' }).click()
+  await form.getByText('This Linear account cannot comment on this issue.', { exact: true }).waitFor()
+  assert.equal(await input.inputValue(), 'Review the **field marker** from Linear.')
+  assert.equal(commentWrites, 0)
+  denyComment = false
+  await input.press('Control+Enter')
+  await form.getByText('Comment posted to Linear.', { exact: true }).waitFor()
+  assert.equal(commentWrites, 1)
+  assert.match(new URL(page.url()).hash, /^#issue-comment-[a-f0-9-]{36}$/u)
+  await page.locator(new URL(page.url()).hash).getByText('field marker', { exact: true }).waitFor()
+
+  const recoveryBody = 'Keep these **recovery notes**.'
+  await input.fill(recoveryBody)
+  loseCommentResponse = true
+  hideRecoveredComment = true
+  const original = {
+    intent: await form.locator('[name="intent"]').inputValue(),
+    scope: await form.locator('[name="scope"]').inputValue(),
+    body: recoveryBody,
+  }
+  await form.getByRole('button', { name: 'Post comment' }).click()
+  await form.getByRole('button', { name: 'Check Linear' }).waitFor()
+  assert.ok(await input.evaluate(element => (element as HTMLTextAreaElement).readOnly))
+  assert.equal(await input.inputValue(), recoveryBody)
+  assert.equal(commentWrites, 2)
+  if (destination) await page.screenshot({ path: join(destination, 'linear-comment-pending-360x800.png') })
+  const commentAction = new URL((await form.getAttribute('action'))!, url).href
+  const port = host.server.port
+  host.stop()
+  host = await startHost(port)
+  loseCommentResponse = false
+  hideRecoveredComment = false
+
+  viewer = { id: alternateViewerId, displayName: 'Another account' }
+  const crossAccount = await page.request.post(commentAction, { form: original, headers: { Origin: url } })
+  assert.equal(crossAccount.status(), 409)
+  assert.equal(commentWrites, 2)
+  viewer = { id: viewerId, displayName: 'Riley' }
+  const conflict = await page.request.post(commentAction, { form: { ...original, body: 'Edited after sending' }, headers: { Origin: url } })
+  assert.equal(conflict.status(), 409)
+  assert.equal(commentWrites, 2)
+
+  await form.getByRole('button', { name: 'Check Linear' }).click()
+  await form.getByText('Comment posted to Linear.', { exact: true }).waitFor()
+  assert.equal(new URL(page.url()).hash, '#issue-comment-' + original.intent)
+  await page.locator('#issue-comment-' + original.intent).getByText('recovery notes', { exact: true }).waitFor()
+  const replay = await page.request.post(commentAction, { form: original, headers: { Origin: url }, maxRedirects: 0 })
+  assert.equal(replay.status(), 303)
+  assert.equal(commentWrites, 2)
+  assert.equal(commentAttempts, 3)
+  assert.equal(comments.get(original.intent)?.body, recoveryBody)
+  if (destination) await page.screenshot({ path: join(destination, 'linear-comment-recovered-360x800.png') })
+
+  partialCommentResponse = true
+  await input.fill('Recover a partial GraphQL reply.')
+  await form.getByRole('button', { name: 'Post comment' }).click()
+  await form.getByText('Comment posted to Linear.', { exact: true }).waitFor()
+  assert.equal(commentWrites, 3)
+  assert.equal(commentAttempts, 4)
+  await page.locator(new URL(page.url()).hash).getByText('Recover a partial GraphQL reply.', { exact: true }).waitFor()
+  partialCommentResponse = false
+
   assert.ok(!(await page.content()).includes(secret))
   assert.ok(!(await page.content()).includes(credentialFile))
   await draft.click()
@@ -139,7 +242,6 @@ try {
   assert.equal(session.workspaceId, project.id)
   const links = [{ tracker: 'linear', host: 'linear.app', repository: 'atlas/eng', number: 42 }]
   assert.deepEqual(session.linkedIssues, links)
-  const port = host.server.port
   host.stop()
   host = await startHost(port)
   assert.deepEqual(host.engine.current.sessions.get(session.id)?.linkedIssues, links)
@@ -153,7 +255,7 @@ try {
   await page.locator('[data-issue-detail]').getByText('The Linear account belongs to a different workspace.', { exact: true }).waitFor()
   assert.ok(!(await page.content()).includes('Mirror the'))
   assert.deepEqual(errors, [])
-  console.log(`Linear Issues passed in ${engine.name()} ${colorScheme}`)
+  console.log(`Linear Issues and durable comments passed in ${engine.name()} ${colorScheme}`)
 }
 finally {
   globalThis.fetch = previousFetch

@@ -2,6 +2,7 @@ import type { WorkspaceState } from '@harness/engine'
 import type { IssueActivityItem } from './issue-activity'
 import type { LinearIssueRepository } from './issue-repositories'
 import type { IssueRelatedRequest, IssueScope } from './issue-workspace'
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
@@ -11,14 +12,29 @@ import { RepositoryPullRequestError } from './repository-pull-request'
 
 const endpoint = 'https://api.linear.app/graphql'
 const dateLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/iu
 const closedStates = ['completed', 'canceled', 'duplicate']
 const issueFields = `
-  identifier number title url createdAt updatedAt
+  id identifier number title url createdAt updatedAt
   state { name type } team { key }
   creator { displayName } botActor { name }
   assignee { email } labels(first: 30) { nodes { name color } }
 `
 const identity = 'organization { urlKey }'
+const viewerIdentity = 'viewer { id }'
+const commentIdentity = 'id body user { id } issue { id team { key } }'
+const commentMutation = `
+  mutation HarnessLinearCommentCreate($input: CommentCreateInput!) {
+    commentCreate(input: $input) { success comment { ${commentIdentity} } }
+  }
+`
+const recoverCommentQuery = `
+  query HarnessLinearComment($id: String!) {
+    ${identity}
+    ${viewerIdentity}
+    comment(id: $id) { ${commentIdentity} }
+  }
+`
 const issuesQuery = `
   query HarnessLinearIssues($first: Int!, $after: String, $filter: IssueFilter!, $orderBy: PaginationOrderBy!) {
     ${identity}
@@ -31,6 +47,7 @@ const issuesQuery = `
 const issueQuery = `
   query HarnessLinearIssue($id: String!, $before: String) {
     ${identity}
+    ${viewerIdentity}
     issue(id: $id) {
       ${issueFields}
       description
@@ -45,7 +62,7 @@ type Connection<T> = { nodes?: T[], pageInfo?: { hasNextPage?: boolean, endCurso
 type LinearUser = { displayName?: string, email?: string }
 type LinearComment = { id?: string, body?: string, createdAt?: string, url?: string, user?: LinearUser, botActor?: { name?: string } }
 type LinearIssue = {
-  identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
+  id?: string, identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
   state?: { type?: string, name?: string }, team?: { key?: string }, creator?: LinearUser, botActor?: { name?: string },
   assignee?: LinearUser, labels?: Connection<{ name?: string, color?: string }>, description?: string, comments?: Connection<LinearComment>,
 }
@@ -73,7 +90,7 @@ export function linearIssueBindingsFor(workspace: WorkspaceState): LinearIssueRe
   return [...teams.values()]
 }
 
-async function linearQuery<T>(repository: LinearIssueRepository, query: string, variables: Record<string, unknown>, signal: AbortSignal) {
+async function linearCredential(repository: LinearIssueRepository) {
   const file = await open(repository.credentialFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null)
   let key = ''
   if (file) {
@@ -89,12 +106,20 @@ async function linearQuery<T>(repository: LinearIssueRepository, query: string, 
   }
   if (!key || !/^lin_api_[a-z\d_-]{8,200}$/iu.test(key))
     throw new RepositoryPullRequestError('Configure the Linear API key on this host to read this team.')
-  const response = await fetch(endpoint, {
+  return key
+}
+
+async function linearRequest(key: string, query: string, variables: Record<string, unknown>, signal: AbortSignal) {
+  return fetch(endpoint, {
     method: 'POST', redirect: 'error',
     headers: { Authorization: key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
   })
+}
+
+async function linearQuery<T>(repository: LinearIssueRepository, query: string, variables: Record<string, unknown>, signal: AbortSignal, key?: string) {
+  const response = await linearRequest(key ?? await linearCredential(repository), query, variables, signal)
   if (!response.ok) {
     await response.body?.cancel()
     throw new RepositoryPullRequestError(response.status === 401 || response.status === 403
@@ -175,14 +200,83 @@ export async function listLinearIssues(repository: LinearIssueRepository, scope:
   return { rows: [...rows.values()], partial }
 }
 
+type LinearIssueIdentity = { id?: string, identifier?: string, team?: { key?: string } }
+type LinearCommentIdentity = { id?: string, body?: string, user?: { id?: string }, issue?: LinearIssueIdentity }
+type LinearViewer = { viewer?: { id?: string } }
+
+function commentAuthority(repository: LinearIssueRepository, number: number, data: LinearViewer & { issue?: LinearIssueIdentity }) {
+  const { issue, viewer } = data
+  if (!issue?.id || !uuid.test(issue.id) || !viewer?.id || !uuid.test(viewer.id)
+    || issue.team?.key !== repository.team || issue.identifier !== repository.team + '-' + number) return null
+  const scope = createHash('sha256').update(JSON.stringify([
+    'linear-issue-comment', repository.workspace.profileId, repository.workspace.id, repository.path,
+    repository.key, number, issue.id, viewer.id,
+  ])).digest('hex')
+  return { scope, issueId: issue.id, viewer: viewer.id }
+}
+
+export async function linearIssueCommentWriter(repository: LinearIssueRepository, number: number, signal: AbortSignal) {
+  const key = await linearCredential(repository)
+  // Keep the credential used for the authority check even if the key file is replaced in flight.
+  const verified = await linearQuery<LinearViewer & { issue?: LinearIssueIdentity }>(repository, `
+    query HarnessLinearCommentAuthority($id: String!) {
+      ${identity}
+      ${viewerIdentity}
+      issue(id: $id) { id identifier team { key } }
+    }`, { id: repository.team + '-' + number }, signal, key)
+  const authority = commentAuthority(repository, number, verified)
+  if (!authority) return null
+  const { scope, issueId, viewer } = authority
+  const matches = (comment: LinearCommentIdentity | undefined, body: string, intent: string) =>
+    comment?.id === intent && comment.body?.replace(/\r\n?/gu, '\n') === body
+      && comment.user?.id === viewer && comment.issue?.id === issueId && comment.issue.team?.key === repository.team
+
+  return {
+    scope, blocked: '',
+    async post(body: string, intent: string) {
+      const response = await linearRequest(key, commentMutation, { input: { id: intent, issueId, body } }, signal).catch(() => null)
+      if (!response) return null
+      if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel()
+        return 'denied' as const
+      }
+      if (!response.ok && response.status !== 400 && response.status !== 422) {
+        await response.body?.cancel()
+        return null
+      }
+      const result = await response.json().catch(() => null) as {
+        data?: { commentCreate?: { success?: boolean, comment?: LinearCommentIdentity } }
+        errors?: { path?: string[], extensions?: { code?: string, type?: string } }[]
+      } | null
+      const mutation = result?.data?.commentCreate
+      if (response.ok && !result?.errors?.length && mutation?.success === true && matches(mutation.comment, body, intent))
+        return { id: intent }
+      if (!mutation && result?.errors?.some(error =>
+        (!error.path || error.path.length === 1 && error.path[0] === 'commentCreate')
+        && (error.extensions?.code === 'FORBIDDEN' || error.extensions?.type === 'forbidden')))
+        return 'denied' as const
+      // A duplicate identifier can surface as a validation error after a committed write.
+      // Check the identifier before deciding an ambiguous failure is a rejection.
+      return null
+    },
+    async find(body: string, trusted: () => boolean, intent: string) {
+      if (!trusted()) return null
+      const data = await linearQuery<LinearViewer & { comment?: LinearCommentIdentity }>(
+        repository, recoverCommentQuery, { id: intent }, signal, key,
+      )
+      return trusted() && data.viewer?.id === viewer && matches(data.comment, body, intent) ? intent : null
+    },
+  }
+}
+
 export async function readLinearIssue(repository: LinearIssueRepository, number: number, before: string, signal: AbortSignal) {
-  const data = await linearQuery<{ issue?: LinearIssue }>(repository, issueQuery, { id: repository.team + '-' + number, before: before || null }, signal)
+  const data = await linearQuery<LinearViewer & { issue?: LinearIssue }>(repository, issueQuery, { id: repository.team + '-' + number, before: before || null }, signal)
   const issue = data.issue
   const row = issue && summary(issue, repository)
   if (!issue || !row || row.number !== number)
     throw new RepositoryPullRequestError('This issue is unavailable to the Linear account on this host.')
   const activity: IssueActivityItem[] = (issue.comments?.nodes ?? []).slice(0, 20).flatMap(comment => {
-    if (!comment || typeof comment.id !== 'string' || !/^[a-f\d-]{36}$/iu.test(comment.id) || typeof comment.body !== 'string') return []
+    if (!comment || typeof comment.id !== 'string' || !uuid.test(comment.id) || typeof comment.body !== 'string') return []
     const time = Date.parse(comment.createdAt ?? '')
     return [{ kind: 'comment' as const, id: comment.id, body: comment.body.slice(0, 32_768),
       dateLabel: Number.isFinite(time) ? dateLabel.format(time) : '',
@@ -191,6 +285,7 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
   })
   return {
     ...row, dateLabel: row.created ? dateLabel.format(row.created) : '', description: issue.description?.slice(0, 65_536) ?? '',
+    commentScope: commentAuthority(repository, number, data)?.scope ?? '',
     activity, reactions: null, activityAvailable: Array.isArray(issue.comments?.nodes), activityDegraded: false,
     commentTotal: activity.length, olderActivity: issue.comments?.pageInfo?.hasPreviousPage ? issueActivityCursor(issue.comments.pageInfo.startCursor) : '',
     newerActivity: '', commentPage: 0, moreComments: false, relatedRequests: [] as IssueRelatedRequest[],

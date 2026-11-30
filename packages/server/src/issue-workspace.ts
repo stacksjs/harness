@@ -359,7 +359,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   const azureStatus = selected?.tracker === 'azure-devops' ? selected.statusAuthority : null
   const editStatusAuthority = azureStatus ?? gitLabText
   const editStatusMenu = azureStatus ?? forgejoAuthority
-  const azureCommentScope = selected?.tracker === 'azure-devops' ? selected.commentScope : null
+  const hostedCommentScope = selected?.tracker === 'azure-devops' || selected?.tracker === 'linear' ? selected.commentScope : null
   const labelChoices = choices?.kind === 'labels' ? choices : null
   const people = choices?.kind === 'assignees' ? choices : null
   signal.throwIfAborted()
@@ -497,10 +497,10 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     metadataHref,
     commentAction: metadataHref.replace('/issues?', '/issues/comments?') + '#issue-comment-composer',
     commentText: commentSubmission?.text ?? '',
-    commentScope: commentSubmission?.result === 'pending' ? commentSubmission.scope : azureCommentScope ?? hostedAuthority?.commentScope ?? metadata?.commentScope ?? '',
+    commentScope: commentSubmission?.result === 'pending' ? commentSubmission.scope : hostedCommentScope ?? hostedAuthority?.commentScope ?? metadata?.commentScope ?? '',
     commentIntent: commentSubmission?.result === 'pending' ? commentSubmission.intent : crypto.randomUUID(),
     commentPending: commentSubmission?.result === 'pending',
-    commentBlocked: azureCommentScope !== null ? (azureCommentScope ? '' : 'Sign in to Azure DevOps on this host to comment.')
+    commentBlocked: hostedCommentScope !== null ? (hostedCommentScope ? '' : 'Sign in to ' + textForge + ' on this host to comment.')
       : hostedAuthority?.commentBlocked ?? metadata?.commentBlocked ?? textForge + ' could not check commenting access.',
     commentMessage: commentSubmission?.message
       ?? (selected && query.get('commentResult') === 'posted' ? 'Comment posted to ' + textForge + '.' : ''),
