@@ -12,10 +12,15 @@ export function previewElementAt({ x, y }: { x: number, y: number }): PreviewBro
     return [new DOMPoint(left, top), new DOMPoint(right, top), new DOMPoint(right, bottom), new DOMPoint(left, bottom)]
   }
 
-  function contentTransform(frame: HTMLIFrameElement): DOMMatrix | null {
-    if (!frame.offsetWidth || !frame.offsetHeight) return null
+  function parentElement(element: Element): Element | null {
+    const root = element.getRootNode()
+    return element.assignedSlot ?? element.parentElement ?? ('host' in root ? (root as ShadowRoot).host : null)
+  }
+
+  function clientTransform(boxElement: HTMLElement): DOMMatrix | null {
+    if (!boxElement.offsetWidth || !boxElement.offsetHeight) return null
     let matrix = new DOMMatrix()
-    for (let element: Element | null = frame; element;) {
+    for (let element: Element | null = boxElement; element; element = parentElement(element)) {
       const style = getComputedStyle(element)
       // The border box's bounding rectangle determines translation, including
       // transform origins, positions, and scroll offsets. Compose linear parts only.
@@ -37,11 +42,9 @@ export function previewElementAt({ x, y }: { x: number, y: number }): PreviewBro
         transform.multiplySelf(new DOMMatrix([value.a, value.b, value.c, value.d, 0, 0]))
       }
       matrix = transform.multiply(matrix)
-      const root = element.getRootNode()
-      element = element.parentElement ?? ('host' in root ? (root as ShadowRoot).host : null)
     }
-    const box = frame.getBoundingClientRect()
-    const border = corners(0, 0, frame.offsetWidth, frame.offsetHeight).map(point => matrix.transformPoint(point))
+    const box = boxElement.getBoundingClientRect()
+    const border = corners(0, 0, boxElement.offsetWidth, boxElement.offsetHeight).map(point => matrix.transformPoint(point))
     const left = Math.min(...border.map(point => point.x))
     const top = Math.min(...border.map(point => point.y))
     const extentX = Math.max(...border.map(point => point.x)) - left
@@ -51,7 +54,7 @@ export function previewElementAt({ x, y }: { x: number, y: number }): PreviewBro
       .scale(box.width / extentX, box.height / extentY)
       .translate(-left, -top)
       .multiply(matrix)
-      .translate(frame.clientLeft, frame.clientTop)
+      .translate(boxElement.clientLeft, boxElement.clientTop)
   }
 
   function clipEdge(points: DOMPoint[], axis: 'x' | 'y', edge: number, direction: number): DOMPoint[] {
@@ -70,18 +73,52 @@ export function previewElementAt({ x, y }: { x: number, y: number }): PreviewBro
     return clipped
   }
 
+  function clipAxis(points: DOMPoint[], axis: 'x' | 'y', size: number): DOMPoint[] {
+    return clipEdge(clipEdge(points, axis, 0, 1), axis, size, -1)
+  }
+
   function clipViewport(points: DOMPoint[], width: number, height: number): DOMPoint[] {
-    points = clipEdge(points, 'x', 0, 1)
-    points = clipEdge(points, 'x', width, -1)
-    points = clipEdge(points, 'y', 0, 1)
-    return clipEdge(points, 'y', height, -1)
+    return clipAxis(clipAxis(points, 'x', width), 'y', height)
+  }
+
+  function clipOverflow(points: DOMPoint[], target: Element): DOMPoint[] {
+    if (getComputedStyle(target).position === 'fixed') return points
+    const owner = target.ownerDocument
+    const htmlElement = owner.defaultView?.HTMLElement
+    if (!htmlElement) return points
+
+    function nextAncestor(element: Element): Element | null {
+      // Absolute boxes can escape overflow between the box and its containing block.
+      if (htmlElement && element instanceof htmlElement && getComputedStyle(element).position === 'absolute')
+        return element.offsetParent
+      return parentElement(element)
+    }
+
+    for (let ancestor = nextAncestor(target); ancestor && points.length; ancestor = nextAncestor(ancestor)) {
+      if (ancestor === owner.body || ancestor === owner.documentElement) break
+      if (!(ancestor instanceof htmlElement)) continue
+      const style = getComputedStyle(ancestor)
+      if (style.display === 'inline' || style.display === 'contents') continue
+      const clipsX = style.overflowX !== 'visible'
+      const clipsY = style.overflowY !== 'visible'
+      if (!clipsX && !clipsY) continue
+      const transform = clientTransform(ancestor)
+      if (!transform) continue
+      const inverse = transform.inverse()
+      if (!Number.isFinite(inverse.a)) continue
+      let local = points.map(point => inverse.transformPoint(point))
+      if (clipsX) local = clipAxis(local, 'x', ancestor.clientWidth)
+      if (clipsY) local = clipAxis(local, 'y', ancestor.clientHeight)
+      points = local.map(point => transform.transformPoint(point))
+    }
+    return points
   }
 
   const width = innerWidth
   const height = innerHeight
   let point = new DOMPoint(x * width, y * height)
   let hit = document.elementFromPoint(point.x, point.y)
-  const frames: { transform: DOMMatrix, width: number, height: number }[] = []
+  const frames: { element: HTMLIFrameElement, transform: DOMMatrix }[] = []
 
   for (let depth = 0; hit && depth < 8; depth++) {
     if (hit.shadowRoot) {
@@ -92,22 +129,24 @@ export function previewElementAt({ x, y }: { x: number, y: number }): PreviewBro
     const frame = hit as HTMLIFrameElement
     const nested = frame.contentDocument
     if (!nested) break
-    const transform = contentTransform(frame)
+    const transform = clientTransform(frame)
     if (!transform) break
     const local = transform.inverse().transformPoint(point)
     if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) break
     const child = nested.elementFromPoint(local.x, local.y)
     if (!child) break
-    frames.push({ transform, width: frame.clientWidth, height: frame.clientHeight })
+    frames.push({ element: frame, transform })
     point = local
     hit = child
   }
 
   if (!hit || !width || !height) return null
   const rect = hit.getBoundingClientRect()
-  let visible = corners(rect.left, rect.top, rect.right, rect.bottom)
-  for (const frame of frames.reverse())
-    visible = clipViewport(visible, frame.width, frame.height).map(point => frame.transform.transformPoint(point))
+  let visible = clipOverflow(corners(rect.left, rect.top, rect.right, rect.bottom), hit)
+  for (const { element, transform } of frames.reverse()) {
+    visible = clipViewport(visible, element.clientWidth, element.clientHeight).map(point => transform.transformPoint(point))
+    visible = clipOverflow(visible, element)
+  }
   visible = clipViewport(visible, width, height)
   if (!visible.length) return null
   const left = Math.min(...visible.map(point => point.x))

@@ -47,11 +47,23 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     documents++
     return new Response(`<!doctype html><html style="background:green"><body style="height:2300px">
       <input id="preview-field" aria-label="Fixture text" style="position:absolute;left:20px;top:40px">
-      <iframe src="/nested" style="position:absolute;left:250px;top:220px;width:180px;height:100px;border:0"></iframe>
       <div style="position:absolute;left:650px;top:220px;scale:-1 1;transform-origin:0 0">
         <iframe src="/clipped" style="display:block;width:180px;height:100px;border:4px solid;transform:rotate(90deg);transform-origin:0 0"></iframe>
       </div>
+      <div style="position:absolute;left:20px;top:100px;overflow:auto;width:100px;height:60px;border:3px solid">
+        <button id="scrolled-control" style="display:block;margin:50px 0 0 75px;width:45px;height:40px">Choose</button>
+        <div style="width:200px;height:150px"></div>
+      </div>
+      <div style="position:absolute;left:225px;top:200px;overflow:hidden;width:85px;height:58px">
+        <iframe src="/nested" style="position:absolute;left:25px;top:20px;width:180px;height:100px;border:0"></iframe>
+      </div>
+      <div style="position:absolute;left:425px;top:220px">
+        <div style="overflow:hidden;width:15px;height:15px">
+          <button id="escaped-control" style="position:absolute;left:20px;top:20px;width:80px;height:40px">Choose</button>
+        </div>
+      </div>
       <script>
+      document.querySelector('#scrolled-control').parentElement.scrollTo(25, 20);
       const entry = document.querySelector('input');
       entry.addEventListener('input', () => fetch('/typed?value=' + encodeURIComponent(entry.value)));
       addEventListener('scroll', () => fetch('/scrolled?top=' + scrollY));
@@ -79,8 +91,18 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     const selection = await browser.interact(id, scope, pick)
     expect(selection?.element).toMatchObject({ tag: 'input', id: 'preview-field', x: 20 / 1024, y: 40 / 720 })
     expect([...selection!.image.slice(0, 2)]).toEqual([0xFF, 0xD8])
+    const scrolled = await browser.interact(id, scope, { ...pick, x: 85 / 1024, y: 144 / 720 })
+    expect(scrolled?.element).toMatchObject({
+      tag: 'button', id: 'scrolled-control', x: 73 / 1024, y: 133 / 720, width: 45 / 1024, height: 30 / 720,
+    })
     const nested = await browser.interact(id, scope, { ...pick, x: 280 / 1024, y: 250 / 720 })
-    expect(nested?.element).toMatchObject({ tag: 'button', id: 'inside-frame', x: 270 / 1024, y: 244 / 720 })
+    expect(nested?.element).toMatchObject({
+      tag: 'button', id: 'inside-frame', x: 270 / 1024, y: 244 / 720, width: 40 / 1024, height: 14 / 720,
+    })
+    const escaped = await browser.interact(id, scope, { ...pick, x: 455 / 1024, y: 250 / 720 })
+    expect(escaped?.element).toMatchObject({
+      tag: 'button', id: 'escaped-control', x: 445 / 1024, y: 240 / 720, width: 80 / 1024, height: 40 / 720,
+    })
     const transformed = await browser.interact(id, scope, { ...pick, x: 735 / 1024, y: 250 / 720 })
     expect(transformed?.element).toMatchObject({
       tag: 'button', id: 'clipped-button', x: 724 / 1024, y: 244 / 720, width: 30 / 1024, height: 80 / 720,
