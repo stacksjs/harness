@@ -1629,29 +1629,46 @@ defineClientPayload({
 
       </section>
       <section :hidden="settingsSelection() !== 'access'" data-settings-pane>
-      <h3 data-workspace-focus-target data-settings-section="access" tabindex="-1">Access</h3>
-      @if(devices.length)
-        <ul class="mb-2">
-          @foreach(devices as device)
-            <li class="flex gap-2 items-center py-1 text-[13px]">
-              <span class="flex-1 truncate">{{ device.name }}</span>
-              <button type="button" data-revoke-device data-device-id="{{ device.id }}" @click="revokeDevice" class="px-2 py-0.5 text-[11px] text-red-600 border border-red-600/30 rounded-[6px] dark:text-red-400 dark:border-red-400/30">Revoke</button>
-            </li>
-          @endforeach
-        </ul>
-      @else
-        <p class="mb-2 text-[12px] opacity-60">No devices are paired.</p>
-      @endif
-      @if(remoteEnabled)
-        <div class="flex gap-2 items-center mb-3">
-          <button type="button" data-pair-device @click="startPairing" class="px-3 py-1 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Pair a device…</button>
-          {{-- The minted code, shown beside the button. Five minutes, once. --}}
-          <code data-pair-code :text="pairCode()" class="text-[13px] tracking-widest"></code>
+        <h3 data-workspace-focus-target data-settings-section="access" tabindex="-1">Access</h3>
+        <div class="mb-4">
+          <p class="font-medium text-[13px]">Current environment</p>
+          <p data-environment-label class="break-words text-neutral-600 text-xs dark:text-neutral-300">{{ environmentLabel }}</p>
         </div>
-      @else
-        <p class="mb-3 text-[12px] opacity-60">Pairing needs the server started with <code>--remote</code>.</p>
-      @endif
-
+        @if(canManageDevices)
+          @if(devices.length)
+            <ul class="mb-2">
+              @foreach(devices as device)
+                <li class="py-1 text-[13px]" @keydown="deviceRevocationKeydown">
+                  <div class="flex gap-2 items-center">
+                    <span class="flex-1 truncate">{{ device.name }}</span>
+                    <button type="button" data-revoke-device data-device-id="{{ device.id }}" :hidden="deviceRevocationId() === '{{ device.id }}'" :disabled="deviceRevocationPending()" @click="requestDeviceRevocation" class="px-2 min-h-9 text-[11px] text-red-600 dark:text-red-400 border border-red-600/30 rounded-[6px] dark:border-red-400/30">Revoke</button>
+                  </div>
+                  <div hidden :hidden="deviceRevocationId() !== '{{ device.id }}'" role="group" aria-label="Revoke access for {{ device.name }}">
+                    <p class="mt-1 text-neutral-600 text-xs dark:text-neutral-300">This ends the device’s connection and requires it to pair again.</p>
+                    <div class="flex flex-wrap gap-2 mt-2">
+                      <button type="button" data-cancel-revoke-device :disabled="deviceRevocationPending()" @click="cancelDeviceRevocation" class="px-3 min-h-9 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Keep device</button>
+                      <button type="button" :disabled="deviceRevocationPending()" @click="confirmDeviceRevocation" class="px-3 min-h-9 text-[12px] text-red-600 dark:text-red-400 border border-red-600/30 rounded-[6px] dark:border-red-400/30">Revoke access</button>
+                    </div>
+                    <p role="alert" :hidden="!deviceRevocationError()" :text="deviceRevocationError()" class="mt-2 text-red-700 text-xs dark:text-red-300"></p>
+                  </div>
+                </li>
+              @endforeach
+            </ul>
+          @else
+            <p class="mb-2 text-[12px] opacity-60">No devices are paired.</p>
+          @endif
+          @if(remoteEnabled)
+            <div class="flex gap-2 items-center mb-3">
+              <button type="button" data-pair-device :disabled="pairingPending()" @click="startPairing" class="px-3 py-1 text-[12px] border border-black/10 rounded-[6px] dark:border-white/15">Pair a device…</button>
+              <code data-pair-code :text="pairCode()" class="text-[13px] tracking-widest"></code>
+            </div>
+            <p role="alert" :hidden="!pairingError()" :text="pairingError()" class="mb-2 text-red-700 text-xs dark:text-red-300"></p>
+          @else
+            <p class="mb-3 text-[12px] opacity-60">Pairing needs the server started with <code>--remote</code>.</p>
+          @endif
+        @else
+          <p class="mb-3 text-[12px] opacity-60">Manage paired devices on the Harness host.</p>
+        @endif
       </section>
       <section :hidden="settingsSelection() !== 'maintenance'" data-settings-pane>
         <h3 data-workspace-focus-target data-settings-section="maintenance" tabindex="-1">Maintenance</h3>
@@ -4145,6 +4162,12 @@ defineClientPayload({
   const profileModalOpen = state(false)
   // A freshly minted pairing code, shown beside the button that minted it.
   const pairCode = state('')
+  const pairingPending = state(false)
+  const pairingError = state('')
+  const deviceRevocationId = state('')
+  const deviceRevocationPending = state(false)
+  const deviceRevocationError = state('')
+  let deviceRevocationTrigger = null
   // The checkpoint currently being restored; its button reads this for its
   // label and disabled state.
   const revertingId = state(initialRewind)
@@ -6065,33 +6088,61 @@ defineClientPayload({
     else if (termOpen() && terminalInputFocused()) runTerminalShortcut(id)
   }, { target: window })
 
-  // Access: the devices paired with this server. Revoking dispatches the
-  // same command the CLI uses; the list is server-rendered, so refresh.
-  async function revokeDevice(event) {
-    const deviceId = event.currentTarget.dataset.deviceId
-    if (!deviceId) return
-    const device = event.currentTarget.closest('li')
-    if (!(await stxConfirm(`Revoke ${device?.querySelector('span')?.textContent ?? deviceId}? Its socket drops immediately.`))) return
+  function requestDeviceRevocation(event) {
+    if (deviceRevocationPending()) return
+    deviceRevocationTrigger = event.currentTarget
+    deviceRevocationError.set('')
+    const row = event.currentTarget.closest('li')
+    deviceRevocationId.set(event.currentTarget.dataset.deviceId)
+    void nextTick(() => row?.querySelector('[data-cancel-revoke-device]')?.focus())
+  }
+
+  function cancelDeviceRevocation() {
+    if (deviceRevocationPending()) return
+    const trigger = deviceRevocationTrigger
+    deviceRevocationTrigger = null
+    deviceRevocationId.set('')
+    deviceRevocationError.set('')
+    void nextTick(() => trigger?.focus())
+  }
+
+  function deviceRevocationKeydown(event) {
+    if (event.key !== 'Escape' || !deviceRevocationId()) return
+    event.preventDefault()
+    event.stopPropagation()
+    cancelDeviceRevocation()
+  }
+
+  async function confirmDeviceRevocation() {
+    const deviceId = deviceRevocationId()
+    if (!deviceId || deviceRevocationPending()) return
+    deviceRevocationPending.set(true)
+    deviceRevocationError.set('')
     try {
       await sendCommand({ type: 'device.revoke', deviceId })
+      deviceRevocationId.set('')
+      deviceRevocationTrigger = null
       refresh()
     }
-    catch (error) {
-      stxAlert(error.message)
-    }
+    catch (error) { deviceRevocationError.set(error.message || 'Could not revoke access. Try again.') }
+    finally { deviceRevocationPending.set(false) }
   }
 
   // Mint a pairing code through the endpoint the CLI uses; the session cookie
   // authenticates the fetch. Shown inline: the person pairing a phone is
   // looking at this screen and the phone at the same time.
   async function startPairing() {
-    const response = await fetch('/pair/new', { method: 'POST' }).catch(() => null)
-    if (!response?.ok) {
-      stxAlert('Could not open pairing — is the server running with --remote?')
-      return
+    if (pairingPending()) return
+    pairingPending.set(true)
+    pairingError.set('')
+    try {
+      const response = await fetch('/pair/new', { method: 'POST' })
+      if (!response.ok) throw new Error('Could not create a pairing code.')
+      const { code } = await response.json()
+      pairCode.set(code)
     }
-    const { code } = await response.json()
-    pairCode.set(code)
+    catch { pairingError.set('Could not create a pairing code. Try again.') }
+    finally { pairingPending.set(false) }
   }
 
   async function createProfile() {

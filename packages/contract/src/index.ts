@@ -7,6 +7,8 @@
  */
 
 export { CborError, decode, encode } from './cbor'
+export { environmentDescriptorPath } from './environment'
+export type { EnvironmentDescriptor } from './environment'
 export type {
   ApprovalDecision,
   ApprovalChoice,

@@ -63,6 +63,8 @@ export interface ViewProps {
   devices: Array<{ id: string, name: string, pairedAt: number }>
   /** Whether this server accepts paired devices, which gates the pairing UI. */
   remoteEnabled: boolean
+  canManageDevices: boolean
+  environmentLabel: string
   canLaunchWorkspaceEditor: boolean
   canChangePermissions: boolean
   sleepInhibitorAvailable: boolean
@@ -153,6 +155,8 @@ export function viewProps(state: HarnessState, options: {
   codecUrl?: string
   nativeProbeUrl?: string
   remoteEnabled?: boolean
+  canManageDevices?: boolean
+  environmentLabel?: string
   canLaunchWorkspaceEditor?: boolean
   canChangePermissions?: boolean
   sleepInhibitorAvailable?: boolean
@@ -226,12 +230,14 @@ export function viewProps(state: HarnessState, options: {
     profiles,
     providerProfileId,
     claudeCompactionByAccount: providerProfileId === null ? {} : state.profiles.get(providerProfileId)?.claudeCompactionByAccount ?? {},
-    devices: [...state.devices.values()].map(device => ({
+    devices: (options.canManageDevices ? [...state.devices.values()] : []).map(device => ({
       id: device.id,
       name: device.name,
       pairedAt: device.pairedAt,
     })),
     remoteEnabled: options.remoteEnabled === true,
+    canManageDevices: options.canManageDevices === true,
+    environmentLabel: options.environmentLabel ?? 'Harness host',
     canLaunchWorkspaceEditor: options.canLaunchWorkspaceEditor === true,
     canChangePermissions: options.canChangePermissions === true,
     sleepInhibitorAvailable: options.sleepInhibitorAvailable === true,

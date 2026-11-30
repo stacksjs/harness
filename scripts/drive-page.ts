@@ -1693,7 +1693,8 @@ await settingsDialog.waitFor({ state: 'visible', timeout: 4000 })
 const reopenedShowsChoice = await page.evaluate(() => (document.querySelector('#settings-driver') as HTMLSelectElement | null)?.value)
 check('menu event reopens settings with the saved choice', reopenedShowsChoice === 'opencode')
 const accessSection = await page.evaluate(() => document.querySelector('[data-settings-modal]')?.textContent ?? '')
-check('settings shows the access section honestly', accessSection.includes('No devices are paired') && accessSection.includes('--remote'))
+check('settings names this environment and shows local pairing status', accessSection.includes('Current environment')
+  && accessSection.includes('No devices are paired') && accessSection.includes('--remote'))
 const settingsNavigation = settingsDialog.getByRole('navigation', { name: 'Settings sections' })
 
 // 9b. Keyboard: the registry renders every chord, refuses one another command

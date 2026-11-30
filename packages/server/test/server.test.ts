@@ -10,9 +10,10 @@ import { delimiter, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Database } from 'bun:sqlite'
 import { Terminal } from '@harness/ansi'
-import { decode, encode } from '@harness/contract'
+import { decode, encode, environmentDescriptorPath } from '@harness/contract'
 import { derivedId } from '@harness/engine'
 import * as clientBundle from '../src/client-bundle'
+import { describeEnvironment } from '../src/environment-identity'
 import { issueWorkspace } from '../src/issue-workspace'
 import { ProjectScripts } from '../src/project-scripts'
 import { PullRequestReplyReceipts } from '../src/pull-request-reply-receipts'
@@ -115,8 +116,8 @@ class TestClient {
     }
   }
 
-  static async connect(url: string): Promise<TestClient> {
-    const socket = new WebSocket(url)
+  static async connect(url: string, token?: string): Promise<TestClient> {
+    const socket = token ? new WebSocket(url, { headers: { authorization: `Bearer ${token}` } }) : new WebSocket(url)
     await new Promise<void>((resolve, reject) => {
       socket.onopen = () => resolve()
       socket.onerror = () => reject(new Error('connect failed'))
@@ -146,6 +147,10 @@ class TestClient {
       if (frame?.t === 'timeout') return frame
     }
     return { t: 'timeout' }
+  }
+
+  whenClosed(): Promise<CloseEvent> {
+    return new Promise(resolve => this.socket.addEventListener('close', resolve, { once: true }))
   }
 
   close(): void {
@@ -3091,6 +3096,88 @@ describe('shared workspace addresses', () => {
 function url(): string {
   return `ws://127.0.0.1:${port}/ws`
 }
+
+describe('environment identity and device administration', () => {
+  it('publishes one environment identity for concurrent readers and keeps invalid identities intact', async () => {
+    const database = join(dir, 'identity-race.sqlite')
+    const [first, second] = await Promise.all([describeEnvironment(database, false), describeEnvironment(database, false)])
+    expect(first).toEqual(second)
+    expect(first.environmentId).toMatch(/^[0-9a-f-]{36}$/u)
+    const different = await describeEnvironment(join(dir, 'different.sqlite'), false)
+    expect(different.environmentId).not.toBe(first.environmentId)
+    const identityPath = database + '.harness-environment-id'
+    writeFileSync(identityPath, 'invalid fixture identity')
+    await expect(describeEnvironment(database, false)).rejects.toThrow('identity file is invalid')
+    expect(readFileSync(identityPath, 'utf8')).toBe('invalid fixture identity')
+  })
+
+  it('serves a stable authenticated descriptor while reserving pairing and revocation for the host', async () => {
+    const databasePath = join(dir, 'environment.sqlite')
+    const localTokenPath = join(dir, 'environment-token')
+    prepareDatabase(databasePath)
+    let remote = await serve({ port: 0, remote: true, databasePath, localTokenPath })
+    let pairedClient: TestClient | undefined
+    let admin: TestClient | undefined
+    try {
+      let base = `http://127.0.0.1:${remote.server.port}`
+      const hostHeaders = { authorization: `Bearer ${remote.access!.localToken}` }
+      const readDescriptor = (headers?: HeadersInit) => fetch(base + environmentDescriptorPath, { headers })
+      expect((await readDescriptor()).status).toBe(401)
+      const descriptor = await readDescriptor(hostHeaders)
+      expect(descriptor.status).toBe(200)
+      expect(descriptor.headers.get('cache-control')).toBe('private, no-store')
+      const initial = await descriptor.json()
+      expect(initial).toEqual({
+        environmentId: expect.any(String), label: expect.any(String),
+        platform: { os: process.platform, arch: process.arch },
+        serverVersion: expect.any(String), capabilities: { directPairing: true, threadSearch: true },
+      })
+      expect((await readDescriptor({ ...hostHeaders, origin: 'https://outside.invalid' })).status).toBe(403)
+      expect((await fetch(base + environmentDescriptorPath, { method: 'POST', headers: hostHeaders })).status).toBe(405)
+
+      const mint = (headers?: HeadersInit) => fetch(base + '/pair/new', { method: 'POST', headers })
+      expect((await mint()).status).toBe(401)
+      expect((await mint({ ...hostHeaders, origin: 'https://outside.invalid' })).status).toBe(403)
+      const minted = await mint(hostHeaders)
+      expect(minted.status).toBe(200)
+      expect(minted.headers.get('cache-control')).toBe('private, no-store')
+      const { code } = await minted.json()
+      const paired = await remote.access!.redeem(code, 'Paired environment fixture')
+      if (!paired.ok) throw new Error('Fixture pairing failed')
+      const deviceId = [...remote.engine.current.devices.keys()][0]!
+      const pairedHeaders = { authorization: `Bearer ${paired.token}` }
+      expect(await (await readDescriptor(pairedHeaders)).json()).toEqual(initial)
+      expect((await mint(pairedHeaders)).status).toBe(403)
+
+      const socket = base.replace('http:', 'ws:') + '/ws'
+      pairedClient = await TestClient.connect(socket, paired.token)
+      const revoke = (client: TestClient, id: string) => client.send({
+        t: 'dispatch', envelope: { id, at: Date.now(), command: { type: 'device.revoke', deviceId } },
+      })
+      revoke(pairedClient, 'paired-revoke')
+      expect(await pairedClient.until('rejected')).toMatchObject({ id: 'paired-revoke', message: 'Manage paired devices on the Harness host.' })
+      expect(remote.engine.current.devices.has(deviceId)).toBe(true)
+      admin = await TestClient.connect(socket, remote.access!.localToken)
+      const closed = pairedClient.whenClosed()
+      revoke(admin, 'host-revoke')
+      expect(await admin.until('dispatched')).toMatchObject({ id: 'host-revoke' })
+      expect((await closed).code).toBe(4001)
+      expect((await readDescriptor(pairedHeaders)).status).toBe(401)
+
+      remote.stop()
+      remote = await serve({ port: 0, remote: false, databasePath, localTokenPath })
+      base = `http://127.0.0.1:${remote.server.port}`
+      expect(await (await readDescriptor()).json()).toEqual({
+        ...initial, capabilities: { ...initial.capabilities, directPairing: false },
+      })
+    }
+    finally {
+      pairedClient?.close()
+      admin?.close()
+      remote.stop()
+    }
+  })
+})
 
 describe('harness serve — HTTP', () => {
   it('exports an allowlisted, host-only diagnostics report', async () => {

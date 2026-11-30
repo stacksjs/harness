@@ -16,11 +16,12 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { ChatGptCredentialStore, driverKinds, providerConfigPath, resolveDriver as resolveRegisteredDriver } from '@harness/drivers'
 import type { DoomedWorktree } from './runtime'
-import { CborError, decode, encode, issueReference, issueRepositoryKey, inputResponseValues, isPermissionMode, isPermissionModeAbove, normalizePullRequestTitle, questionAllowsAttachments, samePullRequestIdentity, validInputAnswers } from '@harness/contract'
+import { CborError, decode, encode, environmentDescriptorPath, issueReference, issueRepositoryKey, inputResponseValues, isPermissionMode, isPermissionModeAbove, normalizePullRequestTitle, questionAllowsAttachments, samePullRequestIdentity, validInputAnswers } from '@harness/contract'
 import { findDenShell } from './pty'
 import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
+import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
 import { isWorkspaceGitRoot, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision, workspaceReviewOptions } from './diff'
@@ -158,6 +159,7 @@ interface SocketData {
    */
   deviceId: string | null
   canUseHostPrivileges: boolean
+  canManageDevices: boolean
   /** Sessions this socket has subscribed to. Empty means "not subscribed". */
   subscriptions: Set<number>
   catchingUp: Map<number, HarnessEvent[]>
@@ -663,6 +665,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             at: Date.now(),
             command: { type: 'device.pair', deviceId: device.id, name: device.name, tokenHash: device.tokenHash },
           })
+          invalidateRenders()
         },
       })
     : null
@@ -677,6 +680,14 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       && (origin === null || origin === url.origin)
       && (!access || access.authenticate(request).deviceId === 'local')
   }
+
+  function canManageDevices(request: Request, url: URL, peer: string): boolean {
+    const site = request.headers.get('sec-fetch-site')
+    return site !== 'cross-site' && site !== 'same-site' && isLoopbackHost(peer) && canUseHostPrivileges(request, url)
+  }
+
+  let environment: ReturnType<typeof describeEnvironment> | undefined
+  const hostEnvironmentLabel = environmentLabel()
 
   const nativeUsage = new NativeUsageHistory()
 
@@ -2382,6 +2393,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               if (launch.chatGptClientId && !socket.data.canUseHostPrivileges) throw new Error('This ChatGPT plan is available only on the Harness host.')
             }
           }
+          if (command.type === 'device.revoke' && !socket.data.canManageDevices)
+            throw new Error('Manage paired devices on the Harness host.')
           if (!socket.data.canUseHostPrivileges) {
             if (command.type === 'settings.update' && command.changes?.keepAwakeWhileAgentsWork !== undefined)
               throw new Error('Change the sleep preference on the Harness host.')
@@ -2502,12 +2515,13 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (url.pathname === '/health' && !access.authenticate(request).ok)
           return Response.json({ ok: true })
 
-        // Mint a fresh code. Authenticated, because handing out pairing codes
-        // to anyone who asks would make the code itself pointless.
         if (url.pathname === '/pair/new' && request.method === 'POST') {
+          const headers = { 'cache-control': 'private, no-store' }
           if (!access.authenticate(request).ok)
-            return Response.json({ error: 'not authorised to open pairing' }, { status: 401 })
-          return Response.json(access.openPairing())
+            return Response.json({ error: 'not authorised to open pairing' }, { status: 401, headers })
+          if (!canManageDevices(request, url, srv?.requestIP(request)?.address ?? ''))
+            return Response.json({ error: 'open pairing on the Harness host' }, { status: 403, headers })
+          return Response.json(access.openPairing(), { headers })
         }
 
         // A one-time handoff for a webview on this machine, which cannot set
@@ -2540,6 +2554,25 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }
       }
 
+      if (url.pathname === environmentDescriptorPath) {
+        const headers = { 'cache-control': 'private, no-store' }
+        const origin = request.headers.get('origin')
+        const site = request.headers.get('sec-fetch-site')
+        if (site === 'cross-site' || site === 'same-site' || (origin && origin !== url.origin)
+          || (!access && !canManageDevices(request, url, srv?.requestIP(request)?.address ?? '')))
+          return new Response(null, { status: 403, headers })
+        if (request.method !== 'GET')
+          return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+        environment ??= describeEnvironment(previewDatabase, access !== null).catch((error) => {
+          environment = undefined
+          throw error
+        })
+        return environment.then(
+          descriptor => Response.json(descriptor, { headers }),
+          () => Response.json({ error: 'environment identity unavailable' }, { status: 503, headers }),
+        )
+      }
+
       if (url.pathname === '/ws') {
         const hostPrivileges = canUseHostPrivileges(request, url)
         if (!access && !hostPrivileges)
@@ -2548,6 +2581,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           data: {
             deviceId: access?.authenticate(request).deviceId ?? null,
             canUseHostPrivileges: hostPrivileges,
+            canManageDevices: canManageDevices(request, url, srv?.requestIP(request)?.address ?? ''),
             subscriptions: new Set<number>(),
             catchingUp: new Map<number, HarnessEvent[]>(),
             cursors: new Map<number, number>(),
@@ -3507,6 +3541,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
           ...browser,
           remoteEnabled: access !== null,
+          canManageDevices: canManageDevices(request, url, srv?.requestIP(request)?.address ?? ''),
+          environmentLabel: hostEnvironmentLabel,
           canLaunchWorkspaceEditor,
           canChangePermissions: canUseHostPrivileges(request, url),
           sleepInhibitorAvailable: Boolean(launchSleepInhibitor),
