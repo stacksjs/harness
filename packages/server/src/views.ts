@@ -289,6 +289,7 @@ export function viewProps(state: HarnessState, options: {
           } : undefined,
           state: active.state,
           permissionMode: active.permissionMode ?? null,
+          permissionFallback: active.permissionFallback ?? null,
           lastError: active.state === 'failed' ? active.lastError : undefined,
           pendingRewind: active.pendingRewind?.checkpointId ?? 0,
           rewindNotice: active.rewindNotice ?? '',

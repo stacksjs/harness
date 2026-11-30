@@ -24,6 +24,7 @@ export const keybindings = $props.keybindings || []
 export const canChangePermissions = Boolean($props.canChangePermissions)
 export const permissionOptions = $props.permissionOptions || []
 export const permissionCeiling = $props.permissionCeiling || null
+export const initialPermissionFallback = $props.activeSession?.permissionFallback || null
 export const initialPermissionMode = $props.activeSession?.permissionMode || null
 export const hostSettings = $props.hostSettings || { defaultDriver: 'claude', followUpBehavior: 'queue', terminalShell: 'system', claudeIdleCompaction: 'whenReturning', claudeAutoCompactAfter: null, autoSettleAfterDays: 7 }
 // What the project in view answers for itself, kept apart from the host's own
@@ -198,6 +199,7 @@ defineClientPayload({
   permissionOptions,
   permissionCeiling,
   initialPermissionMode,
+  initialPermissionFallback,
   projectSettings,
   projectSettingsId,
   projectSettingsName,
@@ -716,6 +718,7 @@ defineClientPayload({
       <p data-approval-feedback-target hidden :hidden="!approvalFeedbackTarget()" class="break-words text-neutral-600 text-xs dark:text-neutral-300">
         Replying to <span class="font-medium" :text="approvalFeedbackTarget()?.toolName"></span>
       </p>
+      <p data-permission-fallback role="status" hidden :hidden="!permissionFallbackNotice()" :text="permissionFallbackNotice()" class="text-neutral-600 text-xs dark:text-neutral-300"></p>
       <p data-handoff-hint role="status" hidden :hidden="!pendingProviderSwitch()" :text="handoffHint()" class="text-neutral-600 text-xs dark:text-neutral-300"></p>
       <div data-composer-toolbar :data-image-follow-up="canSteerDraft() && composerFiles().length > 0">
         <div :hidden="Boolean(approvalFeedbackTarget())" class="flex gap-1 items-center shrink-0 me-auto">
@@ -4834,12 +4837,21 @@ defineClientPayload({
   const permissionPending = state(false)
   const permissionError = state('')
   const savedPermissionMode = state(initialPermissionMode)
+  const permissionFallback = state(initialPermissionFallback)
   const defaultPermissionMode = derived(() => (draftWithoutProject && !sessionId ? settings().defaultPermissionMode
     : projectPins().defaultPermissionMode === undefined ? settings().defaultPermissionMode : projectPins().defaultPermissionMode) || null)
   const currentPermissionMode = derived(() => effectivePermissionChoice(
     sessionId ? currentDriver() : agentChoice(draftProvider()).driverKind,
     sessionId ? savedPermissionMode() : draftPermissionChoice() || defaultPermissionMode(),
   ))
+  const permissionFallbackNotice = derived(() => {
+    const fallback = permissionFallback()
+    if (!fallback || currentDriver() !== 'claude' || currentPermissionMode() !== fallback.requested) return ''
+    const message = 'Claude Code applied ' + permissionLabel(fallback.effective) + '. '
+    return message + (fallback.reason === 'unreadable'
+      ? 'Claude Code’s settings could not be checked.'
+      : 'Claude Code’s settings restrict ' + permissionLabel(fallback.requested) + '.')
+  })
   const showPermissionTrigger = derived(() => canCompose && (!sessionId
     || currentPermissionMode() !== effectivePermissionChoice(currentDriver(), defaultPermissionMode())))
   const permissionChoices = derived(() => {
@@ -9804,12 +9816,17 @@ defineClientPayload({
         forkError.set(payload.message)
         forkStatus.set('failed')
       }
-      if (payload.type === 'session.permission-changed') savedPermissionMode.set(payload.mode)
+      if (payload.type === 'session.permission-changed') {
+        savedPermissionMode.set(payload.mode)
+        permissionFallback.set(null)
+      }
+      if (payload.type === 'session.permission-fallback') permissionFallback.set(payload.fallback)
       if (payload.type === 'session.provider-bound') {
         contextUsage.set(null)
         idleCompactionCandidate.set(null)
       }
       if (payload.type === 'session.provider-switched') {
+        permissionFallback.set(null)
         contextUsage.set(null)
         idleCompactionCandidate.set(null)
         const previous = activeDriverValue()

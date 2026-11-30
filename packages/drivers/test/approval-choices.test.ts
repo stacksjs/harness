@@ -1,7 +1,7 @@
 import type { Options, PermissionUpdate, Query } from '@anthropic-ai/claude-agent-sdk'
 import type { ApprovalSelection, PermissionMode } from '@harness/contract'
 import { expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAcpDriver } from '../src/acp'
@@ -195,11 +195,12 @@ it.each([
   ['full-access', 'bypassPermissions'],
 ] satisfies Array<[PermissionMode, Options['permissionMode']]>)(  'applies the Claude permission mode %s to the native query', async (permissionMode, nativeMode) => {
     let options: Options | undefined
-    const instance = new ClaudeInstance({ workspacePath: tmpdir(), permissionMode }, (request) => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-claude-mode-'))
+    const instance = new ClaudeInstance({ workspacePath: dir, home: dir, permissionMode }, (request) => {
       options = request.options
       const stream = (async function* () { yield { type: 'result', subtype: 'success', usage: {} } })()
       return Object.assign(stream, { close() {} }) as unknown as Query
-    })
+    }, async () => ({ effective: {}, provenance: {}, sources: [] }))
     try {
       for await (const _ of instance.startTurn({ text: 'Review the sample' })) { /* Drain the fixture. */ }
       expect(options?.permissionMode).toBe(nativeMode)
@@ -209,6 +210,60 @@ it.each([
     }
     finally {
       await instance.stop()
+      rmSync(dir, { recursive: true, force: true })
     }
   },
 )
+
+it('applies and clears Claude permission fallbacks from the selected account on each resumed turn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-claude-account-policy-'))
+  const account = join(dir, 'alternate')
+  mkdirSync(account)
+  const options: Options[] = []
+  let locksAuto = false
+  const instance = new ClaudeInstance({ workspacePath: dir, home: 'alternate', permissionMode: 'full-access' }, (request) => {
+    options.push(request.options ?? {})
+    const stream = (async function* () { yield { type: 'result', subtype: 'success', usage: {} } })()
+    return Object.assign(stream, { close() {} }) as unknown as Query
+  }, async (settings) => {
+    expect(settings?.cwd).toBe(dir)
+    expect(settings?.settingSources).toEqual(['project', 'local'])
+    const managed = locksAuto ? { disableAutoMode: 'disable' as const } : {}
+    return { effective: managed, provenance: {}, sources: [] }
+  })
+  const turn = async () => {
+    const events = []
+    for await (const event of instance.startTurn({ text: 'Review the sample', providerSessionId: 'same-thread' })) events.push(event)
+    return events
+  }
+
+  try {
+    writeFileSync(join(account, 'settings.json'), '{ /* account policy */ "permissions": { "disableBypassPermissionsMode": "disable", }, }')
+    expect((await turn())[0]).toEqual({
+      type: 'permission-fallback',
+      fallback: { requested: 'full-access', effective: 'auto', reason: 'settings' },
+    })
+    locksAuto = true
+    expect((await turn())[0]).toEqual({
+      type: 'permission-fallback',
+      fallback: { requested: 'full-access', effective: 'approval-required', reason: 'settings' },
+    })
+    locksAuto = false
+    writeFileSync(join(account, 'settings.json'), '{broken')
+    expect((await turn())[0]).toEqual({
+      type: 'permission-fallback',
+      fallback: { requested: 'full-access', effective: 'approval-required', reason: 'unreadable' },
+    })
+    writeFileSync(join(account, 'settings.json'), '{}')
+    expect((await turn())[0]).toEqual({ type: 'permission-fallback', fallback: null })
+    expect(options.map(item => item.permissionMode)).toEqual(['auto', 'default', 'default', 'bypassPermissions'])
+    expect(options.map(item => item.allowDangerouslySkipPermissions)).toEqual([undefined, undefined, undefined, true])
+    expect(options.map(item => item.resume)).toEqual(Array.from({ length: 4 }, () => 'same-thread'))
+    expect(options.every(item => typeof item.canUseTool === 'function' && typeof item.onElicitation === 'function')).toBe(true)
+    expect(options.every(item => item.env?.CLAUDE_CONFIG_DIR === account)).toBe(true)
+  }
+  finally {
+    await instance.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

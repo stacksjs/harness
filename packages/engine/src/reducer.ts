@@ -1499,6 +1499,16 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       }]
     }
 
+    case 'thread.permission-fallback': {
+      const session = state.sessions.get(command.sessionId)
+      const turn = session?.turns.at(-1)
+      if (session?.driverKind !== 'claude' || turn?.id !== command.turnId || turn.status !== 'running') return []
+      const previous = session.permissionFallback
+      const next = command.fallback
+      if (previous?.requested === next?.requested && previous?.effective === next?.effective && previous?.reason === next?.reason) return []
+      return [{ sessionId: command.sessionId, commandId, at, payload: { type: 'session.permission-fallback', fallback: next } }]
+    }
+
     case 'thread.turn.context-usage': {
       const turn = state.sessions.get(command.sessionId)?.turns.at(-1)
       if (turn?.id !== command.turnId || turn.status !== 'running') return []

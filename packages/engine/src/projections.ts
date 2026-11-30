@@ -6,7 +6,7 @@
  * states, and the whole reason for keeping a log evaporates.
  */
 
-import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, PermissionMode, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
+import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, PermissionFallback, PermissionMode, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
 import { acceptedClaudeAccountCompaction, acceptedSettingKeys, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, isPermissionMode, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
@@ -42,6 +42,7 @@ export interface SessionState {
   workspaceId: number
   driverKind: DriverKind
   permissionMode?: PermissionMode
+  permissionFallback?: PermissionFallback
   providerInstanceId?: number
   /** Model override for this session. Empty means the provider's own default. */
   model: string
@@ -744,7 +745,18 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
 
     case 'session.permission-changed': {
       const session = state.sessions.get(event.sessionId)
-      if (session && isPermissionMode(p.mode)) session.permissionMode = p.mode
+      if (session && isPermissionMode(p.mode)) {
+        session.permissionMode = p.mode
+        delete session.permissionFallback
+      }
+      break
+    }
+
+    case 'session.permission-fallback': {
+      const session = state.sessions.get(event.sessionId)
+      if (!session) break
+      if (p.fallback) session.permissionFallback = p.fallback
+      else delete session.permissionFallback
       break
     }
 
@@ -779,6 +791,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       const continuation = saved?.providerSessionId === session.providerSessionId ? saved : undefined
       if (continuation) forgetProviderConversation(session)
       session.driverKind = p.driverKind
+      delete session.permissionFallback
       delete session.importedNative
       if (p.providerInstanceId === undefined) delete session.providerInstanceId
       else session.providerInstanceId = p.providerInstanceId

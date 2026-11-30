@@ -9,7 +9,7 @@
  */
 
 import type { GitBranchAttempt, ImportedThreadHistory, ProviderCompaction, ProviderContextUsage, PullRequestCheckout, RepositoryCheckpoint, RepositoryPullRequest, WorktreeIntent, WorktreeSelection } from './events'
-import type { PermissionMode } from './permission-modes'
+import type { PermissionFallback, PermissionMode } from './permission-modes'
 import type { SteeringOutcome } from './follow-ups'
 import type { ClaudeAccountCompaction, HostSettings } from './settings'
 import type { ProviderHandoff } from './provider-handoff'
@@ -217,6 +217,7 @@ export type InternalCommand =
   | { type: 'thread.input.cancel', sessionId: number, requestId: string }
   | { type: 'thread.composer.submit', intent: Extract<ClientCommand, { type: 'session.create' | 'session.turn.start' | 'session.queue.add' | 'session.handoff' }>, modelName?: string, attachments?: ComposerAttachment[], resumeCodexSession?: true, handoffLabels?: { from: Pick<ProviderHandoff['from'], 'account' | 'modelName'>, to: Pick<ProviderHandoff['to'], 'account' | 'modelName'> } }
   | ({ type: 'thread.input.answer', sessionId: number, requestId: string, attachments: QuestionAttachment[] } & InputResponse)
+  | { type: 'thread.permission-fallback', sessionId: number, turnId: number, fallback: PermissionFallback | null }
   | { type: 'thread.turn.context-usage', sessionId: number, turnId: number, usage: ProviderContextUsage }
   | { type: 'thread.turn.complete', finalResponse?: string, sessionId: number, turnId: number, tokensIn: number, tokensOut: number, cost: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage, handoffDeferredThroughTurnId?: number }
   | { type: 'thread.fork.finished', sessionId: number, providerSessionId: string, copiedProviderTurnIds?: Record<string, string> }

@@ -32,6 +32,9 @@ const host = await serve({
       seen.push(config.permissionMode)
       return {
         async *startTurn() {
+          if (config.permissionMode === 'auto') {
+            yield { type: 'permission-fallback' as const, fallback: { requested: 'auto' as const, effective: 'approval-required' as const, reason: 'settings' as const } }
+          }
           yield { type: 'turn-complete' as const, finalResponse: 'Checked the fixture.', tokensIn: 1, tokensOut: 1, costMicros: 0 }
         },
         async respondApproval() {},
@@ -140,13 +143,22 @@ try {
   assert.equal(host.engine.current.sessions.get(threadId)?.permissionMode, 'auto')
   assert.equal(host.engine.current.sessions.get(previousId)?.permissionMode, undefined)
   assert.deepEqual(seen, ['auto'])
+  const fallbackNotice = page.locator('[data-permission-fallback]')
+  await fallbackNotice.waitFor()
+  assert.match(await fallbackNotice.innerText(), /Claude Code applied Supervised/u)
+  await capture('provider-permission-fallback')
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 65_000 })
+  await fallbackNotice.waitFor()
   console.log('Checking thread persistence and synchronization')
   await observer.goto(base + thread, { waitUntil: 'domcontentloaded', timeout: 65_000 })
   await observer.locator('[data-permission-trigger][aria-label="Permissions: Auto"]').waitFor()
+  await observer.locator('[data-permission-fallback]').waitFor()
   await trigger().click()
   await page.locator('[data-permission-option="approval-required"]').click()
   await checkMode('Supervised')
   await observer.locator('[data-permission-trigger][aria-label="Permissions: Supervised"]').waitFor()
+  await fallbackNotice.waitFor({ state: 'hidden' })
+  await observer.locator('[data-permission-fallback]').waitFor({ state: 'hidden' })
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 65_000 })
   await checkMode('Supervised')
   await prompt().focus()

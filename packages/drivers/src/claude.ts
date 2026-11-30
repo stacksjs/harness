@@ -14,7 +14,7 @@
  * stops at this boundary on purpose.
  */
 
-import type { AccountInfo, CanUseTool, ElicitationRequest, ElicitationResult, Options, PermissionResult, PermissionUpdate, Query, query as sdkQuery, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { AccountInfo, CanUseTool, ElicitationRequest, ElicitationResult, Options, PermissionResult, PermissionUpdate, Query, query as sdkQuery, resolveSettings as sdkResolveSettings, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ApprovalSelection, InputAnswer, PermissionMode, ToolApprovalChoice } from '@harness/contract'
 import { offeredToolApproval } from '@harness/contract'
 import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, ForkInput, ForkResult, ProbeResult, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
@@ -24,6 +24,7 @@ import { join, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { ClaudeHistoryRequest, ClaudeHistoryResult } from './claude-history-worker'
 import { claudeEnvironment } from './account-environment'
+import { claudePermissionFallback } from './claude-permissions'
 import { generateClaudeCommitMessage, generateClaudePullRequestText } from './commit-message'
 import { PREVIEW_THREAD_ENV } from './preview-owner'
 import { EventQueue } from './event-queue'
@@ -136,7 +137,11 @@ export class ClaudeInstance implements ProviderInstance {
   private readonly mcpConsents = new Map<string, { queue: EventQueue, acceptance: ElicitationResult, resolve: (result: ElicitationResult) => void }>()
   private nextRequestId = 0
 
-  constructor(private config: DriverConfig, private readonly queryFactory?: typeof sdkQuery) {}
+  constructor(
+    private config: DriverConfig,
+    private readonly queryFactory?: typeof sdkQuery,
+    private readonly resolveSettings?: typeof sdkResolveSettings,
+  ) {}
 
   private get legacyAutoApprove(): boolean {
     return this.config.permissionMode === undefined && this.config.autoApprove === true
@@ -241,10 +246,6 @@ export class ClaudeInstance implements ProviderInstance {
       // SDK only reports complete assistant messages and the UI shows nothing
       // until the turn ends.
       includePartialMessages: true,
-    }
-    if (this.config.permissionMode) {
-      options.permissionMode = claudePermissionModes[this.config.permissionMode]
-      if (options.permissionMode === 'bypassPermissions') options.allowDangerouslySkipPermissions = true
     }
     // Keyed by name, which is how the provider addresses a server's tools.
     if (this.config.mcpServers?.length) {
@@ -352,6 +353,20 @@ export class ClaudeInstance implements ProviderInstance {
       const sdk = !this.queryFactory || input.readHandoffHistory ? await import('@anthropic-ai/claude-agent-sdk') : undefined
       const query = this.queryFactory ?? sdk!.query
       const options = this.options(queue, input.providerSessionId)
+      const requested = this.config.permissionMode
+      if (requested) {
+        const inspectPolicy = requested === 'auto' || requested === 'full-access'
+        const fallback = inspectPolicy ? await claudePermissionFallback(
+          requested,
+          this.config.workspacePath,
+          options.env ?? {},
+          this.resolveSettings ?? sdk?.resolveSettings ?? (await import('@anthropic-ai/claude-agent-sdk')).resolveSettings,
+        ) : null
+        if (queue.closed) return
+        if (inspectPolicy) queue.push({ type: 'permission-fallback', fallback })
+        options.permissionMode = claudePermissionModes[fallback?.effective ?? requested]
+        if (options.permissionMode === 'bypassPermissions') options.allowDangerouslySkipPermissions = true
+      }
       const readHistory = input.readHandoffHistory
       let historyToolName: string | undefined
       if (sdk && readHistory) {

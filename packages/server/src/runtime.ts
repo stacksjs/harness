@@ -610,6 +610,10 @@ export class ProviderRuntime {
             break
           }
 
+          case 'permission-fallback':
+            if (!running.interrupted) await this.emit({ type: 'thread.permission-fallback', sessionId, turnId, fallback: event.fallback })
+            break
+
           case 'context-usage':
             if (!running.interrupted) await this.emit({ type: 'thread.turn.context-usage', sessionId, turnId, usage: event.usage })
             break

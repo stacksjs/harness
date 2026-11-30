@@ -59,5 +59,5 @@ export type { AssistantCitation } from './assistant-citations'
 export type { ProviderHandoff } from './provider-handoff'
 export { handoffDivider } from './provider-handoff'
 
-export type { PermissionMode } from './permission-modes'
+export type { PermissionFallback, PermissionMode } from './permission-modes'
 export { effectivePermissionMode, isPermissionMode, isPermissionModeAbove, permissionModes, supportsPermissionMode } from './permission-modes'

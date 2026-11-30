@@ -4,6 +4,12 @@ import type { DriverKind } from './commands'
 export const permissionModes = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'] as const
 export type PermissionMode = typeof permissionModes[number]
 
+export interface PermissionFallback {
+  requested: 'auto' | 'full-access'
+  effective: 'approval-required' | 'auto'
+  reason: 'settings' | 'unreadable'
+}
+
 export function isPermissionMode(value: unknown): value is PermissionMode {
   return typeof value === 'string' && permissionModes.includes(value as PermissionMode)
 }

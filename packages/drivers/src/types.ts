@@ -10,7 +10,7 @@
  * `driverKind: 'harness'` beside `'claude'`, with nothing above it changing.
  */
 
-import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderCompaction, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, PermissionMode, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
+import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, ProviderCompaction, ProviderContextUsage, ConnectorApproval, DriverKind, InputAnswer, InputQuestion, PermissionFallback, PermissionMode, SteeringOutcome, ToolApprovalChoice } from '@harness/contract'
 
 /**
  * What a driver emits while a turn runs.
@@ -22,6 +22,7 @@ import type { ApprovalSelection, CodexTurnOptions, CodexTurnSelection, ModelTurn
 export type ProviderEvent =
   /** The provider refused to resume before receiving history or the user request. */
   | { type: 'resume-unavailable' }
+  | { type: 'permission-fallback', fallback: PermissionFallback | null }
   | { type: 'session-bound', providerSessionId: string }
   | { type: 'steering-ready', canReplaceWithImage?: true }
   | { type: 'assistant-delta', text: string }

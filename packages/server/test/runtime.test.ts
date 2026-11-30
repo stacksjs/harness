@@ -218,6 +218,8 @@ describe('thread permission policy', () => {
             resumes.push(input.providerSessionId)
             if (!input.providerSessionId)
               yield { type: 'session-bound', providerSessionId: 'permission-native-thread' }
+            if (config.permissionMode === 'full-access')
+              yield { type: 'permission-fallback', fallback: { requested: 'full-access', effective: 'auto', reason: 'settings' } }
             yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
           },
           async respondApproval() {},
@@ -250,6 +252,8 @@ describe('thread permission policy', () => {
       expect(await client.waitFor('session.permission-changed')).toMatchObject({ mode: 'full-access' })
       send('permission-second', { type: 'session.turn.start', sessionId, text: 'Review again' })
       expect(await client.waitFor('turn.completed', 10_000, event => event.turnId === 2)).toBeTruthy()
+      const fallback = { requested: 'full-access', effective: 'auto', reason: 'settings' }
+      expect(await client.waitFor('session.permission-fallback')).toMatchObject({ fallback })
       expect(launches).toEqual([{ mode: 'auto-accept-edits', autoApprove: false }, { mode: 'full-access', autoApprove: false }])
       expect(resumes).toEqual([undefined, 'permission-native-thread'])
 
@@ -258,7 +262,7 @@ describe('thread permission policy', () => {
       harness = await serve({ ...options, permissionCeiling: 'approval-required' })
       client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
       client.send({ t: 'subscribe', sessionId })
-      expect(harness.engine.current.sessions.get(sessionId)?.permissionMode).toBe('full-access')
+      expect(harness.engine.current.sessions.get(sessionId)).toMatchObject({ permissionMode: 'full-access', permissionFallback: fallback })
       send('above-permission-ceiling', { type: 'session.permission.set', sessionId, mode: 'auto' })
       expect(await client.waitForRejection('above-permission-ceiling')).toMatchObject({ message: expect.stringContaining('restricted') })
       send('permission-after-restart', { type: 'session.turn.start', sessionId, text: 'Review after restart' })
