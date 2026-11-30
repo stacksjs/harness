@@ -42,7 +42,7 @@ case "$*" in
     printf 'publish\\n' >> "$TAILNET_FIXTURE/mutations.log" ;;
   'serve --https=9443 --set-path=/ ${target}')
     trap 'unlink "$TAILNET_FIXTURE/foreground.json"; exit 0' INT TERM
-    cat "$TAILNET_FIXTURE/foreground-template.json" > "$TAILNET_FIXTURE/foreground.json"
+    mv "$TAILNET_FIXTURE/foreground-template.json" "$TAILNET_FIXTURE/foreground.json"
     while true; do sleep 0.1; done ;;
   *) exit 4 ;;
 esac
