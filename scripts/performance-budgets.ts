@@ -19,11 +19,7 @@
  *   retained heap growth     < 160MB   what the server still holds over idle
  *                                      once a full collection has run: the
  *                                      projection, the event pile and whatever
- *                                      the SSR path keeps. Reads ~84MB
- *                                      locally and 105MB on CI, which is a
- *                                      runtime baseline difference rather than
- *                                      noise, so the headroom is sized for the
- *                                      higher of the two
+ *                                      the SSR path keeps
  *   SSR render of /          < 150ms   median of 9, 3 profiles seeded — the
  *                                      harness-controlled slice of the desktop
  *                                      cold-start budget (see §11 re-baseline)
@@ -48,6 +44,7 @@
  *
  *   bun --config=/dev/null scripts/performance-budgets.ts
  */
+import { heapSize } from 'bun:jsc'
 import { spawn } from 'node:child_process'
 import { execSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -66,7 +63,10 @@ if (process.argv[2] === '--serve') {
   // does not depend on when its allocator feels like returning pages.
   process.on('SIGUSR2', () => {
     Bun.gc(true)
-    console.log(`collected ${process.memoryUsage().heapUsed}`)
+    // Read JavaScriptCore's post-collection heap. On Bun 1.3.14 the Node
+    // compatibility counter can disagree with it by tens of MiB immediately
+    // after collection, even with an unchanged workload.
+    console.log(`collected ${heapSize()}`)
   })
   const { serve } = await import('../packages/server/src/index')
   await serve({ port: Number(process.argv[4]), databasePath: process.argv[3] })
@@ -222,16 +222,8 @@ async function orchestrate(): Promise<void> {
     late.close()
 
     // 5. What the server still holds with the sessions and the event pile
-    // resident. The budget it replaces read process RSS at this point and
-    // scored the twelve renders' transient garbage (issue #11) by how recently
-    // GC had run, so one unchanged tree measured 389MB, 410MB and 502MB on
-    // three CI runs minutes apart and failed a budget that nothing in the tree
-    // could move. Measured as collected heap, four runs of this tree read
-    // 83.8MB, 84.1MB, 82.9MB and 83.7MB while RSS over the same four runs read
-    // 372.6MB, 408.4MB, 485.3MB and 570.5MB. CI reads 105.2MB for the same
-    // tree on a pinned Bun, so the budget leaves room for the higher baseline
-    // and for main's own growth, while still being an order of magnitude below
-    // what an actual leak would show.
+    // resident. RSS is diagnostic. The JavaScriptCore sample measures the
+    // live graph and its backing memory as of the forced collection.
     console.log(`  rss after event pile + replay: ${rssOf().toFixed(1)}MB`)
     report('retained heap growth', await retainedHeap() - idleHeap, 160, 'MB', 160)
 
