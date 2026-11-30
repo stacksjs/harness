@@ -27,6 +27,7 @@ interface ThreadSearchMatch {
 }
 
 const RESULT_LIMIT = 24
+const RECENT_THREAD_LIMIT = 12
 const MENTION_LIMIT = 5
 const PR_TITLE_LIMIT = 3
 const searchableVariants = /[‘’]|\p{Script=Latin}\p{M}+|(?=[\u0080-\uFFFF])\p{Script=Latin}/gu
@@ -163,6 +164,30 @@ export function searchThreadMentions(state: HarnessState, profileId: number, que
   }
   return matches.sort((left, right) => left.rank - right.rank || right.activity - left.activity || right.id - left.id)
     .slice(0, MENTION_LIMIT).map(({ id, title, project }) => ({ id, title, project }))
+}
+
+export function recentSearchThreads(
+  state: HarnessState,
+  profileId: number,
+  currentSession: number | undefined,
+  history: ReadonlyMap<number, ThreadSearchUsage>,
+): ThreadSearchMatch[] {
+  const recent = []
+  for (const session of state.sessions.values()) {
+    const workspace = state.workspaces.get(session.workspaceId)
+    if (workspace?.profileId !== profileId || session.id === currentSession || session.navigation?.archivedAt) continue
+    recent.push({
+      session,
+      workspace,
+      usedAt: Math.max(session.lastActivityAt ?? 0, history.get(session.id)?.openedAt ?? 0),
+    })
+  }
+  return recent.reverse().sort((left, right) => right.usedAt - left.usedAt).slice(0, RECENT_THREAD_LIMIT)
+    .map(({ session, workspace }) => ({
+      id: session.id,
+      title: threadTitle(session),
+      project: workspace.scratch ? 'No project' : basename(workspace.path) || workspace.path,
+    }))
 }
 
 export function searchThreads(

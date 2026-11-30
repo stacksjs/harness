@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, emptyState } from '@harness/engine'
-import { searchThreadMentions, searchThreads, threadSearchPickQuery } from '../src/thread-search'
+import { recentSearchThreads, searchThreadMentions, searchThreads, threadSearchPickQuery } from '../src/thread-search'
 import { THREAD_SEARCH_PICK_WINDOW_MS, ThreadSearchHistory } from '../src/thread-search-history'
 import { renderHarnessTemplate, renderHarnessView, viewProps } from '../src/views'
 
@@ -151,6 +151,21 @@ it('server-renders a legacy handoff model label as literal text', async () => {
 })
 
 describe('thread search', () => {
+  it('lists up to twelve recent threads by activity or saved open within the profile', () => {
+    const state = stateWith()
+    for (let id = 101; id <= 114; id++)
+      state.sessions.set(id, session({ id, lastActivityAt: id, navigation: { title: `Report ${id}` } }))
+    state.sessions.set(113, session({ id: 113, lastActivityAt: 250, navigation: { archivedAt: 240 } }))
+    const history = new Map([
+      [100, { openedAt: 175, score: 1, picks: [] }],
+      [200, { openedAt: 200, score: 1, picks: [] }],
+    ])
+    const recent = recentSearchThreads(state, 1, 114, history)
+    expect(recent.map(result => result.id)).toEqual([100, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102])
+    expect(recent[1]).toEqual({ id: 112, title: 'Report 112', project: 'alpha' })
+    expect(recentSearchThreads(state, 2, undefined, history).map(result => result.id)).toEqual([200])
+  })
+
   it('ranks a prior selection with the same query after restart and expires that preference', () => {
     const state = stateWith()
     const now = Date.parse('2026-11-30T12:00:00Z')

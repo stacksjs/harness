@@ -72,7 +72,7 @@ import { usageWorkspace } from './usage'
 import { renderSubagentAnswers, subagentTranscript } from './subagent-transcript'
 import type { HistoryProvider, NativeUsageFeed } from './native-usage'
 import { NativeUsageHistory } from './native-usage'
-import { searchThreadMentions, searchThreads, threadSearchPickQuery } from './thread-search'
+import { recentSearchThreads, searchThreadMentions, searchThreads, threadSearchPickQuery } from './thread-search'
 import { ThreadSearchHistory } from './thread-search-history'
 import { respondWorkspaceEditor } from './workspace-editors'
 import { createWorkspaceFileSearch } from './workspace-file-search'
@@ -2780,12 +2780,18 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const profileId = Number(url.searchParams.get('profile'))
         const query = url.searchParams.get('q') ?? ''
         const current = Number(url.searchParams.get('session')) || undefined
-        const session = current === undefined ? undefined : engine.current.sessions.get(current)
-        const scopedProfile = session && engine.current.workspaces.get(session.workspaceId)?.profileId
-        const results = url.searchParams.get('mode') === 'mention'
-          ? (current === undefined || scopedProfile === profileId ? searchThreadMentions(engine.current, profileId, query, current) : [])
-          : searchThreads(engine.current, profileId, query, engine.current.profiles.has(profileId) && query.trim()
-            ? threadSearchHistory.read(profileId) : undefined)
+        let results: ReturnType<typeof searchThreads> = []
+        if (url.searchParams.get('mode') === 'mention') {
+          const session = current === undefined ? undefined : engine.current.sessions.get(current)
+          const scopedProfile = session && engine.current.workspaces.get(session.workspaceId)?.profileId
+          if (current === undefined || scopedProfile === profileId)
+            results = searchThreadMentions(engine.current, profileId, query, current)
+        }
+        else if (engine.current.profiles.has(profileId)) {
+          if (query.trim()) results = searchThreads(engine.current, profileId, query, threadSearchHistory.read(profileId))
+          else if (url.searchParams.get('mode') === 'recent')
+            results = recentSearchThreads(engine.current, profileId, current, threadSearchHistory.read(profileId))
+        }
         return Response.json({ results }, {
           headers: { 'cache-control': 'no-store' },
         })

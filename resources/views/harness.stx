@@ -1027,14 +1027,15 @@ defineClientPayload({
           <span class="inline-block size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
         </button>
       </div>
-      <input data-thread-search-input ref="threadSearchInputBox" type="search" maxlength="120" role="combobox" aria-label="Search thread titles and messages" aria-controls="thread-search-list" aria-autocomplete="list" aria-expanded="false" :aria-expanded="threadSearchChoices().length ? 'true' : 'false'" :aria-activedescendant="selectedThreadSearchId()" @input="queueThreadSearch" @compositionend="queueThreadSearch" @keydown="threadSearchKeydown" autocomplete="off" placeholder="Search titles, projects, PRs, and messages" class="shrink-0 px-3 py-2 w-full text-[14px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-[8px] dark:border-white/20" />
+      <input data-thread-search-input ref="threadSearchInputBox" type="search" maxlength="120" role="combobox" aria-label="Search thread titles and messages" aria-controls="thread-search-list" aria-autocomplete="list" aria-expanded="false" :aria-expanded="threadSearchChoices().length ? 'true' : 'false'" :aria-activedescendant="selectedThreadSearchId()" @input="queueThreadSearch" @compositionend="queueThreadSearch" @keydown="threadSearchKeydown" autocomplete="off" placeholder="Search titles, PRs, and messages" class="shrink-0 px-3 py-2 w-full text-[14px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-[8px] dark:border-white/20" />
       <p role="status" :hidden="!threadSearchStatus()" :text="threadSearchStatus()" class="mt-2 text-[12px] text-neutral-600 dark:text-neutral-300"></p>
       <div data-share-commands :hidden="!showShareCommand('copy prompt link') && !showShareCommand('copy prompt link with repo and model', true) && !showShareCommand('copy thread link', false, true)">
         <button type="button" @click="copyDraftPromptLink($event)" :hidden="!showShareCommand('copy prompt link')">Copy prompt link</button>
         <button type="button" @click="copyDraftPromptLink($event, true)" :hidden="!showShareCommand('copy prompt link with repo and model', true)">Copy prompt link with repo and model</button>
         <button type="button" @click="copyThreadLink($event)" :hidden="!showShareCommand('copy thread link', false, true)">Copy thread link</button>
       </div>
-      <ul id="thread-search-list" data-thread-search-list ref="threadSearchListBox" role="listbox" aria-label="Matching threads" :hidden="!threadSearchChoices().length" class="overflow-y-auto mt-2 min-h-0">
+      <h3 :hidden="!!shareSearch() || !threadSearchResults().length" class="mt-3 text-[12px] text-neutral-600 dark:text-neutral-300">Recent threads</h3>
+      <ul id="thread-search-list" data-thread-search-list ref="threadSearchListBox" role="listbox" aria-label="Matching threads" :aria-label="shareSearch() ? 'Matching threads' : 'Recent threads'" :hidden="!threadSearchChoices().length" class="overflow-y-auto mt-2 min-h-0">
         <li :for="(result, index) in threadSearchChoices()" :key="result.id" :id="'thread-search-result-' + result.id" data-thread-search-option role="option" :aria-selected="threadSearchIndex() === index ? 'true' : 'false'" @click="chooseThreadSearchResult(result)" class="px-3 py-2 rounded-[6px] cursor-pointer">
           <div class="flex gap-2 items-center justify-between">
             <span class="min-w-0 font-medium text-[13px] truncate">
@@ -5856,12 +5857,14 @@ defineClientPayload({
     if (composerText().trim()) loadShareRepository()
     dialog.showModal()
     threadSearchInput.current?.focus()
+    if (Number(activeProfile)) void searchThreadResults('')
   }
 
   function closeThreadSearch() {
     threadSearchTimer?.stop()
     threadSearchRequest?.abort()
     threadSearchResults.set([])
+    threadSearchIndex.set(0)
     threadSearchStatus.set('')
     shareSearch.set('')
     if (threadSearchInput.current) threadSearchInput.current.value = ''
@@ -5884,22 +5887,27 @@ defineClientPayload({
     threadSearchResults.set([])
     threadSearchIndex.set(0)
     threadSearchStatus.set('')
-    if (!query || !Number(activeProfile)) return
-    threadSearchTimer = useTimeout(() => searchThreadResults(query), 160)
+    if (!Number(activeProfile)) return
+    if (query) threadSearchTimer = useTimeout(() => searchThreadResults(query), 160)
+    else void searchThreadResults('')
   }
 
   async function searchThreadResults(query) {
     const request = new AbortController()
     threadSearchRequest = request
-    if (!focusSearchCommands().length) threadSearchStatus.set('Searching…')
+    if (query && !focusSearchCommands().length) threadSearchStatus.set('Searching…')
     try {
       const params = new URLSearchParams({ profile: String(activeProfile), q: query })
+      if (!query) {
+        params.set('mode', 'recent')
+        if (sessionId) params.set('session', String(sessionId))
+      }
       const response = await fetch(`/threads/search?${params}`, { signal: request.signal })
       if (!response.ok) throw new Error('Thread search failed.')
       const { results } = await response.json()
       if (request.signal.aborted) return
       threadSearchResults.set(results)
-      threadSearchStatus.set(results.length || focusSearchCommands().length ? '' : 'No matching threads.')
+      threadSearchStatus.set(!query || results.length || focusSearchCommands().length ? '' : 'No matching threads.')
     }
     catch {
       if (!request.signal.aborted && !focusSearchCommands().length) threadSearchStatus.set('Could not search threads. Try again.')
