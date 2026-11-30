@@ -2011,6 +2011,34 @@ await page.getByRole('list', { name: 'Project provider accounts' }).getByText('C
 check('signed-out managed account offers host reconnection independently of Codex CLI',
   await page.getByRole('list', { name: 'Project provider accounts' }).getByText('Reconnect on host').count() === 1)
 await capture('settings-provider-accounts')
+
+// Turning a saved account off. The row and its per-account settings stay, the
+// host stops probing its CLI, and the composer will not start a thread on it
+// until it is turned back on.
+const workAccountRow = page.locator('[data-claude-account="1"]')
+const workAccountToggle = page.getByLabel('Turned on for Claude Code · Work')
+await workAccountToggle.uncheck()
+await workAccountRow.getByText('turned off').waitFor()
+check('turning a saved account off keeps its row and its own settings',
+  await workAccountToggle.isChecked() === false
+  && await workAccountRow.locator('[data-claude-account-idle]').count() === 1)
+await capture('settings-provider-account-off')
+await page.keyboard.press('Escape')
+await settingsDialog.waitFor({ state: 'hidden', timeout: 4000 })
+await page.getByRole('button', { name: 'Choose agent and model' }).click()
+const workPickerOption = page.locator('[data-draft-model-account]').filter({ hasText: 'Claude Code · Work' })
+await workPickerOption.waitFor()
+check('the composer will not start a thread on a turned-off account',
+  await workPickerOption.isDisabled() && await workPickerOption.getAttribute('title') === 'turned off')
+await page.keyboard.press('Escape')
+await page.locator('#draft-model-picker').waitFor({ state: 'hidden' })
+await page.click('[data-account-button]:visible')
+await settingsNavigation.getByRole('button', { name: 'Providers' }).click()
+await page.waitForURL(url => url.pathname === '/settings/providers')
+await workAccountToggle.check()
+await workAccountRow.getByText('ready').waitFor()
+check('turning it back on restores the same saved account', await workAccountToggle.isChecked())
+
 await page.click('[data-agent-row="codex"] [data-agent-login]')
 await settingsDialog.waitFor({ state: 'hidden', timeout: 4000 })
 await page.waitForFunction(() => document.querySelector('[data-terminal]')?.hasAttribute('hidden') === false, undefined, { timeout: 4000 })
