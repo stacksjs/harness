@@ -326,6 +326,10 @@ try {
   }))
   assert.equal(afterRestart.status(), 200)
   assert.equal((await afterRestart.json()).results[0]?.id, pickedId)
+  const messageQuery = new URLSearchParams({ profile: String(rankingProfile), mode: 'palette', q: 'rust' })
+  const rankedAfterRestart = await page.request.get(restartedBase + '/threads/search?' + messageQuery)
+  assert.equal(rankedAfterRestart.status(), 200)
+  assert.equal((await rankedAfterRestart.json()).results[0]?.turnId, wholeWordTurn)
   assert.deepEqual(errors, [])
   console.log(`THREAD MENTIONS PASS ${engine.name()} ${colorScheme}`)
 }

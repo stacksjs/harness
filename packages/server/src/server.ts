@@ -74,6 +74,7 @@ import type { HistoryProvider, NativeUsageFeed } from './native-usage'
 import { NativeUsageHistory } from './native-usage'
 import { recentSearchThreads, searchThreadMentions, searchThreads, threadSearchPickQuery } from './thread-search'
 import { ThreadSearchHistory } from './thread-search-history'
+import { ThreadMessageIndex } from './thread-message-index'
 import { respondWorkspaceEditor } from './workspace-editors'
 import { createWorkspaceFileSearch } from './workspace-file-search'
 import { respondWorkspaceFile } from './workspace-files'
@@ -259,6 +260,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const scratchDirectory = resolve(options.scratchDirectory ?? join(homedir(), '.harness', 'scratch'))
   const store = new SqliteStore(databasePath)
   const threadSearchHistory = new ThreadSearchHistory(databasePath)
+  const threadMessageIndex = new ThreadMessageIndex()
   const reviewReplies = new PullRequestReplyReceipts(databasePath)
   const publications = new RepositoryPublications(databasePath)
   const previewDatabase = await realpath(databasePath).catch(() => resolve(databasePath))
@@ -273,6 +275,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const engine = new Engine({
     store,
     reducer: reduce,
+    onApplied(events) {
+      try { threadMessageIndex.observe(events) }
+      catch { threadMessageIndex.close() }
+    },
     commitCommand(envelope, events) {
       const identity = { commandId: envelope.id, at: envelope.at }
       if (!hostSettlements.has(envelope) && envelope.command.type !== 'thread.settle.inactive')
@@ -2790,7 +2796,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }
         else if (engine.current.profiles.has(profileId)) {
           if (query.trim())
-            results = searchThreads(engine.current, profileId, query, threadSearchHistory.read(profileId), Date.now(), mode === 'palette')
+            results = searchThreads(engine.current, profileId, query, threadSearchHistory.read(profileId), Date.now(), mode === 'palette',
+              terms => threadMessageIndex.candidates(engine.current, terms))
           else if (mode === 'recent')
             results = recentSearchThreads(engine.current, profileId, current, threadSearchHistory.read(profileId))
         }
@@ -3641,6 +3648,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       projectClones.close()
       workflows?.stop()
       threadSearchHistory.close()
+      threadMessageIndex.close()
       store.close()
       throw error
     }
@@ -3687,6 +3695,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       projectClones.close()
       workflows?.stop()
       threadSearchHistory.close()
+      threadMessageIndex.close()
       store.close()
     },
   }

@@ -218,11 +218,15 @@ function shortestSpan(places: readonly number[][]) {
   return best;
 }
 
+export function foldMessageMatchText(text: string): string {
+  return /[^\x00-\x7f]/.test(text) ? foldInPlace(text) : text.toLowerCase();
+}
+
 /** Scores already offset-normalized message text and returns the start of its best excerpt. */
 export function prepareMessageMatcher(terms: readonly string[]) {
   const tokens = terms.map((text) => {
     const length = Array.from(text).length;
-    const value = foldInPlace(text);
+    const value = foldMessageMatchText(text);
     return {
       value,
       potentiallyHex: /^[a-f0-9]+$/i.test(value),
@@ -236,7 +240,7 @@ export function prepareMessageMatcher(terms: readonly string[]) {
     ? new RegExp(`(?<![\\p{L}\\p{N}])${tokens.map(token => RegExp.escape(token.value)).join('\\s+')}(?![\\p{L}\\p{N}])`, 'u')
     : null;
   return (text: string) => {
-    const folded = /[^\x00-\x7f]/.test(text) ? foldInPlace(text) : text.toLowerCase();
+    const folded = foldMessageMatchText(text);
     let quality = 1;
     const positions: number[][] = [];
     for (const token of tokens) {

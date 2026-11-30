@@ -1,9 +1,11 @@
+import type { HarnessEvent } from '@harness/contract'
 import type { HarnessState, ProfileState, SessionState, TurnState } from '@harness/engine'
 import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, emptyState } from '@harness/engine'
+import { ThreadMessageIndex } from '../src/thread-message-index'
 import { recentSearchThreads, searchThreadMentions, searchThreads, threadSearchPickQuery } from '../src/thread-search'
 import { THREAD_SEARCH_PICK_WINDOW_MS, ThreadSearchHistory } from '../src/thread-search-history'
 import { renderHarnessTemplate, renderHarnessView, viewProps } from '../src/views'
@@ -151,6 +153,53 @@ it('server-renders a legacy handoff model label as literal text', async () => {
 })
 
 describe('thread search', () => {
+  it('shortlists indexed message threads while keeping changed transcripts and short queries searchable', async () => {
+    const state = stateWith()
+    state.sessions.set(100, session({ turns: [turn({ response: 'E\u0301cole fermée and John’s report with the literal "api" name' })] }))
+    state.sessions.set(101, session({ id: 101, turns: [turn({ response: 'Routine deployment notes' })] }))
+    state.sessions.set(200, session({ id: 200, workspaceId: 20, turns: [turn({ response: 'École report' })] }))
+    const index = new ThreadMessageIndex()
+    const candidates = (terms: readonly string[]) => index.candidates(state, terms)
+    try {
+      expect(candidates(['ecole'])?.size).toBe(3)
+      const until = async (condition: () => boolean) => {
+        const deadline = Date.now() + 2000
+        while (!condition() && Date.now() < deadline) await Bun.sleep(20)
+        expect(condition()).toBe(true)
+      }
+      await until(() => !candidates(['ecole'])?.has(101))
+      expect(candidates(['ecole'])).toEqual(new Set([100, 200]))
+      expect(searchThreads(state, 1, "ecole John's", undefined, 0, true, candidates))
+        .toEqual(searchThreads(state, 1, "ecole John's", undefined, 0, true))
+      expect(candidates(['"api"'])).toEqual(new Set([100]))
+      expect(candidates(['部署'])).toBeUndefined()
+      expect(candidates(['no matching prose'])).toEqual(new Set())
+
+      const delta = { seq: 2, sessionId: 101, commandId: 'message-index-delta', at: 2,
+        payload: { type: 'assistant.delta', turnId: 1, text: ' Recording the checksum now.' } } as const
+      apply(state, delta)
+      index.observe([delta])
+      expect(candidates(['checksum'])).toEqual(new Set([101]))
+      expect(searchThreads(state, 1, 'checksum', undefined, 0, true, candidates)[0]?.id).toBe(101)
+      await until(() => !candidates(['ecole'])?.has(101))
+      expect(candidates(['checksum'])).toEqual(new Set([101]))
+
+      const deleted: HarnessEvent = { seq: 3, sessionId: 0, commandId: 'message-index-delete', at: 3,
+        payload: { type: 'profile.deleted', profileId: 2, workspaceIds: [20], sessionIds: [200] } }
+      apply(state, deleted)
+      index.observe([deleted])
+      await until(() => !candidates(['ecole'])?.has(200))
+      expect(candidates(['ecole'])).toEqual(new Set([100]))
+
+      state.sessions.set(102, session({ id: 102, turns: [turn({ response: 'x'.repeat(256_000) + ' quartz marker' })] }))
+      index.observe([{ seq: 1, sessionId: 102, commandId: 'message-index-large', at: 4,
+        payload: { type: 'session.created', workspaceId: 10, driverKind: 'claude' } }])
+      await Bun.sleep(100)
+      expect(searchThreads(state, 1, 'quartz', undefined, 0, true, candidates)[0]?.id).toBe(102)
+    }
+    finally { index.close() }
+  })
+
   it('lists up to twelve recent threads by activity or saved open within the profile', () => {
     const state = stateWith()
     for (let id = 101; id <= 114; id++)

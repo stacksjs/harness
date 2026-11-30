@@ -6,7 +6,7 @@ import { assistantPromptText, samePullRequestIdentity, threadDisplayTitle } from
 import { basename } from 'node:path'
 import { parsePullRequest } from './prompt-links'
 import { THREAD_SEARCH_PICK_WINDOW_MS, threadSearchDecay } from './thread-search-history'
-import { foldSearchQuery, matchSearchFields, MESSAGE_PREFIX, prepareMessageMatcher } from './thread-search-quality'
+import { foldMessageMatchText, foldSearchQuery, matchSearchFields, MESSAGE_PREFIX, prepareMessageMatcher } from './thread-search-quality'
 
 interface SearchPart { text: string, matched?: true }
 
@@ -131,28 +131,35 @@ interface ThreadMessageMatch {
 
 const markdownMessageLink = /!?\[([^\]\n]*)\]\([^)\s]*\)/g
 
-function bestThreadMessage(session: SessionState, match: NonNullable<ReturnType<typeof prepareMessageMatcher>>) {
-  let best: ThreadMessageMatch | undefined
+function visibleMessageText(text: string): string {
+  return text.replace(markdownMessageLink, '$1')
+}
+
+export function* threadSearchMessages(session: SessionState) {
   for (let index = session.turns.length - 1; index >= 0; index--) {
     const turn = session.turns[index]!
-    const prompt = assistantPromptText(turn.prompt)
-    const messages = [
-      { value: prompt, label: turn.role === 'user' ? 'You' : 'Agent' },
-      { value: turn.response, label: 'Agent' },
-    ] as const
-    for (const { value, label } of messages) {
-      if (!value) continue
-      const text = value.replace(markdownMessageLink, '$1')
-      const hit = match(foldSearchText(text))
-      if (!hit || (best && hit.quality < best.quality)) continue
-      if (!best || hit.quality > best.quality) {
-        best = { text, turnId: turn.id, label, ...hit, hits: 1 }
-      }
-      else {
-        const hits = best.hits + 1
-        if (label === 'You' && best.label === 'Agent') best = { text, turnId: turn.id, label, ...hit, hits }
-        else best.hits = hits
-      }
+    if (turn.prompt) yield { text: visibleMessageText(assistantPromptText(turn.prompt)), turnId: turn.id, label: turn.role === 'user' ? 'You' : 'Agent' } as const
+    if (turn.response) yield { text: visibleMessageText(turn.response), turnId: turn.id, label: 'Agent' } as const
+  }
+}
+
+export function foldThreadMessage(text: string): string {
+  return foldMessageMatchText(foldSearchText(text))
+}
+
+function bestThreadMessage(session: SessionState, match: NonNullable<ReturnType<typeof prepareMessageMatcher>>) {
+  let best: ThreadMessageMatch | undefined
+  for (const { text, turnId, label } of threadSearchMessages(session)) {
+    if (!text) continue
+    const hit = match(foldSearchText(text))
+    if (!hit || (best && hit.quality < best.quality)) continue
+    if (!best || hit.quality > best.quality) {
+      best = { text, turnId, label, ...hit, hits: 1 }
+    }
+    else {
+      const hits = best.hits + 1
+      if (label === 'You' && best.label === 'Agent') best = { text, turnId, label, ...hit, hits }
+      else best.hits = hits
     }
   }
   return best
@@ -229,6 +236,7 @@ export function searchThreads(
   history?: ReadonlyMap<number, ThreadSearchUsage>,
   now = Date.now(),
   palette = false,
+  messageCandidates?: (terms: readonly string[]) => ReadonlySet<number> | undefined,
 ): ThreadSearchMatch[] {
   const threadLimit = palette ? PALETTE_THREAD_LIMIT : RESULT_LIMIT
   const subject = query.trim().slice(0, 120)
@@ -331,9 +339,10 @@ export function searchThreads(
   if (!matchMessage || (!palette && results.length >= RESULT_LIMIT)) return results
   const remaining = palette ? PALETTE_MESSAGE_LIMIT : RESULT_LIMIT - results.length
   const titleMatches = new Set(ranked.map(({ thread }) => thread.id))
+  const eligibleMessages = messageCandidates?.(terms)
   const messageMatches = []
   for (const { session, thread, rank } of metadata) {
-    if (titleMatches.has(thread.id)) continue
+    if (titleMatches.has(thread.id) || (eligibleMessages && !eligibleMessages.has(thread.id))) continue
     const hit = bestThreadMessage(session, matchMessage)
     if (!hit) continue
     messageMatches.push({
