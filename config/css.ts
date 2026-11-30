@@ -1531,6 +1531,7 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-host-preview-controls]:not([hidden]) { display: flex; }
 [data-host-preview-input]:not([hidden]) { display: flex; }
 [data-host-preview-frame]:not([hidden]) { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--workspace-navigation); }
+[data-host-preview-frame][data-device="true"] { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px var(--workspace-line); }
 [data-host-preview-frame][data-interactive="true"] { touch-action: none; }
 [data-host-preview-frame]:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 @media (pointer: coarse) { [data-host-preview-controls] button { min-height: 44px; } }

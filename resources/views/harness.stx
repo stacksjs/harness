@@ -3359,7 +3359,10 @@ defineClientPayload({
   const previewViewport = derived(() => activePreviewTab()?.viewport)
   const previewResizeDraft = state(null)
   const effectivePreviewViewport = derived(() => previewResizeDraft() || previewViewport())
+  const previewResizeAvailable = derived(() => Boolean(previewViewport()) && !browserPreviewFloating()
+    && (hostPreviewSelected() ? hostPreviewPhase() === 'live' : Boolean(activePreviewUrl()) && browserPreviewEmbedded()))
   let previewResize = null
+  let previewResizeKeys = null
   const previewResizeHandles = [
     { direction: 'west', label: 'Resize preview from left edge' },
     { direction: 'east', label: 'Resize preview from right edge' },
@@ -4252,7 +4255,6 @@ defineClientPayload({
     stopHostPreview()
     cancelPreviewElementPick()
     cancelPreviewRecording()
-    cancelPreviewResize()
     browserPreviewFloating.set(false)
     previewFloatDrag = null
     browserPreviewOpen.set(false)
@@ -4264,6 +4266,7 @@ defineClientPayload({
   function stopHostPreview(restoreFocus = false) {
     if (hostPreviewSelected()) previewWindow?.abort()
     stopHostPreviewControl()
+    cancelPreviewResize()
     hostPreviewRequest?.abort()
     hostPreviewRequest = null
     sendHostPreviewInput = null
@@ -4386,7 +4389,10 @@ defineClientPayload({
     try {
       await tools.followHostPreview(canvas, sessionId, url, request.signal, phase => {
         if (hostPreviewRequest === request) {
-          if (phase === 'reconnecting') stopHostPreviewControl()
+          if (phase === 'reconnecting') {
+            stopHostPreviewControl()
+            cancelPreviewResize()
+          }
           hostPreviewPhase.set(phase)
         }
       }, send => {
@@ -4397,6 +4403,7 @@ defineClientPayload({
       if (hostPreviewRequest === request) {
         previewWindow?.abort()
         stopHostPreviewControl()
+        cancelPreviewResize()
         hostPreviewResizing.set(false)
         sendHostPreviewInput = null
         hostPreviewError.set(error?.message || 'Could not render this preview on the host.')
@@ -4904,7 +4911,8 @@ defineClientPayload({
 
   function startPreviewResize(direction, event) {
     const viewport = previewViewport()
-    if (!viewport || event.button !== 0 || previewResize) return
+    if (!viewport || !previewResizeAvailable() || hostPreviewResizing() || event.button !== 0 || previewResize) return
+    cancelPreviewResize()
     const scale = browserPreviewTools().previewViewportScale(viewport, previewArea())
     if (!scale) return
     const target = event.currentTarget
@@ -4930,10 +4938,12 @@ defineClientPayload({
 
   function cancelPreviewResize(event) {
     const drag = previewResize
-    if (!drag || (event && event.pointerId !== drag.pointerId)) return
+    if (event && event.pointerId !== drag?.pointerId) return
+    previewResizeKeys?.stop()
+    previewResizeKeys = null
     previewResize = null
     previewResizeDraft.set(null)
-    if (drag.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId)
+    if (drag?.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId)
   }
 
   function finishPreviewResize(event) {
@@ -4946,15 +4956,26 @@ defineClientPayload({
   }
 
   function resizePreviewWithKeys(direction, event) {
-    const viewport = previewViewport()
-    if (!viewport || previewResize) return
+    const viewport = effectivePreviewViewport()
+    if (!viewport || !previewResizeAvailable() || previewResize || hostPreviewResizing()) return
     const step = event.shiftKey ? 50 : 10
     const deltaX = direction !== 'south' ? ({ ArrowLeft: -step, ArrowRight: step })[event.key] || 0 : 0
     const deltaY = direction.startsWith('south') ? ({ ArrowUp: -step, ArrowDown: step })[event.key] || 0 : 0
     if (!deltaX && !deltaY) return
     event.preventDefault()
     const next = browserPreviewTools().resizePreviewFromHandle(viewport, direction, deltaX, deltaY)
-    if (next.width !== viewport.width || next.height !== viewport.height) setPreviewViewport(next)
+    if (next.width === viewport.width && next.height === viewport.height) return
+    if (!hostPreviewSelected()) {
+      void setPreviewViewport(next)
+      return
+    }
+    // Key repeats extend the same draft before requesting a host resize.
+    previewResizeDraft.set(next)
+    previewResizeKeys?.stop()
+    previewResizeKeys = useTimeout(() => {
+      previewResizeKeys = null
+      void setPreviewViewport(next)
+    }, 180)
   }
 
   function selectPreviewTab(id) {
@@ -10965,7 +10986,7 @@ defineClientPayload({
       previewElementButton.current?.focus({ preventScroll: true })
       return
     }
-    if (previewResize && event.key === 'Escape') {
+    if ((previewResize || previewResizeKeys) && event.key === 'Escape') {
       event.preventDefault()
       cancelPreviewResize()
       return

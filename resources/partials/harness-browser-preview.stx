@@ -133,8 +133,8 @@
   </div>
   <p role="status" data-preview-recording class="px-3 py-2 text-xs" hidden :hidden="previewRecordingPhase() === 'idle'" :text="previewRecordingPhase() === 'saving' ? 'Saving recording…' : 'Recording preview · ' + browserPreviewTools()?.PREVIEW_RECORDING_SECONDS + '-second limit'"></p>
   <p role="status" class="px-3 py-2 text-xs" hidden :hidden="!browserPreviewCaptureStatus()" :text="browserPreviewCaptureStatus()"></p>
-  <div ref="previewDocumentsBox" data-preview-documents :data-device="!hostPreviewSelected() && Boolean(previewViewport())" class="relative flex-1 min-h-0 min-w-0">
-    <canvas data-host-preview-frame ref="hostPreviewCanvasBox" :data-interactive="hostPreviewInteractive() ? 'true' : 'false'" :role="hostPreviewInteractive() ? 'application' : 'img'" :tabindex="hostPreviewInteractive() ? 0 : -1" :aria-describedby="hostPreviewInteractive() ? 'host-preview-input-help' : null" aria-label="Live page rendered on the host" hidden :hidden="!hostPreviewSelected()" @click="clickHostPreview" @wheel="scrollHostPreview" @keydown="hostPreviewKeydown" @pointerdown="beginHostPreviewTouch" @pointerup="endHostPreviewTouch" @pointercancel="cancelHostPreviewTouch"></canvas>
+  <div ref="previewDocumentsBox" data-preview-documents :data-device="Boolean(previewViewport()) && (!hostPreviewSelected() || !browserPreviewFloating())" class="relative flex-1 min-h-0 min-w-0">
+    <canvas data-host-preview-frame ref="hostPreviewCanvasBox" :data-device="Boolean(previewViewport()) && !browserPreviewFloating()" :style="previewViewport() && !browserPreviewFloating() ? previewHandleStyle() : null" :data-interactive="hostPreviewInteractive() ? 'true' : 'false'" :role="hostPreviewInteractive() ? 'application' : 'img'" :tabindex="hostPreviewInteractive() ? 0 : -1" :aria-describedby="hostPreviewInteractive() ? 'host-preview-input-help' : null" aria-label="Live page rendered on the host" hidden :hidden="!hostPreviewSelected()" @click="clickHostPreview" @wheel="scrollHostPreview" @keydown="hostPreviewKeydown" @pointerdown="beginHostPreviewTouch" @pointerup="endHostPreviewTouch" @pointercancel="cancelHostPreviewTouch"></canvas>
     <div data-preview-empty class="grid absolute inset-0 gap-1 place-content-center px-4 text-center" :hidden="Boolean(shownPreviewUrl() || desktopForwardPanel() || previewServerRows().length || previewRecentRows().length)">
       <p class="font-medium text-sm">New tab</p>
       <p class="text-neutral-600 text-xs dark:text-neutral-400">Enter a website or local development server address.</p>
@@ -181,10 +181,10 @@
         </template>
       </template>
     </template>
-    <template :if="!hostPreviewSelected() && !browserPreviewFloating() && activePreviewUrl() && browserPreviewEmbedded() && previewViewport() && Boolean(previewHandleStyle())">
+    <template :if="previewResizeAvailable() && Boolean(previewHandleStyle())">
       <div data-preview-resize-handles :style="previewHandleStyle()" role="group" aria-label="Preview resize handles">
         <template :for="handle in previewResizeHandles" :key="handle.direction">
-          <button type="button" :data-preview-resize="handle.direction" :aria-label="handle.label + '. Use arrow keys to resize.'" @pointerdown="startPreviewResize(handle.direction, $event)" @pointermove="movePreviewResize" @pointerup="finishPreviewResize" @pointercancel="cancelPreviewResize" @lostpointercapture="cancelPreviewResize" @keydown="resizePreviewWithKeys(handle.direction, $event)"></button>
+          <button type="button" :data-preview-resize="handle.direction" :aria-disabled="hostPreviewResizing()" :aria-label="handle.label + '. Use arrow keys to resize.'" @pointerdown="startPreviewResize(handle.direction, $event)" @pointermove="movePreviewResize" @pointerup="finishPreviewResize" @pointercancel="cancelPreviewResize" @lostpointercapture="cancelPreviewResize" @keydown="resizePreviewWithKeys(handle.direction, $event)"></button>
         </template>
       </div>
     </template>
