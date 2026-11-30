@@ -41,6 +41,7 @@ export { createFileMentionPicker } from './packages/server/src/browser-file-ment
 export { createWorkspaceFiles, workspaceFileLocation, copyWorkspaceFileLink, scrollWorkspaceFileLine } from './packages/server/src/browser-workspace-files'
 export { MAX_PREVIEW_TABS, PREVIEW_DEVICE_PRESETS, PREVIEW_INK_COLOR, PREVIEW_INK_OUTLINE, annotateBrowserPreview, canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, cropBrowserPreview, navigatePreviewTab, normalizePreviewElement, normalizePreviewViewport, previewAddress, previewCropFromPoints, previewCropPoint, previewEmbeddedPoint, previewInkPath, previewViewportScale, previewViewportStyle, recentPreviewAddresses, reloadPreviewFrame, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, waitForProjectPreview, watchPreviewArea, watchPreviewServers } from './packages/server/src/browser-preview'
 export { PREVIEW_RECORDING_SECONDS, canRecordBrowserPreview, recordBrowserPreview } from './packages/server/src/browser-preview-recording'
+export { desktopPreviewRequest, watchDesktopPreviewForwards } from './packages/server/src/browser-preview'
 export { sendModelBatch } from './packages/server/src/browser-model-batch'
 export { createFollowUpActions } from './packages/server/src/browser-follow-ups'
 export { watchSubagentTranscript } from './packages/server/src/browser-subagent-transcript'

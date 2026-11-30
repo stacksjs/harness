@@ -126,6 +126,52 @@ export interface PreviewServerSnapshot {
   servers: PreviewServer[]
 }
 
+export interface DesktopPreviewForwards {
+  status: 'ready' | 'unavailable'
+  ports: { port: number, label: string, url: string | null }[]
+}
+
+export async function desktopPreviewRequest(
+  sessionId: number,
+  method: 'GET' | 'POST' | 'DELETE',
+  port?: number,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const query = new URLSearchParams({ session: String(sessionId) })
+  if (port !== undefined) query.set('port', String(port))
+  return await fetch('/__harness/preview-forwards?' + query, {
+    method,
+    cache: 'no-store',
+    headers: { 'x-harness-desktop-preview': '1' },
+    signal,
+  })
+}
+
+export function watchDesktopPreviewForwards(sessionId: number, changed: (snapshot: DesktopPreviewForwards) => void): () => void {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let available = false
+  async function refresh() {
+    let snapshot: DesktopPreviewForwards = { status: 'unavailable', ports: [] }
+    try {
+      const result = await desktopPreviewRequest(sessionId, 'GET', undefined, controller.signal)
+      if (result.status === 404) return
+      if (result.ok) snapshot = await result.json() as DesktopPreviewForwards
+      else if (!available) return
+    }
+    catch { if (!available) return }
+    if (controller.signal.aborted) return
+    available = true
+    changed(snapshot)
+    timer = setTimeout(() => void refresh(), 3000)
+  }
+  void refresh()
+  return () => {
+    controller.abort()
+    clearTimeout(timer)
+  }
+}
+
 export const MAX_PREVIEW_TABS = 12
 const MAX_HISTORY = 30
 

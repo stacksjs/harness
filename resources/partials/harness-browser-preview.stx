@@ -28,6 +28,9 @@
     <button type="button" hidden :hidden="!browserPreviewEmbedded() || !activePreviewUrl()" :aria-pressed="Boolean(previewViewport())" @click="togglePreviewViewport" class="harness-icon-button" aria-label="Device preview" title="Device preview">
       <span class="size-4 i-hugeicons-smart-phone-01" aria-hidden="true"></span>
     </button>
+    <button type="button" hidden :hidden="!desktopPreviewPorts()" :aria-expanded="desktopForwardPanel()" aria-controls="desktop-preview-forwards" aria-label="Forwarded ports" title="Forwarded ports" class="harness-icon-button" @click="desktopForwardPreference.set(!desktopForwardPanel())">
+      <span class="size-4 i-hugeicons-link-02" aria-hidden="true"></span>
+    </button>
     <button type="button" class="harness-icon-button" aria-label="Close browser pane" title="Close browser" @click="closeBrowserPreview()">
       <span class="size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
     </button>
@@ -50,6 +53,22 @@
       <span class="size-4 i-hugeicons-link-square-02" aria-hidden="true"></span>
     </a>
   </form>
+  <section id="desktop-preview-forwards" aria-labelledby="desktop-preview-forward-title" hidden :hidden="!desktopForwardPanel()" class="overflow-auto px-3 py-2 max-h-56">
+    <h3 id="desktop-preview-forward-title" class="mb-2 font-medium text-xs">Forwarded ports</h3>
+    <p class="text-xs" hidden :hidden="desktopPreviewPorts()?.ports.length" :text="desktopPreviewPorts()?.status === 'unavailable' ? 'Preview discovery is unavailable.' : 'No running dev server in this thread.'"></p>
+    <ul class="grid gap-1">
+      <template :for="entry in desktopPreviewPorts()?.ports || []" :key="entry.port">
+        <li class="flex flex-wrap gap-2 items-center py-1">
+          <span class="flex-1 min-w-24 text-xs" :text="entry.label + ' · ' + entry.port"></span>
+          <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="Boolean(entry.url)" :disabled="Boolean(desktopForwardPending())" :aria-label="'Forward port ' + entry.port" @click="changeDesktopPreviewForward(entry.port, 'POST')">Forward</button>
+          <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="!entry.url" @click="showForwardedPreview(entry.url)">Open</button>
+          <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="!entry.url" @click="copyForwardedPreview(entry.url, $event)">Copy link</button>
+          <button type="button" class="px-2 min-h-9 text-xs" hidden :hidden="!entry.url" :disabled="Boolean(desktopForwardPending())" @click="changeDesktopPreviewForward(entry.port, 'DELETE')">Stop</button>
+        </li>
+      </template>
+    </ul>
+    <p role="status" class="text-xs" hidden :hidden="!desktopForwardMessage()" :text="desktopForwardMessage()"></p>
+  </section>
   <div data-preview-device-controls role="group" aria-label="Preview dimensions" hidden :hidden="!activePreviewUrl() || !browserPreviewEmbedded() || !previewViewport()">
     <select ref="previewViewportPresetBox" aria-label="Device preset" @change="selectPreviewViewport">
       <option value="custom" :selected="!previewViewport()?.preset">Custom</option>
@@ -75,7 +94,7 @@
   <p role="status" data-preview-recording class="px-3 py-2 text-xs" hidden :hidden="previewRecordingPhase() === 'idle'" :text="previewRecordingPhase() === 'saving' ? 'Saving recording…' : 'Recording preview · ' + browserPreviewTools()?.PREVIEW_RECORDING_SECONDS + '-second limit'"></p>
   <p role="status" class="px-3 py-2 text-xs" hidden :hidden="!browserPreviewCaptureStatus()" :text="browserPreviewCaptureStatus()"></p>
   <div ref="previewDocumentsBox" data-preview-documents :data-device="Boolean(previewViewport())" class="relative flex-1 min-h-0 min-w-0">
-    <div data-preview-empty class="grid absolute inset-0 gap-1 place-content-center px-4 text-center" :hidden="Boolean(activePreviewUrl() || previewServerRows().length || previewRecentRows().length)">
+    <div data-preview-empty class="grid absolute inset-0 gap-1 place-content-center px-4 text-center" :hidden="Boolean(activePreviewUrl() || desktopForwardPanel() || previewServerRows().length || previewRecentRows().length)">
       <p class="font-medium text-sm">New tab</p>
       <p class="text-neutral-600 text-xs dark:text-neutral-400">Enter a website or local development server address.</p>
       <p :hidden="previewServers()?.status !== 'unavailable'" class="text-neutral-600 text-xs dark:text-neutral-400">Automatic server discovery is unavailable.</p>

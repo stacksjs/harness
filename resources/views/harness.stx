@@ -3326,6 +3326,42 @@ defineClientPayload({
     else previewServers.set(null)
   })
   onDestroy(() => stopPreviewScan?.())
+  const desktopPreviewPorts = state(null)
+  const desktopForwardPreference = state(null)
+  const desktopForwardPending = state(0)
+  const desktopForwardMessage = state('')
+  const desktopForwardPanel = derived(() => Boolean(desktopPreviewPorts()) && (desktopForwardPreference() ?? !activePreviewUrl()))
+  effect(() => {
+    const tools = browserPreviewTools()
+    if (!tools || !sessionId || previewDiscoveryAllowed || !browserPreviewOpen()
+      || !previewOwnerOrigin().startsWith('http://127.0.0.1:')) return
+    const stop = tools.watchDesktopPreviewForwards(sessionId, snapshot => {
+      if (!desktopForwardPending() && JSON.stringify(desktopPreviewPorts()) !== JSON.stringify(snapshot)) desktopPreviewPorts.set(snapshot)
+    })
+    return () => stop()
+  })
+  async function changeDesktopPreviewForward(port, method) {
+    if (desktopForwardPending()) return
+    desktopForwardPending.set(port)
+    desktopForwardMessage.set('')
+    try {
+      const snapshot = desktopPreviewPorts()
+      const result = await browserPreviewTools().desktopPreviewRequest(sessionId, method, port)
+      const body = await result.json().catch(() => null)
+      if (!result.ok) throw new Error(body?.error || 'Could not manage the preview forward.')
+      desktopPreviewPorts.set({ ...snapshot, ports: snapshot.ports.map(entry => entry.port === port ? { ...entry, url: body?.url || null } : entry) })
+      desktopForwardMessage.set(method === 'POST' ? 'Port forwarded.' : 'Forward stopped.')
+    }
+    catch (error) { desktopForwardMessage.set(error.message || 'Could not manage the preview forward.') }
+    finally { desktopForwardPending.set(0) }
+  }
+  function showForwardedPreview(url) {
+    desktopForwardPreference.set(false)
+    openListedPreview(url)
+  }
+  function copyForwardedPreview(url, event) {
+    return shareLink(event.currentTarget, url, 'Forwarded preview address copied.')
+  }
   const previewAddressDraft = state('')
   const previewError = state('')
   const browserPreviewPane = useRef('browserPreviewPaneBox')
