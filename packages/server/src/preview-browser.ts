@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import type { Browser, BrowserContext, Page, Route } from 'playwright-core'
+import type { Browser, BrowserContext, CDPSession, Page, Route } from 'playwright-core'
 import { isLoopbackHost } from './access'
-import type { PreviewBrowserInput, PreviewBrowserSize } from './preview-browser-input'
+import type { PreviewBrowserInput, PreviewBrowserNavigation, PreviewBrowserSize } from './preview-browser-input'
 import { openPreviewBrowserProxy } from './preview-browser-proxy'
 import { previewTunnelDestination } from './preview-tunnel'
 
@@ -20,14 +20,17 @@ interface PreviewScope {
 
 interface Preview extends PreviewScope {
   abort: AbortController
+  origin: string
   context?: BrowserContext
+  history?: CDPSession
+  navigation?: PreviewBrowserNavigation
   page?: Page
   expiresAt: number
   lastFrameAt?: number
   lastFrame?: Uint8Array<ArrayBuffer>
   pendingFrame?: Promise<Uint8Array<ArrayBuffer>>
   inputPending?: boolean
-  viewportPending?: Promise<void>
+  pageChangePending?: Promise<void>
 }
 
 export class PreviewBrowserError extends Error {
@@ -49,6 +52,12 @@ export function previewBrowserDestination(address: unknown, inventory: readonly 
   destination.search = requested.search
   destination.hash = requested.hash
   return destination
+}
+
+function scopedPageUrl(value: string | undefined, origin: string, base = origin): URL | undefined {
+  if (!value) return
+  const url = URL.parse(value, base)
+  if (url?.protocol === 'http:' && url.origin === origin && !url.username && !url.password && url.href.length <= 4096) return url
 }
 
 async function servePreviewResource(route: Route, origin: string, signal: AbortSignal): Promise<void> {
@@ -128,7 +137,7 @@ export class PreviewBrowser {
   async open(scope: PreviewScope, destination: URL, viewport: PreviewBrowserSize = defaultViewport): Promise<string> {
     if (this.stopped || this.previews.size >= maxSessions) throw new PreviewBrowserError(409, 'The host preview browser is busy.')
     const id = randomUUID()
-    const preview: Preview = { ...scope, abort: new AbortController(), expiresAt: Date.now() + idleTimeout }
+    const preview: Preview = { ...scope, origin: destination.origin, abort: new AbortController(), expiresAt: Date.now() + idleTimeout }
     this.previews.set(id, preview)
     this.timer ??= setInterval(() => this.endMatching(entry => entry.expiresAt <= Date.now()), 5000)
     this.timer.unref()
@@ -153,9 +162,11 @@ export class PreviewBrowser {
       })
       const page = await context.newPage()
       preview.page = page
+      preview.history = await context.newCDPSession(page)
       page.on('popup', popup => void popup.close().catch(() => {}))
       await page.goto(destination.href, { waitUntil: 'domcontentloaded', timeout: 10_000 })
       if (this.previews.get(id) !== preview) throw new PreviewBrowserError(404, 'The preview session closed.')
+      preview.expiresAt = Date.now() + idleTimeout
       return id
     }
     catch (error) {
@@ -166,21 +177,31 @@ export class PreviewBrowser {
     }
   }
 
+  navigation(id: string, scope: PreviewScope): PreviewBrowserNavigation | undefined {
+    return this.scoped(id, scope)?.navigation
+  }
+
   async frame(id: string, scope: PreviewScope): Promise<Uint8Array<ArrayBuffer>> {
     const entry = this.scoped(id, scope)
     if (!entry?.page) throw new PreviewBrowserError(404, 'The preview session closed.')
     entry.expiresAt = Date.now() + idleTimeout
-    // A frame being captured before a resize may finish at the old size.
-    // Wait for the resize before reusing or starting a capture.
-    if (entry.viewportPending) {
-      await entry.viewportPending.catch(() => {})
+    // Let navigation and viewport updates finish before starting a capture.
+    if (entry.pageChangePending) {
+      await entry.pageChangePending.catch(() => {})
       if (this.scoped(id, scope) !== entry) throw new PreviewBrowserError(404, 'The preview session closed.')
     }
     if (entry.lastFrame && Date.now() - (entry.lastFrameAt ?? 0) < minimumFrameInterval) return entry.lastFrame
     const page = entry.page
     entry.pendingFrame ??= page.screenshot({ type: 'jpeg', quality: 72, timeout: 8000 })
-      .then((frame) => {
+      .then(async (frame) => {
+        const history = await entry.history?.send('Page.getNavigationHistory')
         if (this.scoped(id, scope) !== entry) throw new PreviewBrowserError(404, 'The preview session closed.')
+        const url = scopedPageUrl(page.url(), entry.origin)
+        entry.navigation = url && history && {
+          url: url.href,
+          back: Boolean(scopedPageUrl(history.entries[history.currentIndex - 1]?.url, entry.origin)),
+          forward: Boolean(scopedPageUrl(history.entries[history.currentIndex + 1]?.url, entry.origin)),
+        }
         entry.lastFrame = new Uint8Array(frame)
         entry.lastFrameAt = Date.now()
         return entry.lastFrame
@@ -201,14 +222,31 @@ export class PreviewBrowser {
     entry.expiresAt = Date.now() + idleTimeout
     entry.inputPending = true
     const page = entry.page
+    const changesPage = input.type === 'viewport' || input.type === 'navigate' || input.type === 'history' || input.type === 'reload'
     const assertActive = () => {
       if (this.scoped(id, scope) !== entry) throw new PreviewBrowserError(404, 'The preview session closed.')
     }
     const deliver = async () => {
-      if (input.type === 'viewport') {
+      if (changesPage) {
         await entry.pendingFrame?.catch(() => {})
         assertActive()
-        await page.setViewportSize(input.size ?? defaultViewport)
+        if (input.type === 'viewport') await page.setViewportSize(input.size ?? defaultViewport)
+        else if (input.type === 'navigate') {
+          const destination = scopedPageUrl(input.url, entry.origin, page.url())
+          if (!destination) throw new PreviewBrowserError(400, 'Enter a page on this development server.')
+          await page.goto(destination.href, { waitUntil: 'domcontentloaded', timeout: 5000 })
+        }
+        else if (input.type === 'reload') {
+          if (!scopedPageUrl(page.url(), entry.origin)) throw new PreviewBrowserError(400, 'Open a page on this development server.')
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: 5000 })
+        }
+        else {
+          const history = await entry.history?.send('Page.getNavigationHistory')
+          const next = history?.entries[history.currentIndex + (input.direction === 'back' ? -1 : 1)]
+          if (!next || !scopedPageUrl(next.url, entry.origin)) throw new PreviewBrowserError(409, 'That preview history entry is unavailable.')
+          assertActive()
+          await entry.history?.send('Page.navigateToHistoryEntry', { entryId: next.id })
+        }
         entry.lastFrame = undefined
       }
       else if (input.type === 'key') await page.keyboard.press(input.key)
@@ -238,7 +276,7 @@ export class PreviewBrowser {
     })
     try {
       const pending = Promise.race([deliver(), timeout])
-      if (input.type === 'viewport') entry.viewportPending = pending
+      if (changesPage) entry.pageChangePending = pending
       await pending
       entry.lastFrameAt = undefined
     }
@@ -249,7 +287,7 @@ export class PreviewBrowser {
     }
     finally {
       clearTimeout(timer)
-      entry.viewportPending = undefined
+      entry.pageChangePending = undefined
       entry.inputPending = false
     }
   }

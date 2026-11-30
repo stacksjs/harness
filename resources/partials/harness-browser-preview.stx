@@ -55,17 +55,17 @@
     </button>
   </header>
   <form data-preview-address class="flex gap-1 items-center px-2 py-1" hidden :hidden="browserPreviewFloating()" @submit.prevent="openPreviewAddress">
-    <button type="button" class="harness-icon-button" aria-label="Browser back" title="Back" :disabled="hostPreviewSelected() || !activePreviewTab()?.index" @click="stepPreviewHistory(-1)">
+    <button type="button" class="harness-icon-button" aria-label="Browser back" title="Back" :disabled="hostPreviewSelected() ? !hostPreviewNavigation()?.back || hostPreviewNavigating() : !activePreviewTab()?.index" @click="hostPreviewSelected() ? changeHostPreviewPage({ type: 'history', direction: 'back' }) : stepPreviewHistory(-1)">
       <span class="size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>
     </button>
-    <button type="button" class="harness-icon-button" aria-label="Browser forward" title="Forward" :disabled="hostPreviewSelected() || !activePreviewTab() || activePreviewTab().index >= activePreviewTab().history.length - 1" @click="stepPreviewHistory(1)">
+    <button type="button" class="harness-icon-button" aria-label="Browser forward" title="Forward" :disabled="hostPreviewSelected() ? !hostPreviewNavigation()?.forward || hostPreviewNavigating() : !activePreviewTab() || activePreviewTab().index >= activePreviewTab().history.length - 1" @click="hostPreviewSelected() ? changeHostPreviewPage({ type: 'history', direction: 'forward' }) : stepPreviewHistory(1)">
       <span class="size-4 i-hugeicons-arrow-right-01" aria-hidden="true"></span>
     </button>
-    <button type="button" ref="browserPreviewReloadBox" class="harness-icon-button" aria-label="Reload preview" title="Reload" :disabled="hostPreviewSelected() || !activePreviewUrl() || !browserPreviewEmbedded()" @click="reloadBrowserPreview">
+    <button type="button" ref="browserPreviewReloadBox" class="harness-icon-button" aria-label="Reload preview" title="Reload" :disabled="hostPreviewSelected() ? hostPreviewPhase() !== 'live' || hostPreviewNavigating() : !activePreviewUrl() || !browserPreviewEmbedded()" @click="reloadBrowserPreview">
       <span class="size-4 i-hugeicons-refresh" aria-hidden="true"></span>
     </button>
-    <input type="text" inputmode="url" ref="browserPreviewAddressBox" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Preview address" placeholder="Enter a URL" :disabled="!activePreviewTab()" :readonly="hostPreviewSelected()" :value="hostPreviewSelected() ? hostPreviewAddress() : previewAddressDraft()" @input="previewAddressDraft.set($event.currentTarget.value)" @keydown="guardPreviewComposition" class="flex-1 px-2 min-w-0 rounded-md">
-    <button type="submit" class="harness-icon-button" aria-label="Open preview address" title="Go" :disabled="hostPreviewSelected() || !browserPreviewTools() || !previewAddressDraft().trim()">
+    <input type="text" inputmode="url" ref="browserPreviewAddressBox" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Preview address" placeholder="Enter a URL" :disabled="!activePreviewTab()" :readonly="hostPreviewSelected() && hostPreviewPhase() !== 'live'" :value="hostPreviewSelected() ? hostPreviewDraft() : previewAddressDraft()" @input="hostPreviewSelected() ? hostPreviewDraft.set($event.currentTarget.value) : previewAddressDraft.set($event.currentTarget.value)" @keydown="guardPreviewComposition" class="flex-1 px-2 min-w-0 rounded-md">
+    <button type="submit" class="harness-icon-button" aria-label="Open preview address" title="Go" :disabled="hostPreviewSelected() ? hostPreviewPhase() !== 'live' || hostPreviewNavigating() || !hostPreviewDraft().trim() : !browserPreviewTools() || !previewAddressDraft().trim()">
       <span class="size-4 i-hugeicons-arrow-right-02" aria-hidden="true"></span>
     </button>
     <a class="harness-icon-button" aria-label="Open preview in browser" title="Open externally" hidden :hidden="!activePreviewUrl() || !browserPreviewEmbedded()" :href="activePreviewUrl() || null" target="_blank" rel="noopener noreferrer">
@@ -118,7 +118,7 @@
   <div data-host-preview-controls class="gap-2 items-center px-3 py-1 text-xs" hidden :hidden="!hostPreviewSelected() && (!hostPreviewOffered() || browserPreviewFloating())">
     <button type="button" ref="hostPreviewStartBox" class="px-2 min-h-9 rounded-md border border-current" hidden :hidden="hostPreviewSelected()" @click="startHostPreview()">Render on host</button>
     <span role="status" class="flex-1 leading-tight" hidden :hidden="!hostPreviewSelected() || hostPreviewPhase() === 'failed'" :text="hostPreviewPhase() === 'starting' ? 'Starting host preview…' : hostPreviewPhase() === 'reconnecting' ? 'Reconnecting to host preview…' : hostPreviewResizing() ? 'Resizing host preview…' : hostPreviewInteractive() ? 'Host preview · interactive' : 'Host preview · read-only'"></span>
-    <button type="button" ref="hostPreviewInteractBox" class="shrink-0 px-2 min-h-9 border border-current rounded-md" hidden :hidden="hostPreviewPhase() !== 'live'" :disabled="hostPreviewResizing()" :aria-pressed="hostPreviewInteractive()" @click="toggleHostPreviewControl" :text="hostPreviewInteractive() ? 'Stop input' : 'Interact'">Interact</button>
+    <button type="button" ref="hostPreviewInteractBox" class="shrink-0 px-2 min-h-9 border border-current rounded-md" hidden :hidden="hostPreviewPhase() !== 'live'" :disabled="hostPreviewResizing() || hostPreviewNavigating()" :aria-pressed="hostPreviewInteractive()" @click="toggleHostPreviewControl" :text="hostPreviewInteractive() ? 'Stop input' : 'Interact'">Interact</button>
     <button type="button" ref="hostPreviewDirectBox" class="px-2 min-h-9 shrink-0" hidden :hidden="!hostPreviewSelected()" @click="stopHostPreview(true)" :text="hostPreviewReturnLabel()">Direct preview</button>
   </div>
   <form data-host-preview-input class="gap-2 items-center px-3 py-1 text-xs" hidden :hidden="!hostPreviewInteractive()" @submit.prevent="submitHostPreviewText">

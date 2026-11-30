@@ -1,5 +1,5 @@
 import { isPreviewBrowserKey } from './preview-browser-input'
-import type { PreviewBrowserInput, PreviewBrowserSize } from './preview-browser-input'
+import type { PreviewBrowserInput, PreviewBrowserNavigation, PreviewBrowserSize } from './preview-browser-input'
 
 export type HostPreviewStatus = 'live' | 'reconnecting'
 export type SendPreviewInput = (input: PreviewBrowserInput, signal: AbortSignal) => Promise<void>
@@ -51,6 +51,7 @@ export async function followHostPreview(
   onStatus: (status: HostPreviewStatus) => void,
   onInput?: (send: SendPreviewInput) => void,
   viewport?: PreviewBrowserSize,
+  onNavigation?: (navigation: PreviewBrowserNavigation) => void,
 ): Promise<void> {
   signal.throwIfAborted()
   const context = canvas.getContext('2d')
@@ -116,6 +117,8 @@ export async function followHostPreview(
           context.drawImage(frame, 0, 0)
         }
         finally { frame.close() }
+        const navigation = response.headers.get('x-harness-preview-navigation')
+        if (navigation && onNavigation) onNavigation(JSON.parse(navigation))
         if (errors || !receivedFrame) {
           onStatus('live')
           receivedFrame = true

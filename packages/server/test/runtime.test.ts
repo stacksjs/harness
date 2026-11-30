@@ -721,6 +721,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           const frame = await fetch(url, { headers: cookies(viewer) })
           expect(frame.headers.get('content-type')).toBe('image/jpeg')
           expect(frame.headers.get('cache-control')).toBe('private, no-store')
+          expect(JSON.parse(frame.headers.get('x-harness-preview-navigation')!)).toEqual({ url: sites.owned, back: false, forward: false })
           expect([...new Uint8Array(await frame.arrayBuffer()).slice(0, 2)]).toEqual([0xFF, 0xD8])
           expect((await fetch(endpoint(other) + '/' + id, { headers: cookies(viewer) })).status).toBe(404)
           expect((await fetch(url, { headers: cookies(secondViewer) })).status).toBe(404)

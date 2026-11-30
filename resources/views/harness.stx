@@ -3252,6 +3252,9 @@ defineClientPayload({
   const hostPreviewEnabled = state(false)
   const hostPreviewPhase = state('idle')
   const hostPreviewAddress = state('')
+  const hostPreviewDraft = state('')
+  const hostPreviewNavigation = state(null)
+  const hostPreviewNavigating = state(false)
   const hostPreviewError = state('')
   const hostPreviewReturnLabel = state(previewDiscoveryAllowed ? 'Direct preview' : 'Back to previews')
   const previewServerListTitle = state(previewDiscoveryAllowed ? 'Local servers' : 'Host development servers')
@@ -4273,6 +4276,9 @@ defineClientPayload({
     hostPreviewResizing.set(false)
     hostPreviewPhase.set('idle')
     hostPreviewAddress.set('')
+    hostPreviewDraft.set('')
+    hostPreviewNavigation.set(null)
+    hostPreviewNavigating.set(false)
     hostPreviewError.set('')
     if (restoreFocus) void nextTick(() => [browserPreviewFloating() ? previewFloatHandle.current : null,
       hostPreviewStart.current, browserPreviewAddress.current].find(element => element?.getClientRects().length)?.focus())
@@ -4384,6 +4390,8 @@ defineClientPayload({
     hostPreviewError.set('')
     previewError.set('')
     hostPreviewAddress.set(url)
+    hostPreviewDraft.set(url)
+    hostPreviewNavigation.set(null)
     hostPreviewPhase.set('starting')
     void nextTick(() => hostPreviewDirect.current?.focus())
     try {
@@ -4397,7 +4405,17 @@ defineClientPayload({
         }
       }, send => {
         if (hostPreviewRequest === request) sendHostPreviewInput = send
-      }, previewViewport() || hostPreviewFill)
+      }, previewViewport() || hostPreviewFill, navigation => {
+        if (hostPreviewRequest !== request) return
+        const previous = hostPreviewAddress()
+        if (navigation.url !== previous) {
+          hostPreviewAddress.set(navigation.url)
+          if (hostPreviewDraft() === previous || hostPreviewNavigating()) hostPreviewDraft.set(navigation.url)
+        }
+        const last = hostPreviewNavigation()
+        if (last?.back !== navigation.back || last?.forward !== navigation.forward)
+          hostPreviewNavigation.set({ back: navigation.back, forward: navigation.forward })
+      })
     }
     catch (error) {
       if (hostPreviewRequest === request) {
@@ -5005,8 +5023,34 @@ defineClientPayload({
     if (event.key === 'Enter' && (event.isComposing || event.keyCode === 229)) event.preventDefault()
   }
 
+  async function changeHostPreviewPage(input) {
+    const request = hostPreviewRequest
+    const send = sendHostPreviewInput
+    if (!request || !send || hostPreviewPhase() !== 'live' || hostPreviewResizing() || hostPreviewNavigating()) return
+    stopHostPreviewControl()
+    cancelPreviewResize()
+    previewError.set('')
+    hostPreviewNavigating.set(true)
+    const submitted = hostPreviewDraft()
+    try {
+      await send(input, request.signal)
+      if (hostPreviewRequest === request && input.type === 'navigate' && hostPreviewDraft() === submitted)
+        hostPreviewDraft.set(hostPreviewAddress())
+    }
+    catch (error) {
+      if (hostPreviewRequest === request) previewError.set(error?.message || 'Could not open the preview page.')
+    }
+    finally {
+      if (hostPreviewRequest === request) hostPreviewNavigating.set(false)
+    }
+  }
+
   function openPreviewAddress() {
-    if (hostPreviewSelected()) return
+    if (hostPreviewSelected()) {
+      const url = hostPreviewDraft().trim()
+      if (url) void changeHostPreviewPage(url === hostPreviewAddress() ? { type: 'reload' } : { type: 'navigate', url })
+      return
+    }
     const tab = activePreviewTab()
     const origin = previewOwnerOrigin()
     if (!tab || !origin || !browserPreviewTools()) return
@@ -5376,6 +5420,10 @@ defineClientPayload({
   }
 
   function reloadBrowserPreview() {
+    if (hostPreviewSelected()) {
+      void changeHostPreviewPage({ type: 'reload' })
+      return
+    }
     cancelPreviewElementPick()
     cancelPreviewRecording()
     previewError.set('')

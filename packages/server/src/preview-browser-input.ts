@@ -8,10 +8,19 @@ export function parsePreviewBrowserSize(value: unknown): PreviewBrowserSize | un
   if (size) return { width: size.width, height: size.height }
 }
 
+export interface PreviewBrowserNavigation {
+  url: string
+  back: boolean
+  forward: boolean
+}
+
 export type PreviewBrowserInput =
   | { type: 'click', x: number, y: number, frame?: PreviewBrowserSize }
   | { type: 'scroll', x: number, y: number, dx: number, dy: number, frame?: PreviewBrowserSize }
   | { type: 'viewport', size?: PreviewBrowserSize }
+  | { type: 'navigate', url: string }
+  | { type: 'history', direction: 'back' | 'forward' }
+  | { type: 'reload' }
   | { type: 'key', key: string }
   | { type: 'text', text: string }
 
@@ -38,7 +47,7 @@ function scrollDistance(value: unknown): value is number {
 
 export function parsePreviewBrowserInput(value: unknown): PreviewBrowserInput | undefined {
   if (!value || typeof value !== 'object') return
-  const { type, x, y, dx, dy, key, text, frame, size } = value as Record<string, unknown>
+  const { type, x, y, dx, dy, key, text, frame, size, url, direction } = value as Record<string, unknown>
   if (type === 'viewport') {
     if (size == null) return { type }
     const dimensions = parsePreviewBrowserSize(size)
@@ -51,6 +60,9 @@ export function parsePreviewBrowserInput(value: unknown): PreviewBrowserInput | 
     if (type === 'click') return { type, ...point }
     if (scrollDistance(dx) && scrollDistance(dy)) return { type, ...point, dx, dy }
   }
+  if (type === 'navigate' && typeof url === 'string' && url.length > 0 && url.length <= 4096) return { type, url }
+  if (type === 'history' && (direction === 'back' || direction === 'forward')) return { type, direction }
+  if (type === 'reload') return { type }
   if (type === 'key' && typeof key === 'string' && isPreviewBrowserKey(key)) return { type, key }
   if (type === 'text' && typeof text === 'string' && text.length > 0 && text.length <= maxPreviewInputText && !text.includes('\0'))
     return { type, text }

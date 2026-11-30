@@ -3168,7 +3168,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             const frame = await previewBrowser.frame(id, scope)
             if (!authorised()) return error(401, 'This device has lost access to the preview.')
             if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
-            return new Response(frame, { headers: { ...headers, 'content-type': 'image/jpeg' } })
+            const navigation = previewBrowser.navigation(id, scope)
+            return new Response(frame, { headers: {
+              ...headers, 'content-type': 'image/jpeg',
+              ...(navigation && { 'x-harness-preview-navigation': JSON.stringify(navigation) }),
+            } })
           }
           if (id && request.method === 'PATCH') {
             const raw = await readRepositoryBody(request, 16_384)

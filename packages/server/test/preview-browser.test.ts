@@ -108,7 +108,7 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
   }
 }, 55_000)
 
-test.skipIf(!executable)('reloads the live preview through its WebSocket and closes all traffic with the preview', async () => {
+test.skipIf(!executable)('keeps live reload and in-page navigation scoped to the verified listener', async () => {
   let outsideRequests = 0
   const outside = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
     outsideRequests++
@@ -132,7 +132,7 @@ test.skipIf(!executable)('reloads the live preview through its WebSocket and clo
         if (searchParams.has('echo')) echoed++
         return new Response(null, { status: 204 })
       }
-      if (pathname !== '/') return new Response(null, { status: 404 })
+      if (pathname !== '/' && pathname !== '/details') return new Response(null, { status: 404 })
       documents++
       return new Response(`<!doctype html><body><h1>Revision ${documents}</h1><script>
         const live = new WebSocket('/socket', 'vite-hmr');
@@ -169,6 +169,32 @@ test.skipIf(!executable)('reloads the live preview through its WebSocket and clo
     while (echoed < 2 && Date.now() < deadline) await Bun.sleep(50)
     expect(documents).toBe(2)
     expect(echoed).toBe(2)
+    expect(outsideRequests).toBe(0)
+    async function navigation(path: string, back: boolean, forward: boolean) {
+      const expected = { url: new URL(path, site.url).href, back, forward }
+      const end = Date.now() + 5000
+      do {
+        await browser.frame(id, scope)
+        const current = browser.navigation(id, scope)
+        if (current?.url === expected.url && current.back === back && current.forward === forward) break
+        await Bun.sleep(100)
+      } while (Date.now() < end)
+      expect(browser.navigation(id, scope)).toEqual(expected)
+    }
+    await navigation('/', false, false)
+    await expect(browser.interact(id, scope, { type: 'navigate', url: outside.url.href })).rejects.toMatchObject({ status: 400 })
+    await expect(browser.interact(id, scope, { type: 'navigate', url: 'blob:' + site.url.origin + '/fixture' }))
+      .rejects.toMatchObject({ status: 400 })
+    await browser.interact(id, scope, { type: 'navigate', url: '/details?page=2' })
+    await navigation('/details?page=2', true, false)
+    await browser.interact(id, scope, { type: 'history', direction: 'back' })
+    await navigation('/', false, true)
+    await browser.interact(id, scope, { type: 'history', direction: 'forward' })
+    await navigation('/details?page=2', true, false)
+    const beforeReload = documents
+    await browser.interact(id, scope, { type: 'reload' })
+    await navigation('/details?page=2', true, false)
+    expect(documents).toBe(beforeReload + 1)
     expect(outsideRequests).toBe(0)
     await browser.close(id, scope)
     deadline = Date.now() + 5000
