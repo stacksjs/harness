@@ -1,12 +1,54 @@
 <script server>
 const view = $props
 export const childCodecUrl = view.codecUrl || ''
-defineClientPayload({ childCodecUrl })
+export const childLive = view.live || null
+defineClientPayload({ childCodecUrl, childLive })
 </script>
 
 <script client>
   const announcement = state('')
+  const childRoot = useRef('childRoot')
+  const childConnection = state('')
   let controls
+  let lifetime
+  let live
+
+  async function openChildTranscript() {
+    if (!childLive || !childCodecUrl || lifetime) return
+    const token = new AbortController()
+    lifetime = token
+    try {
+      controls ||= import(childCodecUrl)
+      const { watchSubagentTranscript } = await controls
+      if (token.signal.aborted || !childRoot.current) return
+      live = watchSubagentTranscript(childRoot.current, childLive, {
+        announce: message => announcement.set(message),
+        connection: message => childConnection.set(message),
+      })
+    }
+    catch {
+      if (!token.signal.aborted) childConnection.set('Could not load live updates.')
+    }
+  }
+
+  function closeChildTranscript() {
+    lifetime?.abort()
+    lifetime = undefined
+    live?.dispose()
+    live = undefined
+  }
+
+  function refreshChildTranscript(event) {
+    if (!live || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (live.refresh()) event.preventDefault()
+  }
+
+  onMount(openChildTranscript)
+  onUnmounted(closeChildTranscript)
+  useEventListener('pagehide', closeChildTranscript)
+  useEventListener('pageshow', (event) => {
+    if (event.persisted) void openChildTranscript()
+  })
 
   async function handleTranscriptAction(event) {
     if (!childCodecUrl || !event.target?.closest?.('[data-wrap-code], [data-copy-code], [data-copy-table]')) return
@@ -20,56 +62,17 @@ defineClientPayload({ childCodecUrl })
   }
 </script>
 
-<main data-harness-shell data-subagent-transcript class="text-neutral-900 dark:text-neutral-100">
+<main data-harness-shell data-subagent-transcript ref="childRoot" @click="handleTranscriptAction" class="text-neutral-900 dark:text-neutral-100">
   <p role="status" class="sr-only" :text="announcement()"></p>
   <div class="mx-auto pb-10 px-4 sm:px-7 max-w-3xl">
     <nav aria-label="Subagent navigation" class="flex gap-2 items-center justify-between pt-4">
-      <a href="{{ view.parentHref }}" class="inline-flex gap-2 items-center px-2 min-h-11 min-w-0 text-sm hover:bg-black/5 rounded-lg dark:hover:bg-white/10">
+      <a href="{{ view.parentHref }}" class="inline-flex gap-2 items-center px-2 min-h-11 min-w-0 text-sm hover:bg-black/5 dark:hover:bg-white/10 rounded-lg">
         <span class="inline-block shrink-0 size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>
         <span class="truncate" title="{{ view.parentTitle }}">Parent thread</span>
       </a>
-      <a href="{{ view.refreshHref }}" class="inline-flex items-center px-2 min-h-11 text-sm hover:bg-black/5 rounded-lg dark:hover:bg-white/10">Refresh</a>
+      <a href="{{ view.refreshHref }}" @click="refreshChildTranscript" class="inline-flex items-center px-2 min-h-11 text-sm hover:bg-black/5 dark:hover:bg-white/10 rounded-lg">Refresh</a>
     </nav>
-    <header class="pb-4 pt-3 border-b border-black/10 dark:border-white/15">
-      <h1 class="m-0 font-semibold text-xl [overflow-wrap:anywhere]">{!! view.titleHtml !!}</h1>
-      <p data-subagent-status class="mb-0 mt-1 text-neutral-600 text-xs dark:text-neutral-300">{{ view.status }}</p>
-      @if(view.summaryHtml)
-        <p class="mb-0 mt-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{!! view.summaryHtml !!}</p>
-      @endif
-      @if(view.stopError)
-        <p role="alert" class="mt-3 text-red-700 text-sm dark:text-red-300">{{ view.stopError }}</p>
-      @endif
-      @if(view.stopPending)
-        <p role="status" class="mt-3 text-neutral-600 text-sm dark:text-neutral-300">Stop requested. Refresh to check the outcome.</p>
-      @elseif(view.stopHref)
-        <form method="post" action="{{ view.stopHref }}" class="mt-3">
-          <button type="submit" class="inline-flex items-center px-3 min-h-11 text-sm hover:bg-black/5 dark:hover:bg-white/10 border border-black/15 rounded-lg dark:border-white/20">Stop subagent</button>
-        </form>
-      @endif
-    </header>
-
-    @if(view.activity.length)
-      <section aria-label="Subagent activity" @click="handleTranscriptAction" class="mt-5">
-        @foreach(view.activity as entry)
-          <article data-subagent-entry="{{ entry.turnId }}" class="mb-4 py-3 border-b border-black/10 dark:border-white/15">
-            @if(entry.tools.length)
-              <ul aria-label="Tool activity" class="m-0 mb-3 p-0 list-none">
-                @foreach(entry.tools as tool)
-                  <li class="flex flex-wrap gap-2 items-baseline mb-1 text-[12px] [overflow-wrap:anywhere]">
-                    <span class="font-mono">{!! tool.nameHtml !!}</span>
-                    <span class="text-neutral-600 dark:text-neutral-300">{{ tool.status }}</span>
-                  </li>
-                @endforeach
-              </ul>
-            @endif
-            @foreach(entry.replies as reply)
-              <div class="transcript-markdown mb-2" data-subagent-answer="{{ reply.id }}"></div>
-            @endforeach
-          </article>
-        @endforeach
-      </section>
-    @else
-      <p class="mt-5 text-neutral-600 text-sm dark:text-neutral-300">No subagent reply has been recorded.</p>
-    @endif
+    <p role="status" class="mt-2 text-neutral-600 text-sm dark:text-neutral-300" :hidden="!childConnection()" :text="childConnection()"></p>
+    @include('../partials/harness-subagent-content')
   </div>
 </main>

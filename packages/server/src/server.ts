@@ -3357,9 +3357,17 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const stopHref = control?.status === 'available'
           ? url.pathname + '?' + new URLSearchParams({ turn: String(control.turnId), launch: control.parentCallId })
           : undefined
-        return renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-subagent.stx'), {
-          ...view, codecUrl, refreshHref: url.pathname, stopHref, stopPending: control?.status === 'requested', stopError,
-        })
+        const childContent = { ...view, stopHref, stopPending: control?.status === 'requested', stopError }
+        const fragment = request.method === 'GET' && url.searchParams.get('view') === 'activity'
+        const live = {
+          socketUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
+          sessionId: session.id, originTurnId, taskId, sinceSeq: session.lastSeq,
+          address: url.pathname + '?view=activity',
+        }
+        const path = fragment ? 'resources/partials/harness-subagent-content.stx' : 'resources/views/harness-subagent.stx'
+        return renderHarnessTemplate(join(process.cwd(), path), {
+          ...view, childContent, live, codecUrl, refreshHref: url.pathname,
+        }, fragment ? { autoShell: false } : undefined)
           .then(html => new Response(renderSubagentAnswers(html, view), { status, headers }))
           .catch(() => new Response('Could not load the subagent transcript.', { status: 503, headers }))
       }

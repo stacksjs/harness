@@ -41,6 +41,7 @@ export { createWorkspaceFiles, workspaceFileLocation, copyWorkspaceFileLink, scr
 export { MAX_PREVIEW_TABS, canEmbedBrowserPreview, navigatePreviewTab, previewAddress, reloadPreviewFrame, restoreBrowserPreview, waitForProjectPreview, watchPreviewServers } from './packages/server/src/browser-preview'
 export { sendModelBatch } from './packages/server/src/browser-model-batch'
 export { createFollowUpActions } from './packages/server/src/browser-follow-ups'
+export { watchSubagentTranscript } from './packages/server/src/browser-subagent-transcript'
 export { createSessionSocket } from './packages/server/src/browser-session-socket'
 export { stageThreadFileDrop, takeThreadFileDrop } from './packages/server/src/browser-thread-file-drop'
 export { createThreadSidebar } from './packages/server/src/browser-thread-sidebar'

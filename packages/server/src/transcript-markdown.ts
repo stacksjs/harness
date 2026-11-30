@@ -100,7 +100,7 @@ export function renderPullRequestCommentMarkdown(source: string): string {
 }
 
 export function setTranscriptCodeWrap(button: Element, wrapped: boolean): void {
-  const response = button.closest('[data-response]')
+  const response = button.closest('[data-response], [data-subagent-answer]')
   if (response && !wrapped) responsesWithWrapOverrides.add(response)
   button.setAttribute('aria-pressed', String(wrapped))
   button.closest('.transcript-code')?.setAttribute('data-wrap', String(wrapped))
@@ -165,8 +165,12 @@ export function addTranscriptFinalResponse(fullResponse: Element, source: string
 
 /** Keep the unchanged leading blocks and replace only the changed tail. */
 export function updateTranscriptMarkdown(response: Element, source: string): void {
+  updateTranscriptMarkup(response, renderTranscriptMarkdown(source))
+}
+
+export function updateTranscriptMarkup(response: Element, html: string): void {
   const template = response.ownerDocument.createElement('template')
-  template.innerHTML = renderTranscriptMarkdown(source)
+  template.innerHTML = html
   if (responsesWithWrapOverrides.has(response)) retainCodeWrapOverrides(response, template.content)
   let previous = response.firstChild
   let next = template.content.firstChild

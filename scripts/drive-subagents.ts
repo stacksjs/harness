@@ -1,6 +1,6 @@
 import type { Command } from '../packages/contract/src/index'
 import type { Driver, StartTurnInput } from '../packages/drivers/src/types'
-import type { Browser, Locator } from 'playwright-core'
+import type { Browser, Locator, Page } from 'playwright-core'
 import { strict as assert } from 'node:assert'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -93,9 +93,20 @@ try {
   const warm = await renderHarnessView(viewProps(host.engine.current, { sessionId, serverUrl: `ws://127.0.0.1:${host.server.port}/ws` }))
   assert.ok(warm?.includes('data-composer'))
   browser = await engine.launch({ timeout: 120_000 })
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' })
+  const page = await context.newPage()
   page.setDefaultTimeout(90_000)
   await page.clock.setFixedTime(at)
+  let offline = false
+  let disconnect = async () => {}
+  await page.routeWebSocket('**/ws', async (route) => {
+    if (offline) {
+      await route.close({ code: 1001 })
+      return
+    }
+    route.connectToServer()
+    disconnect = () => route.close({ code: 1001 })
+  })
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(url, { waitUntil: 'commit', timeout: 90_000 })
@@ -104,17 +115,17 @@ try {
   const agent = page.locator('[data-subagent-task="check-notes"]')
   const reply = agent.locator('[data-subagent-reply]')
   const childTool = page.locator('[data-tool-call="read-notes"][data-parent-tool-call="launch-notes"]')
-  async function capture(state: string, target: Locator) {
+  async function capture(state: string, target: Locator, current: Page = page) {
     for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]]) {
-      await page.setViewportSize({ width, height })
+      await current.setViewportSize({ width, height })
       await target.scrollIntoViewIfNeeded()
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
-      const childPage = page.locator('[data-subagent-transcript]')
+      assert.ok(await current.evaluate(() => document.documentElement.scrollWidth === innerWidth))
+      const childPage = current.locator('[data-subagent-transcript]')
       if (await childPage.count()) {
         const bounds = await childPage.boundingBox()
         assert.ok(bounds && bounds.height >= height, 'The transcript background fills the viewport')
       }
-      if (output) await page.screenshot({
+      if (output) await current.screenshot({
         path: join(output, `${engine.name()}-${colorScheme}-subagent-${state}-${width}x${height}.png`),
         animations: 'disabled',
       })
@@ -135,6 +146,8 @@ try {
   await agent.getByRole('link', { name: 'Open subagent transcript' }).click()
   const childHeading = page.getByRole('heading', { name: 'Check the workspace notes', exact: true })
   await childHeading.waitFor()
+  const liveChild = page.locator('[data-subagent-transcript][data-subagent-online="true"]')
+  await liveChild.waitFor()
   const originTurn = host.engine.current.sessions.get(sessionId)?.turns[0]?.id
   assert.ok(originTurn)
   assert.match(page.url(), /\/subagents\/\d+\/check-notes$/)
@@ -154,32 +167,44 @@ try {
   assert.equal(await page.locator('[data-composer]').count(), 0)
   await capture('child-running', childHeading)
 
-  const runningChildUrl = page.url()
-  await page.goto(`${url}/subagents/${originTurn}/${sibling.taskId}`)
-  const siblingHeading = page.getByRole('heading', { name: 'Check links', exact: true })
+  const siblingPage = await page.context().newPage()
+  siblingPage.setDefaultTimeout(90_000)
+  siblingPage.on('pageerror', error => errors.push(error.message))
+  await siblingPage.goto(`${url}/subagents/${originTurn}/${sibling.taskId}`)
+  const siblingHeading = siblingPage.getByRole('heading', { name: 'Check links', exact: true })
   await siblingHeading.waitFor()
-  const stop = page.getByRole('button', { name: 'Stop subagent', exact: true })
+  const stop = siblingPage.getByRole('button', { name: 'Stop subagent', exact: true })
   await stop.waitFor()
-  await capture('stop-available', stop)
+  await capture('stop-available', stop, siblingPage)
   await stop.click()
-  await page.getByRole('status').getByText('Stop requested. Refresh to check the outcome.').waitFor()
-  await capture('stop-requested', siblingHeading)
+  await siblingPage.getByRole('status').getByText('Stop requested. Waiting for Claude.').waitFor()
+  await siblingPage.locator('[data-subagent-online="true"]').waitFor()
+  await capture('stop-requested', siblingHeading, siblingPage)
   acknowledgeStop.resolve()
   assert.ok(await stopDelivery)
-  await page.getByRole('link', { name: 'Refresh', exact: true }).click()
-  await page.locator('[data-subagent-status]').getByText('Stopped', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('button', { name: 'Stop subagent', exact: true }).count(), 0)
-  await capture('stopped', siblingHeading)
-  await page.goto(runningChildUrl)
+  await siblingPage.locator('[data-subagent-status]').getByText('Stopped', { exact: true }).waitFor()
+  assert.equal(await stop.count(), 0)
+  await capture('stopped', siblingHeading, siblingPage)
+  await siblingPage.close()
   await page.locator('[data-subagent-status]').getByText('Last reported running', { exact: true }).waitFor()
 
+  await wrap.focus()
+  offline = true
+  await disconnect()
+  const disconnected = page.getByText('Live updates disconnected. Reconnecting…', { exact: true })
+  await disconnected.waitFor()
+  await capture('disconnected', disconnected)
   releaseWorker.resolve()
   assert.ok(workerDelivery)
   await workerDelivery
-  await page.getByRole('link', { name: 'Refresh', exact: true }).click()
+  assert.equal(await page.locator('[data-subagent-status]').getByText('Last reported running', { exact: true }).count(), 1)
+  offline = false
+  await liveChild.waitFor()
   await page.locator('[data-subagent-status]').getByText('Completed', { exact: true }).waitFor()
   await activity.getByText('Completed', { exact: true }).waitFor()
   await page.locator('[data-subagent-answer]').getByText('The second heading was confirmed after the parent finished.', { exact: true }).waitFor()
+  await wrap.and(page.locator('[aria-pressed="false"]')).waitFor()
+  assert.ok(await wrap.evaluate(button => button === button.ownerDocument.activeElement))
   await capture('child-completed', childHeading)
   await page.getByRole('link', { name: 'Parent thread', exact: true }).click()
   await page.waitForURL(url + '#turn-' + originTurn)
@@ -190,7 +215,7 @@ try {
   await agent.getByText('Checked both headings.').waitFor()
   await capture('completed', agent)
   assert.deepEqual(errors, [])
-  console.log(`${engine.name()} ${colorScheme}: subagent activity, child transcript, targeted stop, and return to parent verified`)
+  console.log(`${engine.name()} ${colorScheme}: subagent activity, child transcript, targeted stop, reconnect, and return to parent verified`)
 }
 finally {
   releaseWorker.resolve()
