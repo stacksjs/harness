@@ -186,6 +186,24 @@ try {
     assert.equal(pullRequestPatches.length, 1)
     await capture('linked-360x800')
     await page.getByRole('button', { name: /close changes/i }).click()
+    const search = page.getByRole('dialog', { name: 'Search threads' })
+    const findByPullRequestTitle = async (query: string, expected: string) => {
+      await page.keyboard.press('Control+k')
+      const input = search.getByRole('combobox')
+      await input.fill(query)
+      const match = search.locator('#thread-search-result-' + thread.id)
+      await match.waitFor()
+      assert.equal(await match.getByText('Pull request:', { exact: true }).isVisible(), true)
+      assert.ok((await match.innerText()).includes(expected))
+      const reference = match.getByText('fixture/notebook#1', { exact: true })
+      assert.equal(await reference.isVisible(), true)
+      assert.equal(await reference.evaluate(label => label.scrollWidth <= label.clientWidth + 1), true)
+    }
+    await findByPullRequestTitle('published report', 'Review the published report')
+    await capture('pr-title-search-360x800')
+    await search.getByRole('combobox').press('Escape')
+    await search.waitFor({ state: 'hidden' })
+
     await page.getByRole('navigation', { name: 'Linked issues' }).getByRole('link', { name: 'fixture/notebook#24' }).click()
     await page.getByRole('heading', { name: 'Review the report from a project issue' }).waitFor()
     const pull = page.getByRole('link', { name: 'fixture/notebook#1', exact: true })
@@ -194,6 +212,20 @@ try {
     assert.equal(pullAddress.searchParams.get('selectedUrl'), 'https://github.com/fixture/notebook/pull/1')
     await pull.scrollIntoViewIfNeeded()
     await capture('issue-to-pr-360x800')
+
+    const renamed = readForge()
+    renamed.pulls[0].title = 'Coordinate archive health'
+    writeFileSync(forge.state, JSON.stringify(renamed))
+    await page.goto(pullAddress.href)
+    await page.getByText('Coordinate archive health', { exact: true }).first().waitFor()
+    assert.equal(host.engine.current.sessions.get(thread.id)?.linkedPullRequests?.[0]?.title, 'Coordinate archive health')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(base + '/s/' + thread.id)
+    await findByPullRequestTitle('archive health', 'Coordinate archive health')
+    assert.deepEqual(await search.locator('mark').allTextContents(), ['archive', 'health'])
+    await capture('renamed-pr-title-search-1440x900')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await capture('renamed-pr-title-search-390x844')
     console.log('PASS combined publication recovers with one commit, one pull request, and a link from the issue')
   }
   catch (error) {

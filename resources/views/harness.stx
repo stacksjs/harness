@@ -1042,8 +1042,11 @@ defineClientPayload({
             </span>
             <span class="max-w-[40%] text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="result.project"></span>
           </div>
-          <p :if="result.detail" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300">
-            <span class="font-medium" :text="result.detail?.label + ':'"></span><span> </span><template :for="(part, partIndex) in result.detail?.parts || []" :key="partIndex"><mark :if="part.matched" class="font-semibold text-neutral-950 dark:text-neutral-50 bg-transparent" :text="part.text"></mark><span :if="!part.matched" :text="part.text"></span></template>
+          <p :if="result.detail" class="flex flex-wrap gap-x-1.5 mt-1 text-[12px] text-neutral-600 dark:text-neutral-300">
+            <span class="min-w-0 truncate">
+              <span class="font-medium" :text="result.detail?.label + ':'"></span><span> </span><template :for="(part, partIndex) in result.detail?.parts || []" :key="partIndex"><mark :if="part.matched" class="font-semibold text-neutral-950 dark:text-neutral-50 bg-transparent" :text="part.text"></mark><span :if="!part.matched" :text="part.text"></span></template>
+            </span>
+            <span :if="result.pullRequest" class="min-w-0 truncate" :text="result.pullRequest"></span>
           </p>
           <p :if="!result.detail && (result.pullRequest || result.excerpt)" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300" :text="result.pullRequest || result.excerpt"></p>
         </li>

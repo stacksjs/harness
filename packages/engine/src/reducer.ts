@@ -7,7 +7,7 @@
  */
 
 import type { CodexTurnOptions, CodexTurnSelection, Command, ComposerAttachment, CommandEnvelope, EventPayload, InternalCommand, ModelTurnSelection, Subagent, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord } from '@harness/contract'
-import { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isPermissionMode, isCompactCommand, maximumThreadSnooze, offeredToolApproval, projectSettingsDelta, sameIssue, settingsDelta, supportsPermissionMode, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
+import { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, issueReference, GLOBAL_SESSION_ID, inputResponseValues, isClearCommand, isPermissionMode, isCompactCommand, maximumThreadSnooze, normalizePullRequestTitle, offeredToolApproval, projectSettingsDelta, sameIssue, samePullRequestIdentity, settingsDelta, supportsPermissionMode, threadPlacementKeys, threadUndoDuration, validInputAnswers, validTerminalExcerpts } from '@harness/contract'
 import { activeThreadOrder, checkpointReviewRepositories, conversationRewindPoint, forkResponsePoint, inactivityDeadline, isTurnActive, isolatedRewindScope, isVisiblePin, modelFavoriteIndex, profilePinnedThreads, providerConversation, sharesCheckout, threadShelf, workspaceSettings } from './projections'
 import { claudeIdleCompaction, effectiveClaudeCompaction } from './idle-compaction'
 import type { AppendableEvent } from './store'
@@ -788,10 +788,30 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const workspace = session && state.workspaces.get(session.workspaceId)
       if (!session || !workspace?.trusted || workspace.scratch || session.navigation?.archivedAt)
         throw new InvalidCommand('This thread cannot link a pull request.')
-      const { pullRequest } = command
-      if (session.linkedPullRequests?.some(link => link.repositoryKey === pullRequest.repositoryKey
-        && link.repository === pullRequest.repository && link.number === pullRequest.number)) return []
+      const { repository, number, repositoryKey } = command.pullRequest
+      const title = normalizePullRequestTitle(command.pullRequest.title)
+      const existing = session.linkedPullRequests?.find(link => link.repositoryKey === repositoryKey
+        && samePullRequestIdentity(link, command.pullRequest))
+      if (existing) {
+        if (!title || existing.title === title || at < (existing.titleUpdatedAt ?? 0)) return []
+        return [{ sessionId: session.id, commandId, at,
+          payload: { type: 'session.pull-request-title-updated', repository, number, title } }]
+      }
+      const pullRequest = { repository, number, repositoryKey, ...(title && { title, titleUpdatedAt: at }) }
       return [{ sessionId: session.id, commandId, at, payload: { type: 'session.pull-request-linked', pullRequest } }]
+    }
+
+    case 'thread.pull-request.title': {
+      const session = state.sessions.get(command.sessionId)
+      const workspace = session && state.workspaces.get(session.workspaceId)
+      const title = normalizePullRequestTitle(command.title)
+      if (!session || !workspace?.trusted || session.navigation?.archivedAt || !title) return []
+      const links = [session.pullRequest, ...session.linkedPullRequests ?? []]
+      if (!links.some(link => link && samePullRequestIdentity(link, command)
+        && link.title !== title && at >= (link.titleUpdatedAt ?? 0))) return []
+      return [{ sessionId: session.id, commandId, at, payload: {
+        type: 'session.pull-request-title-updated', repository: command.repository, number: command.number, title,
+      } }]
     }
 
     case 'thread.issue.set': {

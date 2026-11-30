@@ -16,7 +16,7 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { ChatGptCredentialStore, driverKinds, providerConfigPath, resolveDriver as resolveRegisteredDriver } from '@harness/drivers'
 import type { DoomedWorktree } from './runtime'
-import { CborError, decode, encode, issueReference, issueRepositoryKey, inputResponseValues, isPermissionMode, isPermissionModeAbove, questionAllowsAttachments, validInputAnswers } from '@harness/contract'
+import { CborError, decode, encode, issueReference, issueRepositoryKey, inputResponseValues, isPermissionMode, isPermissionModeAbove, normalizePullRequestTitle, questionAllowsAttachments, samePullRequestIdentity, validInputAnswers } from '@harness/contract'
 import { findDenShell } from './pty'
 import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
@@ -53,7 +53,7 @@ import { planRepositoryBranch, reconcileRepositoryBranch, startRepositoryBranch 
 import type { PublicationReceipt } from './repository-publications'
 import { previewCommitPublication, publicationKey, publicationMarker, RepositoryPublications } from './repository-publications'
 import { readRepositoryStatus } from './repository-status'
-import { generatedPullRequestText, openRepositoryPullRequest, parsePullRequestSubmission, prepareRepositoryPullRequest, readPullRequestPatch, readPullRequestSubmission, RepositoryPullRequestError } from './repository-pull-request'
+import { generatedPullRequestText, openRepositoryPullRequest, parsePullRequestSubmission, prepareRepositoryPullRequest, readPullRequestPatch, readPullRequestSubmission, readRepositoryPullRequestTitle, RepositoryPullRequestError } from './repository-pull-request'
 import { readRepositoryPullRequestChecks } from './repository-pull-request-checks'
 import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, syncRepository } from './repository-sync'
 import type { RepositorySyncAction } from './repository-sync'
@@ -1011,11 +1011,15 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }
 
     const canPublish = () => authorize() && !request.signal.aborted
-    const linkPullRequest = async (pull: { repository: string, number: number }, id: string = crypto.randomUUID()) =>
+    const linkPullRequest = async (pull: { repository: string, number: number, title?: string }, id: string = crypto.randomUUID()) =>
       authorize() && await engine.dispatchInternal({
         id: 'pull_request_link_' + id, at: Date.now(),
-        command: { type: 'thread.pull-request.link', sessionId, pullRequest: { ...pull, repositoryKey: key } },
-      }).then(() => true, () => false)
+        command: { type: 'thread.pull-request.link', sessionId,
+          pullRequest: { repository: pull.repository, number: pull.number, title: pull.title, repositoryKey: key } },
+      }).then((result) => {
+        if (!result.replayed) broadcast(result.events)
+        return true
+      }, () => false)
 
     const reviewStackedPullRequest = async (receipt: PublicationReceipt) => {
       const prepared = await prepareRepositoryPullRequest(repository, receipt.pullRequest?.baseRef)
@@ -1066,8 +1070,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       }
       const result = await openRepositoryPullRequest(repository, prepared, intent, canPublish, true)
       if (result.headChanged) throw new RepositoryPullRequestError('GitHub reports a different pull request head. Refresh the review and try again.')
-      const { repository: name, number } = result.pullRequest
-      const linked = await linkPullRequest({ repository: name, number }, receipt.id)
+      const linked = await linkPullRequest(result.pullRequest, receipt.id)
       const linkedResult = { ...result, linked }
       publications.save({ ...receipt, pullRequest: { ...intent, result: linkedResult } })
       return linkedResult
@@ -1142,8 +1145,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (preview.problem) return respond({ error: preview.problem }, 409)
         if (!preview.existing && !pullInput.title) return respond({ error: 'Enter a pull request title.' }, 400)
         const result = await openRepositoryPullRequest(repository, prepared, pullInput, authorize)
-        const { repository: name, number } = result.pullRequest
-        const linked = await linkPullRequest({ repository: name, number })
+        const linked = await linkPullRequest(result.pullRequest)
         return respond({ ...result, linked }, result.existing ? 200 : 201)
       }
       const review = action === 'commit'
@@ -1757,6 +1759,24 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
   let closing = false
   const pullRequestCheckouts = new Set<string>()
+
+  async function rememberPullRequestTitle(profileId: number, pull: { repository: string, number: number, title: string }, at: number) {
+    const title = normalizePullRequestTitle(pull.title)
+    if (!title || closing) return
+    for (const session of engine.current.sessions.values()) {
+      const workspace = engine.current.workspaces.get(session.workspaceId)
+      if (workspace?.profileId !== profileId || !workspace.trusted || session.navigation?.archivedAt) continue
+      const links = [session.pullRequest, ...session.linkedPullRequests ?? []]
+      if (!links.some(link => link && samePullRequestIdentity(link, pull)
+        && link.title !== title && at >= (link.titleUpdatedAt ?? 0))) continue
+      const result = await engine.dispatchInternal({
+        id: 'pull-request-title_' + crypto.randomUUID(), at,
+        command: { type: 'thread.pull-request.title', sessionId: session.id, repository: pull.repository, number: pull.number, title },
+      }).catch(() => null)
+      if (result && !closing) broadcast(result.events)
+    }
+  }
+
   let settlementRetry: ReturnType<typeof setTimeout> | undefined
   let maintenanceTimer: ReturnType<typeof setTimeout> | undefined
   let maintainingThreads = false
@@ -1817,7 +1837,12 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     try {
       const match = await findPromptLinkProject(engine.current, pull.repository, { pullRequest: true, workspaceId, profileId })
       if (!match) return respond({ error: 'The matching project is unavailable or needs trust.' }, 409)
-      const commit = await fetchPullRequest(match.path, match.remote, pull)
+      const at = Date.now()
+      const [commit, title] = await Promise.all([
+        fetchPullRequest(match.path, match.remote, pull),
+        readRepositoryPullRequestTitle(match.path, pull.repository, pull.number,
+          AbortSignal.any([request.signal, AbortSignal.timeout(2500)])).catch(() => undefined),
+      ])
       if (!commit) return respond({ error: 'Git could not fetch this pull request. Check the number, network, and Git credentials.' }, 502)
       const workspace = engine.current.workspaces.get(workspaceId)
       if (closing || !workspace?.trusted || workspace.path !== match.workspace.path
@@ -1829,7 +1854,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         command: {
           type: 'thread.pull-request.create',
           workspaceId,
-          pullRequest: { repository: pull.repository, number: pull.number, repositoryKey: match.repositoryKey, commit },
+          pullRequest: { repository: pull.repository, number: pull.number, repositoryKey: match.repositoryKey, commit,
+            ...(title && { title, titleUpdatedAt: at }) },
         },
       })
       const created = result.events.find(event => event.payload.type === 'session.created')
@@ -3218,7 +3244,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           reviewerError?: string
         }) => {
           try {
+            const observedAt = Date.now()
             const view = await pullRequestWorkspace(engine.current, query, signal)
+            if (!signal.aborted && view.selected && 'title' in view.selected)
+              await rememberPullRequestTitle(view.profile, view.selected, observedAt)
             const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState, attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
             return new Response(renderPullRequestMarkdown(html, view), { status, headers })
           }

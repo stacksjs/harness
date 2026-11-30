@@ -231,6 +231,7 @@ export type InternalCommand =
   | { type: 'thread.fork.failed', sessionId: number, message: string }
   | { type: 'thread.pull-request.create', workspaceId: number, pullRequest: PullRequestCheckout }
   | { type: 'thread.pull-request.link', sessionId: number, pullRequest: RepositoryPullRequest }
+  | { type: 'thread.pull-request.title', sessionId: number, repository: string, number: number, title: string }
   | { type: 'thread.issue.set', sessionId: number, issue: IssueReference, linked: boolean }
   | { type: 'thread.worktree.reserve', sessionId: number, intent: WorktreeIntent }
   | { type: 'thread.worktree.set', sessionId: number, worktreePath: string, branch: string }

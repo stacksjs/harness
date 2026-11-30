@@ -329,6 +329,28 @@ describe('thread search', () => {
       state.sessions.set(id, session({ id, turns: [turn({ prompt: 'Sprint 7 notes' })] }))
     expect(searchThreads(state, 1, '7').slice(0, 2).map(result => result.id)).toEqual([101, 100])
   })
+
+  it('matches the newest linked pull request titles without losing older references', () => {
+    const state = stateWith()
+    const reference = { repository: 'fixture/notebook', repositoryKey: 'root' }
+    state.sessions.set(100, session({ linkedPullRequests: [
+      { ...reference, number: 7, title: 'Index the microfiche', titleUpdatedAt: 1 },
+      { ...reference, number: 8, title: 'Replace staging records', titleUpdatedAt: 2 },
+      { ...reference, number: 9, title: 'Preserve server receipts', titleUpdatedAt: 3 },
+      { ...reference, number: 10, title: 'Improve Cache cancellation', titleUpdatedAt: 4 },
+    ] }))
+    state.sessions.set(200, session({ id: 200, workspaceId: 20, linkedPullRequests: [
+      { ...reference, number: 11, title: 'Cache cancellation', titleUpdatedAt: 5 },
+    ] }))
+
+    expect(searchThreads(state, 1, 'cache alpha')).toMatchObject([{
+      id: 100, pullRequest: 'fixture/notebook#10',
+      detail: { label: 'Pull request',
+        parts: [{ text: 'Improve ' }, { text: 'Cache', matched: true }, { text: ' cancellation' }] },
+    }])
+    expect(searchThreads(state, 1, 'microfiche')).toEqual([])
+    expect(searchThreads(state, 1, '#7')).toMatchObject([{ id: 100, pullRequest: 'fixture/notebook#7' }])
+  })
 })
 
 describe('viewProps — shaping the read model for the page', () => {

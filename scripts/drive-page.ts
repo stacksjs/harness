@@ -7234,7 +7234,13 @@ const gitConfigKey = 'GIT_CONFIG_KEY_' + nextConfig
 const gitConfigValue = 'GIT_CONFIG_VALUE_' + nextConfig
 const oldKey = process.env[gitConfigKey]
 const oldValue = process.env[gitConfigValue]
+const cloneToolPath = process.env.PATH
+const checkoutForge = fixtureGitHubCli(join(driveRoot, 'clone-server'), {
+  'fixture/notebook': { bare: gitFiles.bare },
+  'fixture/another-notebook': { bare: gitFiles.bare },
+})
 try {
+  process.env.PATH = [checkoutForge.bin, cloneToolPath].filter(Boolean).join(delimiter)
   const countBeforeClone = harness.engine.current.sessions.size
   const destination = join(driveRoot, 'cloned-notebook')
   await clonePage.setViewportSize({ width: 390, height: 844 })
@@ -8708,6 +8714,8 @@ finally {
   delayGit = false
   networkGate.resolve()
   gitFixture.stop(true)
+  if (cloneToolPath === undefined) delete process.env.PATH
+  else process.env.PATH = cloneToolPath
   for (const [key, value] of [['GIT_CONFIG_COUNT', gitConfigCount], [gitConfigKey, oldKey], [gitConfigValue, oldValue]] as const) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value

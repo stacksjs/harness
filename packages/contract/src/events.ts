@@ -46,6 +46,20 @@ export interface RepositoryPullRequest {
   repository: string
   number: number
   repositoryKey: string
+  title?: string
+  titleUpdatedAt?: number
+}
+
+type PullRequestIdentity = Pick<RepositoryPullRequest, 'repository' | 'number'>
+
+export function samePullRequestIdentity(left: PullRequestIdentity, right: PullRequestIdentity): boolean {
+  return left.number === right.number && left.repository.toLowerCase() === right.repository.toLowerCase()
+}
+
+export function normalizePullRequestTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.replace(/[\r\n\t]+/g, ' ').replaceAll('\0', '').trim()
+  return [...text].slice(0, 256).join('') || undefined
 }
 
 export interface PullRequestCheckout extends RepositoryPullRequest {
@@ -186,6 +200,7 @@ export type EventPayload =
   | { type: 'session.git-branch-started', attempt: GitBranchAttempt }
   | { type: 'session.git-branch-resolved', id: string, switched: boolean, worktreeBranch?: string }
   | { type: 'session.pull-request-linked', pullRequest: RepositoryPullRequest }
+  | { type: 'session.pull-request-title-updated', repository: string, number: number, title: string }
   | { type: 'session.issue-link-changed', issue: IssueReference, linked: boolean }
   | { type: 'session.worktree-restored' }
   | { type: 'checkpoint.restored', checkpointId: number, restored: number, removed: number, skipped?: string[] }

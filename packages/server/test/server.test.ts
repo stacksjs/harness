@@ -2918,12 +2918,20 @@ describe('pull request links', () => {
     const resume = Promise.withResolvers<void>()
     let reads = 0
     const git = serveFixtureGit(fixture.remote, () => { reads++; entered.resolve(); return resume.promise })
+    const cli = fixtureGitHubCli(dir, { 'fixture/notebook': { bare: fixture.bare } })
+    const forge = JSON.parse(readFileSync(cli.state, 'utf8'))
+    forge.pulls = [{
+      number: 7, html_url: 'https://github.com/fixture/notebook/pull/7', title: 'Forecast resilient caches',
+      base: { repo: { full_name: 'fixture/notebook' } }, head: { sha: commit },
+    }]
+    writeFileSync(cli.state, JSON.stringify(forge))
     const restore = new Map<string, string | undefined>()
     function gitEnv(key: string, value: string) {
       restore.set(key, process.env[key])
       process.env[key] = value
     }
     const index = Number(process.env.GIT_CONFIG_COUNT) || 0
+    gitEnv('PATH', cli.bin + delimiter + (process.env.PATH ?? ''))
     gitEnv('GIT_CONFIG_COUNT', String(index + 1))
     gitEnv('GIT_CONFIG_KEY_' + index, 'url.http://127.0.0.1:' + git.port + '/notebook.git.insteadOf')
     gitEnv('GIT_CONFIG_VALUE_' + index, 'https://github.com/fixture/notebook.git')
@@ -2977,7 +2985,7 @@ describe('pull request links', () => {
       const thread = harness.engine.current.sessions.get(sessionId)!
       expect(thread).toMatchObject({
         workspaceId: workspace, isolate: true, providerSessionId: '', turns: [],
-        pullRequest: { repository: 'Fixture/Notebook', repositoryKey: 'api', commit, number: 7 },
+        pullRequest: { repository: 'Fixture/Notebook', repositoryKey: 'api', commit, number: 7, title: 'Forecast resilient caches' },
       })
       expect(runGit(join(thread.worktreePath, 'api'), 'rev-parse', 'HEAD')).toBe(commit)
       expect(readFileSync(join(thread.worktreePath, 'api', 'review.txt'), 'utf8')).toBe('Only in the pull request\n')
@@ -3001,8 +3009,22 @@ describe('pull request links', () => {
       harness = await serve({ port, databasePath: join(dir, 'test.sqlite') })
       expect(await (await fetch(endpoint())).json()).toEqual({ sessionId })
       expect(harness.engine.current.sessions.get(sessionId)?.pullRequest?.commit).toBe(commit)
+      const query = new URLSearchParams({ profile: String(derivedId('pr-profile')), q: 'resilient caches' })
+      const search = await fetch('http://127.0.0.1:' + port + '/threads/search?' + query)
+      expect(await search.json()).toMatchObject({ results: [{
+        id: sessionId, pullRequest: 'Fixture/Notebook#7', detail: { label: 'Pull request' },
+      }] })
+      const observedAt = Date.now()
+      const updateTitle = (id: string, at: number, title: string) => harness.engine.dispatchInternal({
+        id, at, command: { type: 'thread.pull-request.title', sessionId, repository: 'fixture/notebook', number: 7, title },
+      })
+      expect((await updateTitle('pr-latest-title', observedAt, 'Forecast faster caches')).events).toHaveLength(1)
+      expect((await updateTitle('pr-stale-title', observedAt - 1, 'Old cache title')).events).toHaveLength(0)
       harness.stop()
       harness = await serve({ port, databasePath: join(dir, 'test.sqlite'), remote: true, localTokenPath: join(dir, 'pr-token') })
+      expect(harness.engine.current.sessions.get(sessionId)?.pullRequest).toMatchObject({
+        title: 'Forecast faster caches', commit,
+      })
       const pair = await fetch('http://127.0.0.1:' + port + '/pair', {
         method: 'POST', redirect: 'manual',
         body: new URLSearchParams({ code: harness.access!.openPairing().code, name: 'PR fixture device' }),

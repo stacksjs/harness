@@ -8,7 +8,7 @@
 
 import type { ApprovalSelection, ClaudeAccountCompaction, CodexTurnOptions, CodexTurnSelection, ModelTurnSelection, CombinedWorktreeIntent, ComposerAttachment, ConnectorApproval, ConversationRewindPoint, DriverKind, EventPayload, FollowUpQueue, ForkSource, GitBranchAttempt, ImportedNativeConversation, IssueReference, HarnessEvent, HostSettings, InputQuestion, ModelFavorite, PermissionFallback, PermissionMode, ProjectSettings, ProviderCompaction, ProviderContextUsage, ProviderHandoff, PullRequestCheckout, QuestionAttachment, RepositoryCheckpoint, RepositoryPullRequest, Subagent, SubagentReply, TerminalExcerpt, ThreadNavigation, ThreadUndoRecord, ToolApprovalChoice, WorktreeIntent, WorktreeSelection } from '@harness/contract'
 
-import { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, acceptedProjectSettings, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, isPermissionMode, pinOrder, sameIssue, threadDisplayTitle } from '@harness/contract'
+import { acceptedClaudeAccountCompaction, acceptedProjectSettingKeys, acceptedProjectSettings, acceptedSettings, applyFollowUpEvent, effectiveSettings, hostSettings, isPermissionMode, pinOrder, sameIssue, samePullRequestIdentity, threadDisplayTitle } from '@harness/contract'
 import { projectThreadUndo } from './thread-undo'
 import type { ThreadUndoStack } from './thread-undo'
 
@@ -985,6 +985,16 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
     case 'session.pull-request-linked': {
       const session = state.sessions.get(event.sessionId)
       if (session) (session.linkedPullRequests ??= []).push(p.pullRequest)
+      break
+    }
+
+    case 'session.pull-request-title-updated': {
+      const session = state.sessions.get(event.sessionId)
+      if (!session) break
+      const update = <T extends RepositoryPullRequest>(pull: T): T => samePullRequestIdentity(pull, p)
+        && event.at >= (pull.titleUpdatedAt ?? 0) ? { ...pull, title: p.title, titleUpdatedAt: event.at } : pull
+      if (session.pullRequest) session.pullRequest = update(session.pullRequest)
+      if (session.linkedPullRequests) session.linkedPullRequests = session.linkedPullRequests.map(update)
       break
     }
 

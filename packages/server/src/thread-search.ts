@@ -2,7 +2,7 @@ import type { RepositoryPullRequest } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import type { ThreadSearchUsage } from './thread-search-history'
 import type { WeightedSearchField } from './thread-search-quality'
-import { assistantPromptText, threadDisplayTitle } from '@harness/contract'
+import { assistantPromptText, samePullRequestIdentity, threadDisplayTitle } from '@harness/contract'
 import { basename } from 'node:path'
 import { parsePullRequest } from './prompt-links'
 import { THREAD_SEARCH_PICK_WINDOW_MS, threadSearchDecay } from './thread-search-history'
@@ -11,7 +11,7 @@ import { foldSearchQuery, matchSearchFields } from './thread-search-quality'
 interface SearchPart { text: string, matched?: true }
 
 interface ThreadSearchDetail {
-  label: 'You' | 'Agent' | 'Branch'
+  label: 'You' | 'Agent' | 'Branch' | 'Pull request'
   parts: SearchPart[]
 }
 
@@ -28,6 +28,7 @@ interface ThreadSearchMatch {
 
 const RESULT_LIMIT = 24
 const MENTION_LIMIT = 5
+const PR_TITLE_LIMIT = 3
 const searchableVariants = /[‘’]|\p{Script=Latin}\p{M}+|(?=[\u0080-\uFFFF])\p{Script=Latin}/gu
 
 function foldSearchText(text: string, removed?: Array<[offset: number, length: number]>): string {
@@ -128,6 +129,21 @@ export function threadTitle(session: SessionState): string {
   return threadDisplayTitle(session.navigation?.title, session.turns[0]?.prompt)
 }
 
+function searchablePullRequestTitles(session: SessionState) {
+  const linked = [...session.linkedPullRequests ?? []].reverse()
+  if (session.pullRequest) linked.push(session.pullRequest)
+  linked.sort((left, right) => (right.titleUpdatedAt ?? 0) - (left.titleUpdatedAt ?? 0))
+  const titles: Array<{ pull: RepositoryPullRequest, title: string, field: WeightedSearchField }> = []
+  // Older links still match by identity. Limit title matches so a busy
+  // triage thread with many linked requests doesn't match nearly every word.
+  for (const pull of linked) {
+    if (!pull.title || titles.some(entry => samePullRequestIdentity(entry.pull, pull))) continue
+    titles.push({ pull, title: pull.title, field: { value: foldSearchText(pull.title), weight: 0.5 } })
+    if (titles.length >= PR_TITLE_LIMIT) break
+  }
+  return titles
+}
+
 export function searchThreadMentions(state: HarnessState, profileId: number, query: string, currentSession?: number): ThreadSearchMatch[] {
   const terms = foldSearchText(query.trim().slice(0, 120)).toLowerCase().split(/\s+/u).filter(Boolean)
   if (!state.profiles.has(profileId) || !terms.length) return []
@@ -177,13 +193,15 @@ export function searchThreads(
     if (workspace?.profileId !== profileId || session.navigation?.archivedAt) continue
     const title = threadTitle(session)
     const project = workspace.scratch ? 'No project' : basename(workspace.path) || workspace.path
+    const pullTitles = searchablePullRequestTitles(session)
     const fields: WeightedSearchField[] = [
       { value: foldSearchText(title), weight: 1, midWord: true },
       { value: foldSearchText(session.branch ?? ''), weight: 0.6 },
       { value: foldSearchText(project), weight: 0.25, context: true },
+      ...pullTitles.map(({ field }) => field),
     ]
     candidates.push({
-      session, fields, thread: { id: session.id, title, project },
+      session, fields, pullTitles, thread: { id: session.id, title, project },
       rank: threadSearchRank(session, history?.get(session.id), pickQuery, now),
     })
   }
@@ -226,17 +244,28 @@ export function searchThreads(
   })
 
   const results: ThreadSearchMatch[] = [...pullRequests]
-  for (const { session, thread, fields, match, typos } of ranked) {
+  for (const { session, thread, fields, pullTitles, match, typos } of ranked) {
     if (match.primaryRanges.length) {
       results.push({ ...thread, titleParts: metadataParts(thread.title, match.primaryRanges) })
     }
-    else if (session.branch) {
-      const hint = matchSearchFields(metadataQuery, [{ ...fields[1]!, weight: 1 }, fields[2]!], { typos })
-      results.push(hint?.primaryRanges.length
-        ? { ...thread, detail: { label: 'Branch', parts: metadataParts(session.branch, hint.primaryRanges) } }
-        : thread)
+    else {
+      const context = fields[2]!
+      const pullHint = pullTitles.flatMap((entry) => {
+        const hint = matchSearchFields(metadataQuery, [{ ...entry.field, weight: 1 }, context], { typos })
+        return hint?.primaryRanges.length ? [{ ...entry, hint }] : []
+      }).sort((left, right) => right.hint.quality - left.hint.quality)[0]
+      const branch = session.branch && matchSearchFields(metadataQuery, [{ ...fields[1]!, weight: 1 }, context], { typos })
+      if (pullHint && (!branch || pullHint.hint.quality * 0.5 >= branch.quality * 0.6)) {
+        results.push({
+          ...thread, pullRequest: `${pullHint.pull.repository}#${pullHint.pull.number}`,
+          detail: { label: 'Pull request', parts: metadataParts(pullHint.title, pullHint.hint.primaryRanges) },
+        })
+      }
+      else if (branch && branch.primaryRanges.length) {
+        results.push({ ...thread, detail: { label: 'Branch', parts: metadataParts(session.branch, branch.primaryRanges) } })
+      }
+      else results.push(thread)
     }
-    else results.push(thread)
     if (results.length >= RESULT_LIMIT) return results
   }
 

@@ -1,3 +1,4 @@
+import { normalizePullRequestTitle } from '@harness/contract'
 import { createHash } from 'node:crypto'
 import { readRepositoryInput, repositoryGit } from './repository-commit'
 import { parsePullRequest, repositoryFromRemote } from './prompt-links'
@@ -5,7 +6,7 @@ import { repositorySyncPreview, syncRepository } from './repository-sync'
 
 type GitHubReply = { status: number, body: unknown, hasNextPage: boolean }
 type GitHubRepository = { full_name?: string, default_branch?: string, archived?: boolean, parent?: { full_name?: string }, source?: { full_name?: string } }
-type GitHubPullRequest = { html_url?: string, number?: number, draft?: boolean, head?: { ref?: string, sha?: string, repo?: { full_name?: string } }, base?: { ref?: string } }
+type GitHubPullRequest = { html_url?: string, number?: number, title?: string, draft?: boolean, head?: { ref?: string, sha?: string, repo?: { full_name?: string } }, base?: { ref?: string } }
 
 export class RepositoryPullRequestError extends Error {
   constructor(message: string, readonly status?: number) { super(message) }
@@ -123,7 +124,17 @@ function pullRequestResult(value: unknown, repository: string, headRepository: s
   if (!link || link.repository.toLowerCase() !== repository.toLowerCase() || link.number !== pull?.number
     || pull.head?.repo?.full_name?.toLowerCase() !== headRepository.toLowerCase() || pull.head?.ref !== headRef || pull.base?.ref !== baseRef)
     return null
-  return { ...link, headCommit: pull.head.sha, draft: pull.draft === true }
+  const title = normalizePullRequestTitle(pull.title)
+  return { ...link, headCommit: pull.head.sha, draft: pull.draft === true, ...(title && { title }) }
+}
+
+export async function readRepositoryPullRequestTitle(path: string, repository: string, number: number, signal: AbortSignal) {
+  const reply = await repositoryGitHubRequest(path, `repos/${repository.toLowerCase()}/pulls/${number}`, undefined, signal)
+  const data = reply.body as GitHubPullRequest | null
+  const identity = typeof data?.html_url === 'string' ? parsePullRequest(data.html_url) : null
+  if (reply.status !== 200 || data?.number !== number || identity?.number !== number
+    || identity.repository.toLowerCase() !== repository.toLowerCase()) return undefined
+  return normalizePullRequestTitle(data.title)
 }
 
 async function findOpenPullRequest(path: string, repository: string, headRepository: string, headRef: string, baseRef: string, credential?: string) {
@@ -237,6 +248,10 @@ export async function openRepositoryPullRequest(path: string, prepared: Awaited<
   if (!pullRequest) {
     if (failure) throw failure
     throw new RepositoryPullRequestError('GitHub did not confirm a pull request. Check the account’s write permissions, draft support, and branch differences before retrying.')
+  }
+  if (created && !pullRequest.title) {
+    const title = normalizePullRequestTitle(input.title)
+    if (title) pullRequest = { ...pullRequest, title }
   }
   return { pullRequest, existing: !created, headChanged: pullRequest.headCommit !== push.head }
 }
