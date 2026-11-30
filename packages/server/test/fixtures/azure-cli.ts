@@ -124,6 +124,24 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
       if (address.searchParams.get('api-version') !== '7.1-preview.1') return new Response(null, { status: 400 })
       return Response.json({ authorizedUser: { id: viewer, isActive: Boolean(viewer) } })
     }
+    const teamRoute = '/atlas/_apis/projects/Field%20Notes/teams'
+    const teamIds = ['12345678-abcd-1111-aaaa-123456789000', '12345678-abcd-2222-bbbb-123456789000']
+    if (address.pathname === teamRoute) {
+      if (address.searchParams.get('$top') !== '11') return new Response(null, { status: 400 })
+      return Response.json({ value: teamIds.map(id => ({ id })) })
+    }
+    if (teamIds.some(id => address.pathname === teamRoute + '/' + id + '/members')) {
+      if (address.searchParams.get('$top') !== '101') return new Response(null, { status: 400 })
+      if (address.pathname.includes(teamIds[1])) return new Response(null, { status: 503 })
+      return Response.json({ value: [
+        { uniqueName: 'reviewer@example.test', displayName: 'Original reviewer' },
+        { uniqueName: 'mobile@example.test', displayName: 'Mobile reviewer' },
+        { uniqueName: 'MOBILE@example.test', displayName: 'Duplicate reviewer' },
+        { uniqueName: 'groups@example.test', displayName: 'Team group', isContainer: true },
+        { principalName: 'inactive@example.test', displayName: 'Inactive reviewer', inactive: true },
+        { principalName: 'alternate@example.test', displayName: 'Alternate reviewer' },
+      ].map(identity => ({ identity })) })
+    }
     if (address.pathname === '/atlas/Field%20Notes/_apis/wit/tags') {
       if (address.searchParams.get('api-version') !== '7.1') return new Response(null, { status: 400 })
       return Response.json({ value: ['Mobile', 'Offline', 'Field Review', 'Release Notes', 'field review',
@@ -143,7 +161,7 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
       if (address.searchParams.get('api-version') !== '7.1') return new Response(null, { status: 400 })
       const current = existsSync(fixture.itemState) ? JSON.parse(readFileSync(fixture.itemState, 'utf8')) : {
         rev: 100, id: 42, fields: { 'System.Title': 'Restore field notes', 'System.TeamProject': 'Field Notes',
-          'System.WorkItemType': 'Issue', 'System.State': 'Doing', 'System.Tags': 'Mobile; Offline', 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>' },
+          'System.WorkItemType': 'Issue', 'System.State': 'Doing', 'System.Tags': 'Mobile; Offline', 'System.AssignedTo': { uniqueName: 'reviewer@example.test' }, 'System.Description': '<div>Restored &amp; ready</div><p>Keep the draft.</p>' },
       }
       if (init?.method !== 'PATCH') {
         if (existsSync(fixture.itemResponseFailure)) {
@@ -155,7 +173,7 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
       if (existsSync(fixture.itemDenied)) return new Response(null, { status: 403 })
       if (new Headers(init.headers).get('content-type') !== 'application/json-patch+json') return new Response(null, { status: 400 })
       const [guard, update, ...extra] = JSON.parse(String(init.body))
-      const allowed = ['/fields/System.Title', '/fields/System.Description', '/fields/Microsoft.VSTS.TCM.ReproSteps', '/fields/System.State', '/fields/System.Tags']
+      const allowed = ['/fields/System.Title', '/fields/System.Description', '/fields/Microsoft.VSTS.TCM.ReproSteps', '/fields/System.State', '/fields/System.Tags', '/fields/System.AssignedTo']
       if (extra.length || guard.op !== 'test' || guard.path !== '/rev' || update.op !== 'add' || !allowed.includes(update.path))
         return new Response(null, { status: 400 })
       if (update.path === '/fields/System.State') {
@@ -169,7 +187,13 @@ export function fixtureAzureCommentRequests(fixture: ReturnType<typeof fixtureAz
         writeFileSync(fixture.itemState, JSON.stringify(current))
       }
       if (guard.value !== current.rev) return new Response(null, { status: 400 })
-      current.fields[update.path.slice('/fields/'.length)] = update.value
+      if (update.path === '/fields/System.AssignedTo') {
+        if (!['', 'reviewer@example.test', 'mobile@example.test', 'alternate@example.test'].includes(update.value))
+          return new Response(null, { status: 400 })
+        if (update.value) current.fields['System.AssignedTo'] = { uniqueName: update.value }
+        else delete current.fields['System.AssignedTo']
+      }
+      else current.fields[update.path.slice('/fields/'.length)] = update.value
       current.rev++
       writeFileSync(fixture.itemState, JSON.stringify(current))
       if (existsSync(fixture.itemResponseFailure)) throw new Error('Fixture connection closed after saving the work item.')

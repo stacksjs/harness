@@ -31,12 +31,21 @@
     @elseif(metadataEditor.more)
       <p>Search to see more results.</p>
     @endif
-    @if(metadataEditor.options.length)
+    @if(metadataEditor.limited)
+      <p role="status">Some project team members may be missing.</p>
+    @endif
+    @if(metadataEditor.options.length || (textForge === 'Azure DevOps' && metadataEditor.kind === 'assignees'))
       <fieldset data-issue-filter-choices>
         <legend class="sr-only">@if(metadataEditor.kind === 'labels')Repository labels@else Assignable people@endif</legend>
+        @if(textForge === 'Azure DevOps' && metadataEditor.kind === 'assignees')
+          <label>
+            <input type="radio" name="choice" value="" @if(!metadataEditor.checked.length)checked@endif>
+            <span>Unassigned</span>
+          </label>
+        @endif
         @foreach(metadataEditor.options as item)
           <label>
-            <input type="checkbox" name="choice" value="{{ item.key }}" @if(item.checked)checked@endif>
+            <input type="@if(textForge === 'Azure DevOps' && metadataEditor.kind === 'assignees')radio@else checkbox@endif" name="choice" value="{{ item.key }}" @if(item.checked)checked@endif>
             <span>{{ item.name }}@if(item.archived) <small>Archived</small>@endif
               @if(item.description)<small>{{ item.description }}</small>@endif
             </span>
@@ -46,7 +55,7 @@
     @endif
     <div data-issue-metadata-editor-actions>
       <a href="{{ metadataHref }}#issue-metadata" data-issue-button>Cancel</a>
-      @if(metadataEditor.options.length)
+      @if(metadataEditor.options.length || (textForge === 'Azure DevOps' && metadataEditor.kind === 'assignees'))
         <button type="submit" name="operation" value="save" data-issue-button data-issue-primary>@if(metadataEditor.kind === 'labels')Save labels@else Save assignees@endif</button>
       @endif
     </div>

@@ -529,50 +529,99 @@ export async function azureDevOpsIssueStatusWriter(repository: AzureDevOpsIssueR
 }
 
 const labelsField = 'System.Tags'
+const assigneeField = 'System.AssignedTo'
+type AzureTriageKind = 'labels' | 'assignees'
+type AzureTriageChoice = { key: string, name: string, description: string }
+
+function azureChoice(name: string, description = ''): AzureTriageChoice {
+  return { key: createHash('sha256').update(name.toLowerCase()).digest('hex'), name, description }
+}
 
 function azureLabel(value: unknown) {
   const name = typeof value === 'string' ? value.trim() : ''
   if (!name || name.length > 255 || /[;\p{Cc}]/u.test(name)) return null
-  const key = createHash('sha256').update(name.toLowerCase()).digest('hex')
-  return { key, name, description: '' }
+  return azureChoice(name)
 }
 
-async function azureLabelAuthority(workItem: AzureWorkItemAuthority) {
-  const value = workItem.fields[labelsField]
-  if (value != null && typeof value !== 'string') return null
-  const source = value ?? ''
-  const labels = source.split(';').map(name => name.trim()).filter(Boolean).map(azureLabel)
-  if (labels.length > 150 || labels.some(label => !label)) return null
-  const applied = [...new Map(labels.flatMap(label => label ? [[label.key, label]] : [])).values()]
-  const triageScope = createHash('sha256').update(JSON.stringify(['azure-issue-labels', ...workItem.identity])).digest('hex')
-  const canTriage = (await workItem.patch(labelsField, source, true).catch(() => null))?.ok === true
-  return { applied, triageScope, canTriage, multipleAssignees: null }
+function azureAssignee(value: unknown) {
+  const person = record(value)
+  const login = typeof value === 'string' ? value : typeof person?.uniqueName === 'string' && person.uniqueName.trim()
+    ? person.uniqueName : person?.principalName
+  if (typeof login !== 'string' || !login.trim() || login.trim().length > 255 || /\p{Cc}/u.test(login)) return null
+  const displayName = typeof person?.displayName === 'string' ? person.displayName.trim().replace(/\p{Cc}/gu, '').slice(0, 160) : ''
+  return azureChoice(login.trim(), displayName.toLowerCase() === login.trim().toLowerCase() ? '' : displayName)
 }
 
-export async function azureDevOpsIssueLabelWriter(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
+async function azureTriageAuthority(workItem: AzureWorkItemAuthority, kind: AzureTriageKind) {
+  const labels = kind === 'labels'
+  const field = labels ? labelsField : assigneeField
+  const value = workItem.fields[field]
+  if (labels && value != null && typeof value !== 'string') return null
+  const assignee = labels ? null : azureAssignee(value)
+  if (!labels && value != null && value !== '' && !assignee) return null
+  const source = labels && typeof value === 'string' ? value : assignee?.name ?? ''
+  const choices = labels ? source.split(';').map(name => name.trim()).filter(Boolean).map(azureLabel) : assignee ? [assignee] : []
+  if (choices.length > 150 || choices.some(choice => !choice)) return null
+  const applied = [...new Map(choices.flatMap(choice => choice ? [[choice.key, choice]] : [])).values()]
+  const triageScope = createHash('sha256').update(JSON.stringify(['azure-issue-' + kind, ...workItem.identity])).digest('hex')
+  const canTriage = (await workItem.patch(field, source, true).catch(() => null))?.ok === true
+  return { applied, triageScope, canTriage, multipleAssignees: labels ? null : false }
+}
+
+async function azureCatalogEntries(account: AzureIssueAccount, route: string) {
+  const response = await account.request(route)
+  if (!response.ok) return null
+  const body = await response.json() as unknown
+  const entries = record(body)?.value ?? (Array.isArray(body) ? record(body[0])?.value ?? body : null)
+  return Array.isArray(entries) ? entries : null
+}
+
+async function azureAssigneeCatalog(repository: AzureDevOpsIssueRepository, account: AzureIssueAccount, signal: AbortSignal) {
+  const route = '/_apis/projects/' + encodeURIComponent(repository.project) + '/teams'
+  const teams = await azureCatalogEntries(account, route + '?api-version=7.1&$top=11').catch(() => null)
+  if (!teams) return { choices: [], limited: true }
+  const choices: AzureTriageChoice[] = []
+  let limited = teams.length > 10
+  const ids = [...new Set(teams.slice(0, 10).map(team => record(team)?.id).filter(
+    (id): id is string => typeof id === 'string' && guid.test(id),
+  ))]
+  limited ||= ids.length < Math.min(teams.length, 10)
+  for (let index = 0; index < ids.length; index += 3) {
+    signal.throwIfAborted()
+    const lists = await Promise.all(ids.slice(index, index + 3).map(id =>
+      azureCatalogEntries(account, route + '/' + id + '/members?api-version=7.1&$top=101').catch(() => null)))
+    for (const members of lists) {
+      if (!members || members.length > 100) limited = true
+      for (const member of members?.slice(0, 100) ?? []) {
+        const person = record(record(member)?.identity)
+        if (person?.isContainer === true || person?.inactive === true || person?.isDeletedInOrigin === true) continue
+        const candidate = azureAssignee(person)
+        if (candidate) choices.push(candidate)
+      }
+    }
+  }
+  return { choices, limited }
+}
+
+export async function azureDevOpsIssueTriageWriter(repository: AzureDevOpsIssueRepository, number: number, kind: AzureTriageKind, signal: AbortSignal) {
   const account = await azureIssueAccount(repository, signal)
   if (!account) return null
+  const labels = kind === 'labels'
   const readItem = async () => {
     const item = await azureWorkItemAuthority(repository, number, account)
-    const authority = item && await azureLabelAuthority(item)
+    const authority = item && await azureTriageAuthority(item, kind)
     return item && authority ? { item, authority } : null
   }
   const initial = await readItem()
   if (!initial) return null
   let current = initial
-  const route = '/' + encodeURIComponent(repository.project) + '/_apis/wit/tags?api-version=7.1'
   const fetchCatalog = async () => {
-    const response = await account.request(route)
-    if (!response.ok) return null
-    const body = await response.json() as unknown
-    const entries = record(body)?.value ?? (Array.isArray(body) ? record(body[0])?.value ?? body : null)
-    if (!Array.isArray(entries)) return null
-    const choices = new Map<string, NonNullable<ReturnType<typeof azureLabel>>>()
-    for (const entry of entries) {
+    if (!labels) return azureAssigneeCatalog(repository, account, signal)
+    const entries = await azureCatalogEntries(account, '/' + encodeURIComponent(repository.project) + '/_apis/wit/tags?api-version=7.1')
+    return entries && { choices: entries.flatMap(entry => {
       const tag = azureLabel(record(entry)?.name)
-      if (tag && !choices.has(tag.key)) choices.set(tag.key, tag)
-    }
-    return [...choices.values()].sort((left, right) => left.name.localeCompare(right.name))
+      return tag ? [tag] : []
+    }), limited: false }
   }
   let catalog: ReturnType<typeof fetchCatalog> | undefined
   return {
@@ -583,17 +632,22 @@ export async function azureDevOpsIssueLabelWriter(repository: AzureDevOpsIssueRe
       return updated?.authority ?? null
     },
     async search(query: string) {
-      const tags = await (catalog ??= fetchCatalog())
-      if (!tags) return null
+      const result = await (catalog ??= fetchCatalog())
+      if (!result) return null
       const term = query.toLowerCase()
-      const choices = tags.filter(tag => tag.name.toLowerCase().includes(term))
-      const exact = choices.findIndex(tag => tag.name.toLowerCase() === term)
+      const indexed = new Map<string, AzureTriageChoice>()
+      for (const choice of result.choices) {
+        if ((choice.name.toLowerCase().includes(term) || choice.description.toLowerCase().includes(term))
+          && !indexed.has(choice.key)) indexed.set(choice.key, choice)
+      }
+      const choices = [...indexed.values()].sort((left, right) => left.name.localeCompare(right.name))
+      const exact = choices.findIndex(choice => choice.name.toLowerCase() === term)
       if (exact > 0) choices.unshift(...choices.splice(exact, 1))
-      return { choices: choices.slice(0, 50), more: choices.length > 50 }
+      return { choices: choices.slice(0, 50), more: choices.length > 50, limited: result.limited }
     },
     async write(target: { key: string, name: string }[]) {
-      const existing = new Map(current.authority.applied.map(tag => [tag.key, tag.name]))
-      const result = await current.item.write(labelsField, target.map(tag => existing.get(tag.key) ?? tag.name).join('; '))
+      const existing = new Map(current.authority.applied.map(choice => [choice.key, choice.name]))
+      const result = await current.item.write(labels ? labelsField : assigneeField, target.map(choice => existing.get(choice.key) ?? choice.name).join('; '))
       if (result === 'updated') return 'acknowledged' as const
       if (result === 'pending') return 'ambiguous' as const
       return result === 'stale' ? 'changed' as const : result
@@ -630,12 +684,13 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
     accountRead.then(async (account) => {
       if (!account) return null
       const workItem = await azureWorkItemAuthority(repository, number, account).catch(() => null)
-      const [authority, statusAuthority, labelAuthority] = workItem ? await Promise.all([
+      const [authority, statusAuthority, labelAuthority, assigneeAuthority] = workItem ? await Promise.all([
         azureTextAuthority(workItem, true).catch(() => null),
         azureStatusAuthority(repository, account, workItem, signal, true).catch(() => null),
-        azureLabelAuthority(workItem).catch(() => null),
-      ]) : [null, null, null]
-      return { viewer: account.viewer, authority, statusAuthority, labelAuthority }
+        azureTriageAuthority(workItem, 'labels').catch(() => null),
+        azureTriageAuthority(workItem, 'assignees').catch(() => null),
+      ]) : [null, null, null, null]
+      return { viewer: account.viewer, authority, statusAuthority, labelAuthority, assigneeAuthority }
     }).catch(() => null),
   ])
   signal.throwIfAborted()
@@ -657,6 +712,8 @@ export async function readAzureDevOpsIssue(repository: AzureDevOpsIssueRepositor
     status: account?.statusAuthority?.status.current ?? issue.status,
     statusAuthority: account?.statusAuthority ?? null,
     canEditLabels: account?.labelAuthority?.canTriage === true,
+    canEditAssignees: account?.assigneeAuthority?.canTriage === true,
+    assignees: account?.assigneeAuthority?.applied.map(person => person.name) ?? issue.assignees,
     labels: account?.labelAuthority?.applied.map(tag => ({ name: tag.name, description: '', color: '' })) ?? issue.labels,
     description: htmlBody ? azureText(body, 65_536) : body.slice(0, 65_536),
     editableText: authority?.canEditText ? { ...authority.text, scope: authority.scope } : null,

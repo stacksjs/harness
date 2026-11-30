@@ -301,7 +301,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
   const triageRead = number && !metadataSubmission && (editMetadata === 'labels' || editMetadata === 'assignees')
     ? selection?.tracker === 'gitlab' ? readGitLabTriageEditor(selection, number, signal, editMetadata).catch(() => null)
       : selection?.tracker === 'forgejo' ? readForgejoTriageEditor(selection, number, signal, editMetadata).catch(() => null)
-        : selection?.tracker === 'azure-devops' && editMetadata === 'labels' ? readAzureTriageEditor(selection, number, signal).catch(() => null) : null
+        : selection?.tracker === 'azure-devops' ? readAzureTriageEditor(selection, number, signal, editMetadata).catch(() => null) : null
     : null
   const targets = [...includedRepositories].flatMap(([key, repo]) =>
     !hidden.has(key) && (!repository || key === repository.key) ? [repo] : [])
@@ -473,6 +473,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     linkedThreads, threadChoices, pullRequests: [...pullRequests.values(), ...(selected?.relatedRequests ?? [])],
     relatedRequestsIncomplete: selected?.tracker === 'forgejo' && selected.relatedRequestsIncomplete,
     canEditAzureLabels: selected?.tracker === 'azure-devops' && selected.canEditLabels,
+    canEditAzureAssignees: selected?.tracker === 'azure-devops' && selected.canEditAssignees,
     canEditMetadata: Boolean(selected && (metadata?.canEdit || hostedAuthority?.canTriage)),
     metadataEditor: selected && !statusEdit ? metadataEditor : null,
     metadataDraft: selected && !statusEdit ? metadataSubmission?.draft : null,

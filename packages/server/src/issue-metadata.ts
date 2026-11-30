@@ -7,7 +7,7 @@ import type { PullRequestReplyReceipts } from './pull-request-reply-receipts'
 import { patchForgejoIssue, readForgejoIssueAuthority, searchForgejoIssueChoices, writeForgejoTriage } from './forgejo-issues'
 import { createHash } from 'node:crypto'
 import { issueRepositoryKey } from '@harness/contract'
-import { azureDevOpsIssueLabelWriter, azureDevOpsIssueStatusWriter } from './azure-devops-issues'
+import { azureDevOpsIssueTriageWriter, azureDevOpsIssueStatusWriter } from './azure-devops-issues'
 import { gitLabIssueCredential, gitLabTriageKey, readGitLabIssueText, searchGitLabTriage, writeGitLabIssueStatus, writeGitLabTriage } from './gitlab-issues'
 import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { issueCreationMarker } from './issue-creation-marker'
@@ -33,7 +33,7 @@ type Change = Option & { apply: boolean }
 type Authority = { repositoryId: string, issueId: string, viewer: string, canEdit: boolean, canEditText: boolean, text: { title: string, body: string } | null, commentBlocked: string, assignees: Person[], status: ReturnType<typeof issueStatusPlan>, creationMarker: string }
 type MetadataContext = { repository: GitHubWorkspaceRepository, number: number, credential?: string, signal: AbortSignal, includeText?: boolean }
 export type IssueMetadataForm = { kind: IssueMetadataKind, intent: string, revision: string, scope: string, checked: string[] }
-export type IssueMetadataEditor = IssueMetadataForm & { options: Option[], search: string, more: boolean, matches: number }
+export type IssueMetadataEditor = IssueMetadataForm & { options: Option[], search: string, more: boolean, matches: number, limited?: boolean }
 
 function id(value: unknown): value is string {
   return typeof value === 'string' && nodeId.test(value)
@@ -179,7 +179,7 @@ export function hostedStatusEditor(status: IssueStatusPlan | null, identity: str
 }
 
 type HostedTriageAuthority = { applied: Person[] | null, canTriage: boolean, triageScope: string, multipleAssignees: boolean | null }
-type TriageCatalog = (search: string) => Promise<{ choices: Person[], more: boolean } | null>
+type TriageCatalog = (search: string) => Promise<{ choices: Person[], more: boolean, limited?: boolean } | null>
 type TriageAdapter = {
   read: () => Promise<HostedTriageAuthority | null>
   search: TriageCatalog
@@ -231,12 +231,12 @@ async function makeHostedTriageEditor(authority: HostedTriageAuthority, kind: Gi
   const choices = [...options.values()]
   const form = { kind, intent, scope: JSON.stringify(choices.map(row => [row.key, row.name, row.description, row.applied])) }
   return { ...form, revision: hostedMetadataRevision(authority.triageScope, form), options: choices, search,
-    matches: catalog.choices.length, more: catalog.more, checked: choices.filter(row => row.checked).map(row => row.key) }
+    matches: catalog.choices.length, more: catalog.more, limited: catalog.limited, checked: choices.filter(row => row.checked).map(row => row.key) }
 }
 
-export async function readAzureTriageEditor(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal) {
-  const adapter = await azureDevOpsIssueLabelWriter(repository, number, signal)
-  return adapter ? makeHostedTriageEditor(adapter.authority, 'labels', adapter.search) : null
+export async function readAzureTriageEditor(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal, kind: GitLabTriageKind) {
+  const adapter = await azureDevOpsIssueTriageWriter(repository, number, kind, signal)
+  return adapter ? makeHostedTriageEditor(adapter.authority, kind, adapter.search) : null
 }
 
 export async function readGitLabTriageEditor(repository: GitLabIssueRepository, number: number, signal: AbortSignal, kind: GitLabTriageKind) {
@@ -449,9 +449,11 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
   const scope = values.get('scope') ?? ''
   const intent = values.get('intent') ?? ''
   const reviewed = values.get('revision') ?? ''
-  const selected = values.getAll('choice').sort()
+  const submittedChoices = values.getAll('choice')
+  const selected = reference?.tracker === 'azure-devops' && kind === 'assignees' && submittedChoices.length === 1 && submittedChoices[0] === ''
+    ? [] : submittedChoices.sort()
   const operation = values.get('operation') ?? 'save'
-  if (!reference || (reference.tracker === 'azure-devops' && kind === 'assignees') || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
+  if (!reference || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
     || !scope.startsWith('[') || scope.length > 950_000 || !['save', 'search'].includes(operation)) return null
   const hostedOptions = reference.tracker !== 'github' && kind !== 'state' ? parseHostedTriage(scope, selected, kind, reference.tracker) : null
   const labels = reference.tracker === 'github' && kind === 'labels' ? parseLabelSelection(scope, selected) : null
@@ -465,8 +467,9 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
       : forge === 'GitHub' ? messages.denied : 'This ' + forge + ' account cannot edit labels or assignees.'
     const message = result === 'denied' ? denied
       : result === 'limit' && forge === 'GitLab' ? 'This project has no confirmed support for multiple assignees. Select one assignee.'
-        : result === 'busy' && kind !== 'state' ? 'An issue edit is in progress. Reopen the issue to check the result.'
-          : messages[result].replaceAll('GitHub', forge)
+        : result === 'limit' && forge === 'Azure DevOps' ? 'Azure Boards accepts one assignee per work item.'
+          : result === 'busy' && kind !== 'state' ? 'An issue edit is in progress. Reopen the issue to check the result.'
+            : messages[result].replaceAll('GitHub', forge)
     return { result, kind, message,
       editor, draft: result === 'pending' ? form : null }
   }
@@ -501,10 +504,10 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
         return finish(result, result === 'limit' ? { ...form, options, search: '', more: false, matches: options.length } : null)
       }
       if (repository.tracker === 'azure-devops') {
-        if (kind === 'labels' && hostedOptions) {
-          const adapter = await azureDevOpsIssueLabelWriter(repository, reference.number, signal)
+        if (kind !== 'state' && hostedOptions) {
+          const adapter = await azureDevOpsIssueTriageWriter(repository, reference.number, kind, signal)
           if (!adapter) return finish('unavailable')
-          return await changeTriage('labels', hostedOptions, adapter.authority, {
+          return await changeTriage(kind, hostedOptions, adapter.authority, {
             read: adapter.read, search: adapter.search, write: (_added, _removed, target) => adapter.write(target), replaceLabels: true,
           })
         }
