@@ -214,7 +214,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     metadata?: { kind: IssueMetadataKind, message: string, editor?: IssueMetadataEditor | null, draft?: IssueMetadataForm | null }
     comment?: IssueCommentSubmission
     text?: IssueTextSubmission
-    reaction?: { message: string, comment: number, draft?: IssueReactionForm | null }
+    reaction?: { message: string, comment: string | number, draft?: IssueReactionForm | null }
   } = {}) {
   const { metadata: metadataSubmission, comment: commentSubmission, text: textSubmission } = writes
   const profiles = [...state.profiles.values()].map(({ id, name }) => ({ id, name }))

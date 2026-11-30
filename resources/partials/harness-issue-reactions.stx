@@ -8,11 +8,12 @@
       @if(item.count)
         @if(bar.allowed)
           <button type="submit" name="reaction" value="{{ item.desired }}:{{ item.content }}"
-            aria-label="{{ item.actionLabel }}, {{ item.count }}" aria-pressed="{{ item.active }}" data-issue-button>
+            aria-label="{{ item.actionLabel }}, {{ item.count }}" aria-pressed="{{ item.active }}"
+            @if(item.actors)title="{{ item.actors }}" aria-description="{{ item.actors }}"@endif data-issue-button>
             <span aria-hidden="true">{{ item.glyph }} {{ item.count }}</span>
           </button>
         @else
-          <span aria-label="{{ item.label }}, {{ item.count }}">{{ item.glyph }} {{ item.count }}</span>
+          <span aria-label="{{ item.label }}, {{ item.count }}" @if(item.actors)title="{{ item.actors }}"@endif>{{ item.glyph }} {{ item.count }}</span>
         @endif
       @endif
     @endforeach

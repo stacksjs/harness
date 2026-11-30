@@ -1,8 +1,11 @@
-import type { WorkspaceState } from '@harness/engine'
+import type { LinearIssueReference } from '@harness/contract'
+import type { HarnessState, WorkspaceState } from '@harness/engine'
 import type { IssueCreationAdapter } from './issue-create'
 import type { IssueActivityItem } from './issue-activity'
 import type { LinearIssueRepository } from './issue-repositories'
 import type { IssueStatusPlan } from './issue-status'
+import type { IssueReactionContent, IssueReactionForm } from './issue-reactions'
+import type { PullRequestReplyReceipts } from './pull-request-reply-receipts'
 import type { IssueRelatedRequest, IssueScope } from './issue-workspace'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -10,6 +13,7 @@ import { open } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { gitLabProject, issueRepositoryKey, linearIssueTeam, parseIssueUrl } from '@harness/contract'
 import { issueActivityCursor } from './issue-activity'
+import { issueReactionEmoji, reactionBar } from './issue-reactions'
 import { parsePullRequest } from './prompt-links'
 import { RepositoryPullRequestError } from './repository-pull-request'
 
@@ -39,6 +43,7 @@ const issueFields = `
 `
 const identity = 'organization { urlKey }'
 const viewerIdentity = 'viewer { id }'
+const linearReactionFields = 'reactions { id emoji user { id displayName name } }'
 const commentIdentity = 'id body user { id } issue { id team { key } }'
 const commentMutation = `
   mutation HarnessLinearCommentCreate($input: CommentCreateInput!) {
@@ -69,12 +74,13 @@ const issueQuery = `
       ${issueFields}
       ${workflowSelection}
       description
+      ${linearReactionFields}
       attachments(first: 50) {
         nodes { url title metadata }
         pageInfo { hasNextPage }
       }
       comments(last: 20, before: $before, orderBy: createdAt) {
-        nodes { id body createdAt url user { displayName } botActor { name } }
+        nodes { id body createdAt url user { displayName } botActor { name } ${linearReactionFields} }
         pageInfo { hasPreviousPage startCursor }
       }
     }
@@ -100,7 +106,9 @@ const issueHistoryQuery = `
 `
 type Connection<T> = { nodes?: T[], pageInfo?: { hasNextPage?: boolean, endCursor?: string, hasPreviousPage?: boolean, startCursor?: string } }
 type LinearUser = { id?: string, name?: string, displayName?: string, email?: string }
-type LinearComment = { id?: string, body?: string, createdAt?: string, url?: string, user?: LinearUser, botActor?: { name?: string } }
+type LinearReaction = { id?: string, emoji?: string, user?: LinearUser | null }
+type LinearReactionSubject = { id?: string, reactions?: LinearReaction[] }
+type LinearComment = LinearReactionSubject & { body?: string, createdAt?: string, url?: string, user?: LinearUser, botActor?: { name?: string } }
 type WorkflowState = { id?: string, name?: string, type?: string, position?: number, team?: { key?: string } }
 type LinearAttachment = { url?: unknown, title?: unknown, metadata?: { status?: unknown, draft?: unknown } | null }
 type LinearHistoryEntry = {
@@ -110,7 +118,7 @@ type LinearHistoryEntry = {
   fromTitle?: string | null, toTitle?: string | null,
 }
 type TimedLinearActivity = IssueActivityItem & { at: number }
-type LinearIssue = {
+type LinearIssue = LinearReactionSubject & {
   id?: string, identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
   state?: WorkflowState, team?: { key?: string, states?: Connection<WorkflowState> }, creator?: LinearUser, botActor?: { name?: string },
   assignee?: LinearUser | null, labels?: Connection<LinearLabel & { color?: string }>, description?: string | null, comments?: Connection<LinearComment>,
@@ -255,7 +263,7 @@ type LinearCommentIdentity = { id?: string, body?: string, user?: { id?: string 
 type LinearViewer = { viewer?: { id?: string } }
 
 function issueAuthority(repository: LinearIssueRepository, number: number, data: LinearViewer & { issue?: LinearIssueIdentity },
-  operation: 'comment' | 'text' | 'state' | 'labels' | 'assignees') {
+  operation: 'comment' | 'text' | 'state' | 'labels' | 'assignees' | 'reaction') {
   const { issue, viewer } = data
   if (!issue?.id || !uuid.test(issue.id) || !viewer?.id || !uuid.test(viewer.id)
     || issue.team?.key !== repository.team || issue.identifier !== repository.team + '-' + number) return null
@@ -288,6 +296,150 @@ async function linearMutation<Field extends string, Payload>(
     (!error.path || error.path.length === 1 && error.path[0] === operation)
     && (error.extensions?.code === 'FORBIDDEN' || error.extensions?.type === 'forbidden')))
   return { denied, mutation: response.ok && !result?.errors?.length ? mutation : null }
+}
+
+// Linear accepts emoji glyphs and may return their short names.
+const linearEmojiName = {
+  THUMBS_UP: '+1', THUMBS_DOWN: '-1', LAUGH: 'smile', HOORAY: 'tada',
+  CONFUSED: 'confused', HEART: 'heart', ROCKET: 'rocket', EYES: 'eyes',
+} satisfies Record<IssueReactionContent, string>
+
+function linearReactionMatches(reaction: LinearReaction | null | undefined, content: IssueReactionContent, glyph: string) {
+  return Boolean(reaction?.id && uuid.test(reaction.id) && (reaction.emoji === glyph || reaction.emoji === linearEmojiName[content]))
+}
+
+function linearReactionScope(authority: NonNullable<ReturnType<typeof issueAuthority>>, subject: string, isIssue: boolean) {
+  return createHash('sha256').update(JSON.stringify([authority.scope, subject, isIssue])).digest('hex')
+}
+
+function linearReactionBar(subject: LinearReactionSubject, authority: ReturnType<typeof issueAuthority>, comment: string | number = 0) {
+  const reactions = subject.reactions
+  if (!Array.isArray(reactions)) return null
+  const reactionGroups = issueReactionEmoji.map(([content, glyph]) => {
+    const matching = reactions.filter(reaction => linearReactionMatches(reaction, content, glyph))
+    const viewerHasReacted = Boolean(authority && matching.some(reaction => reaction.user?.id === authority.viewer))
+    const actors = matching.flatMap(reaction => {
+      if (reaction.user?.id === authority?.viewer) return []
+      const name = linearActivityText(reaction.user?.displayName || reaction.user?.name)
+      return name ? [name] : []
+    })
+    const totalCount = new Set(matching.map(reaction => reaction.id)).size
+    return { content, viewerHasReacted, actors: [...new Set([...(viewerHasReacted ? ['You'] : []), ...actors])].slice(0, 8),
+      reactors: { totalCount } }
+  })
+  return reactionBar({ id: subject.id, viewerCanReact: Boolean(authority), reactionGroups }, authority && subject.id ? linearReactionScope(authority, subject.id, !comment) : '', Boolean(authority), comment)
+}
+
+const linearReactionWrites = new Map<string, Promise<unknown>>()
+
+export async function submitLinearIssueReaction(state: HarnessState, profile: number, reference: LinearIssueReference,
+  form: IssueReactionForm, signal: AbortSignal, receipts: PullRequestReplyReceipts,
+) {
+  if (!uuid.test(form.subject)) return null
+  const scope = form.scope + ':' + form.content
+  const run = () => applyLinearIssueReaction(state, profile, reference, form, signal, receipts)
+  const previous = linearReactionWrites.get(scope)
+  const pending = previous ? previous.then(run, run) : run()
+  linearReactionWrites.set(scope, pending)
+  try { return await pending }
+  finally {
+    if (linearReactionWrites.get(scope) === pending) linearReactionWrites.delete(scope)
+  }
+}
+
+async function applyLinearIssueReaction(state: HarnessState, profile: number, reference: LinearIssueReference,
+  form: IssueReactionForm, signal: AbortSignal, receipts: PullRequestReplyReceipts,
+) {
+  let comment: string | number = 0
+  let attempted = false
+  const messages = {
+    updated: 'Reaction updated on Linear.', changed: 'The issue, comment, or Linear account changed.',
+    denied: 'This Linear account cannot react here.', unavailable: 'Could not check this reaction on Linear.',
+    refused: 'Linear refused the reaction. Reopen the issue to check the current state.',
+    pending: 'Linear has yet to confirm the reaction.',
+  }
+  const finish = (result: keyof typeof messages) => ({ result, message: messages[result], comment, draft: result === 'pending' ? form : null })
+  try {
+    signal.throwIfAborted()
+    const source = issueRepositoryKey(reference)
+    const repository = [...state.workspaces.values()].filter(workspace => workspace.profileId === profile)
+      .flatMap(linearIssueBindingsFor).find(binding => binding.key === source)
+    if (!repository) return finish('changed')
+    const trusted = () => {
+      const current = state.workspaces.get(repository.workspace.id)
+      return Boolean(current?.trusted && !current.scratch && current.profileId === profile && current.path === repository.path
+        && linearIssueBindingsFor(current).some(binding => binding.key === source && binding.credentialFile === repository.credentialFile))
+    }
+    const credential = await linearCredential(repository)
+    const glyph = issueReactionEmoji.find(([content]) => content === form.content)![1]
+    const read = async () => {
+      const data = await linearQuery<LinearViewer & { issue?: LinearIssueIdentity & LinearReactionSubject }>(repository, `
+        query HarnessLinearReactionAuthority($id: String!) {
+          ${identity} ${viewerIdentity}
+          issue(id: $id) { id identifier team { key } ${linearReactionFields} }
+        }`, { id: repository.team + '-' + reference.number }, signal, credential)
+      const authority = issueAuthority(repository, reference.number, data, 'reaction')
+      if (!trusted() || !authority) return null
+      const isIssue = form.subject === authority.issueId
+      if (linearReactionScope(authority, form.subject, isIssue) !== form.scope) return null
+      let target = data.issue
+      if (!isIssue) {
+        const reply = await linearQuery<LinearViewer & { comment?: LinearReactionSubject & { issue?: { id?: string } } }>(
+          repository, `query HarnessLinearCommentReaction($id: String!) {
+            ${identity} ${viewerIdentity}
+            comment(id: $id) { id issue { id } ${linearReactionFields} }
+          }`, { id: form.subject }, signal, credential,
+        )
+        if (!trusted() || reply.viewer?.id !== authority.viewer || reply.comment?.issue?.id !== authority.issueId) return null
+        target = reply.comment
+      }
+      if (target?.id !== form.subject || !Array.isArray(target.reactions)) return null
+      const own = target.reactions.find(reaction => linearReactionMatches(reaction, form.content, glyph) && reaction.user?.id === authority.viewer)
+      return { isIssue, own }
+    }
+    const before = await read()
+    if (!before) return finish('changed')
+    comment = before.isIssue ? 0 : form.subject
+    const key = createHash('sha256').update(JSON.stringify(['linear-issue-reaction', form.intent, form.subject, form.content])).digest('hex')
+    const fingerprint = createHash('sha256').update(JSON.stringify([form.scope, form.subject, form.content, form.desired])).digest('hex')
+    const previous = receipts.inspect(key, fingerprint)
+    if (previous === 'conflict') return finish('changed')
+    if (previous === 'confirmed') return finish('updated')
+    if (previous === 'pending') {
+      if (Boolean(before.own) !== form.desired) return finish('pending')
+      receipts.confirm(key, fingerprint)
+      return finish('updated')
+    }
+    const claim = receipts.claim(key, fingerprint, trusted())
+    if (claim !== 'claimed') return finish(claim === 'confirmed' ? 'updated' : claim === 'pending' ? 'pending' : 'changed')
+    attempted = true
+    if (Boolean(before.own) !== form.desired) {
+      const result = form.desired
+        ? await linearMutation<'reactionCreate', { success?: boolean }>(credential, 'reactionCreate', `
+            mutation HarnessLinearReactionCreate($input: ReactionCreateInput!) {
+              reactionCreate(input: $input) { success }
+            }`, { input: { emoji: glyph, [before.isIssue ? 'issueId' : 'commentId']: form.subject } }, signal)
+        : await linearMutation<'reactionDelete', { success?: boolean }>(credential, 'reactionDelete', `
+            mutation HarnessLinearReactionDelete($id: String!) {
+              reactionDelete(id: $id) { success }
+            }`, { id: before.own?.id }, signal)
+      if (result.denied) {
+        receipts.reject(key, fingerprint)
+        return finish('denied')
+      }
+      const after = await read().catch(() => null)
+      if (!after || Boolean(after.own) !== form.desired) {
+        if (after && result.mutation?.success === false) {
+          receipts.reject(key, fingerprint)
+          return finish('refused')
+        }
+        return finish('pending')
+      }
+    }
+    receipts.confirm(key, fingerprint)
+    return finish('updated')
+  }
+  catch { return finish(attempted ? 'pending' : 'unavailable') }
 }
 
 export async function linearIssueCommentWriter(repository: LinearIssueRepository, number: number, signal: AbortSignal) {
@@ -807,6 +959,7 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
   const row = issue && summary(issue, repository)
   if (!issue || !row || row.number !== number)
     throw new RepositoryPullRequestError('This issue is unavailable to the Linear account on this host.')
+  const reactionAuthority = issueAuthority(repository, number, data, 'reaction')
   const nodes = issue.comments?.nodes
   const comments = (Array.isArray(nodes) ? nodes : []).slice(0, 20)
   const activity = comments.flatMap<TimedLinearActivity>(comment => {
@@ -814,7 +967,8 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
     const at = Date.parse(comment.createdAt ?? '')
     return [{ kind: 'comment', id: comment.id, body: comment.body.slice(0, 32_768),
       at: Number.isFinite(at) ? at : 0, dateLabel: Number.isFinite(at) ? dateLabel.format(at) : '',
-      author: comment.user?.displayName ?? comment.botActor?.name ?? '', url: row.url + '#comment-' + comment.id }]
+      author: comment.user?.displayName ?? comment.botActor?.name ?? '', url: row.url + '#comment-' + comment.id,
+      reactions: linearReactionBar(comment, reactionAuthority, comment.id) }]
   })
   const next = issue.comments?.pageInfo?.hasPreviousPage ? issueActivityCursor(issue.comments.pageInfo.startCursor) : ''
   // The provider cursor still pages comments. The timestamp puts history events
@@ -850,7 +1004,7 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
     statusAuthority: linearStatusAuthority(repository, number, data),
     editableText: text && textAuthority ? { ...text, scope: textAuthority.scope } : null,
     activity: [...activity, ...events].sort((a, b) => a.at - b.at),
-    reactions: null, activityAvailable: Array.isArray(nodes) || historyAvailable,
+    reactions: linearReactionBar(issue, reactionAuthority), activityAvailable: Array.isArray(nodes) || historyAvailable,
     activityDegraded: Boolean((!before || window) && !historyAvailable) || !Array.isArray(nodes),
     activityLimited: history?.pageInfo?.hasPreviousPage === true,
     commentTotal: activity.length, olderActivity,

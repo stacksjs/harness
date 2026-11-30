@@ -129,6 +129,15 @@ let partialCommentResponse = false
 let hideRecoveredComment = false
 let commentWrites = 0
 let commentAttempts = 0
+const fixtureCommentId = '9caba813-1ecf-437a-93bb-debbaa1decac'
+type FakeReaction = { id: string, emoji: string, user: { id: string, displayName?: string } }
+const issueReactions: FakeReaction[] = [{ id: '4323a3e3-3bbc-41dc-96e4-210ec153fd96', emoji: '+1', user: { id: targetAssignee.id, displayName: targetAssignee.displayName } }]
+const commentReactions: FakeReaction[] = []
+let denyReaction = false
+let flipCommentSubject = false
+let loseReactionResponse = false
+let hideCommentReaction = false
+let reactionAttempts = 0
 const comments = new Map<string, { id: string, body: string, issue: typeof issue, user: typeof viewer, createdAt: string }>()
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   if (String(input) !== 'https://api.linear.app/graphql') return previousFetch(input, init)
@@ -325,6 +334,37 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     assert.equal(variables.id, 'ENG-42')
     return Response.json({ data: { organization, viewer, issue } })
   }
+  if (query.includes('query HarnessLinearReactionAuthority(')) {
+    assert.equal(variables.id, 'ENG-42')
+    return Response.json({ data: { organization, viewer, issue: { ...issue, reactions: issueReactions } } })
+  }
+  if (query.includes('query HarnessLinearCommentReaction(')) {
+    assert.equal(variables.id, fixtureCommentId)
+    return Response.json({ data: { organization, viewer, comment: {
+      id: fixtureCommentId, issue: { id: flipCommentSubject ? 'different-issue' : issue.id },
+      reactions: hideCommentReaction ? [] : commentReactions,
+    } } })
+  }
+  if (query.includes('mutation HarnessLinearReactionCreate(')) {
+    reactionAttempts++
+    if (denyReaction) return Response.json({ errors: [{ path: ['reactionCreate'], extensions: { code: 'FORBIDDEN' } }] })
+    const { emoji, issueId, commentId } = variables.input
+    const rows = issueId ? issueReactions : commentReactions
+    if (issueId) assert.deepEqual(variables.input, { emoji: '👍', issueId: issue.id })
+    else assert.deepEqual(variables.input, { emoji: '🚀', commentId: fixtureCommentId })
+    assert.ok(!rows.some(reaction => reaction.user.id === viewer.id), 'the fixture should receive one add')
+    rows.push({ id: crypto.randomUUID(), emoji: emoji === '👍' ? '+1' : 'rocket', user: { id: viewer.id } })
+    if (loseReactionResponse) throw new Error('fixture lost the Linear reaction response')
+    return Response.json({ data: { reactionCreate: { success: true } } })
+  }
+  if (query.includes('mutation HarnessLinearReactionDelete(')) {
+    reactionAttempts++
+    const rows = issueReactions.some(reaction => reaction.id === variables.id) ? issueReactions : commentReactions
+    const found = rows.findIndex(reaction => reaction.id === variables.id && reaction.user.id === viewer.id)
+    assert.ok(found >= 0, 'only the viewer’s reaction can be removed')
+    rows.splice(found, 1)
+    return Response.json({ data: { reactionDelete: { success: true } } })
+  }
   if (query.includes('query HarnessLinearIssueHistory(')) {
     assert.match(query, /history\(last: 100, orderBy: createdAt\)/u)
     if (denyHistory) return Response.json({ errors: [{ path: ['issue', 'history'], message: secret }] })
@@ -347,8 +387,8 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   assert.equal(variables.id, 'ENG-42')
   assert.match(query, /attachments\(first: 50\)/u)
   const older = variables.before === 'previous'
-  return Response.json({ data: { organization, viewer, issue: { ...issue, attachments: { nodes: attachments, pageInfo: { hasNextPage: true } }, comments: { nodes: [{
-    id: '9caba813-1ecf-437a-93bb-debbaa1decac', createdAt: older ? '2026-11-12T00:00:00Z' : '2026-11-14T00:00:00Z',
+  return Response.json({ data: { organization, viewer, issue: { ...issue, reactions: issueReactions, attachments: { nodes: attachments, pageInfo: { hasNextPage: true } }, comments: { nodes: [{
+    id: fixtureCommentId, reactions: commentReactions, createdAt: older ? '2026-11-12T00:00:00Z' : '2026-11-14T00:00:00Z',
     body: older ? 'Earlier Linear note.' : 'Latest **Linear note**.', user: { displayName: 'Riley' },
   }, ...(older || hideRecoveredComment ? [] : comments.values())], pageInfo: { hasPreviousPage: !older, startCursor: 'previous' } } } } })
 }, { preconnect: previousFetch.preconnect })
@@ -441,6 +481,77 @@ try {
   denyHistory = false
   wrongHistoryIssue = false
   await page.reload()
+  const issueBar = page.getByRole('form', { name: 'Issue reactions', exact: true })
+  const commentBar = page.getByRole('form', { name: 'Comment ' + fixtureCommentId + ' reactions', exact: true })
+  const reviewReaction = async (bar: typeof issueBar, reaction: string) => bar.evaluate((element: HTMLFormElement, value) => {
+    const form = new URLSearchParams(Array.from(new FormData(element), ([key, item]) => [key, String(item)]))
+    form.set('reaction', value)
+    return { url: element.action, form: form.toString() }
+  }, reaction)
+  const postReaction = ({ url: action, form }: { url: string, form: string }) => page.request.post(action, {
+    data: form, headers: { Origin: url, 'Content-Type': 'application/x-www-form-urlencoded' }, maxRedirects: 0,
+  })
+  const issueAdd = await reviewReaction(issueBar, 'add:THUMBS_UP')
+  const secondAdd = new URLSearchParams(issueAdd.form)
+  secondAdd.set('intent', crypto.randomUUID())
+  const concurrent = await Promise.all([postReaction(issueAdd), postReaction({ ...issueAdd, form: secondAdd.toString() })])
+  assert.deepEqual(concurrent.map(result => result.status()), [303, 303])
+  assert.equal(reactionAttempts, 1)
+  await page.reload()
+  const removeMine = issueBar.getByRole('button', { name: 'Remove Thumbs up reaction, 2', exact: true })
+  await removeMine.waitFor()
+  assert.equal(await removeMine.getAttribute('aria-pressed'), 'true')
+  assert.equal(await removeMine.getAttribute('title'), 'You, Morgan')
+  await removeMine.click()
+  await issueBar.getByRole('button', { name: 'Add Thumbs up reaction, 1', exact: true }).waitFor()
+  assert.equal(issueReactions.length, 1)
+  const rocket = await reviewReaction(commentBar, 'add:ROCKET')
+  const invalidSubject = new URLSearchParams(rocket.form)
+  invalidSubject.set('subject', issue.id)
+  assert.equal((await postReaction({ ...rocket, form: invalidSubject.toString() })).status(), 409)
+  flipCommentSubject = true
+  assert.equal((await postReaction(rocket)).status(), 409)
+  flipCommentSubject = false
+  assert.equal(reactionAttempts, 2)
+  denyReaction = true
+  assert.equal((await postReaction(rocket)).status(), 403)
+  denyReaction = false
+  loseReactionResponse = true
+  hideCommentReaction = true
+  await commentBar.getByText('Add reaction', { exact: true }).click()
+  const reactionFolder = process.env.HARNESS_SCREENSHOT_DIR
+  if (reactionFolder) {
+    mkdirSync(reactionFolder, { recursive: true })
+    for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]]) {
+      await page.setViewportSize({ width, height })
+      await commentBar.evaluate(element => element.scrollIntoView({ block: 'center' }))
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await page.screenshot({ path: join(reactionFolder, 'linear-reactions-' + width + 'x' + height + '.png') })
+    }
+  }
+  await commentBar.getByRole('button', { name: 'Add Rocket reaction', exact: true }).click()
+  const recovery = page.getByRole('form', { name: 'Check Linear reaction' })
+  await recovery.getByRole('button', { name: 'Check Linear', exact: true }).waitFor()
+  const retry = await reviewReaction(recovery, 'add:ROCKET')
+  const restartPort = host.server.port
+  host.stop()
+  host = await startHost(restartPort)
+  viewer = { ...viewer, id: alternateViewerId }
+  assert.equal((await postReaction(retry)).status(), 409)
+  viewer = { ...viewer, id: viewerId }
+  hideCommentReaction = false
+  await recovery.getByRole('button', { name: 'Check Linear', exact: true }).click()
+  const removeRocket = commentBar.getByRole('button', { name: 'Remove Rocket reaction, 1', exact: true })
+  await removeRocket.waitFor()
+  assert.match(new URL(page.url()).hash, new RegExp(fixtureCommentId, 'u'))
+  assert.equal((await postReaction(retry)).status(), 303)
+  assert.equal(reactionAttempts, 4)
+  await removeRocket.click()
+  await commentBar.getByText('Add reaction', { exact: true }).waitFor()
+  assert.equal(commentReactions.length, 0)
+  assert.equal(reactionAttempts, 5)
+  loseReactionResponse = false
+  await page.goto(page.url().split('#')[0]!)
   const draft = page.getByRole('link', { name: 'Open as draft' })
   const draftLink = new URL((await draft.getAttribute('href'))!, url)
   assert.equal(draftLink.searchParams.get('issue'), address)

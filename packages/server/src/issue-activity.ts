@@ -7,6 +7,7 @@ import { issueReferenceForSelection } from './issue-repositories'
 import { issueReactionEmoji, issueReactionId, reactionBar } from './issue-reactions'
 import type { IssueReactionBar, IssueReactionContent, ReactionSubject } from './issue-reactions'
 import { submitGitLabIssueReaction } from './gitlab-issue-reactions'
+import { submitLinearIssueReaction } from './linear-issues'
 import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { issueWriteScope } from './issue-metadata'
 import { repositoryGitHubCredential, repositoryGitHubRequest, RepositoryPullRequestError } from './repository-pull-request'
@@ -161,8 +162,10 @@ export async function submitIssueReaction(state: HarnessState, query: URLSearchP
   const scope = values.get('scope') ?? ''
   const intent = values.get('intent') ?? ''
   const [kind, content, extra] = (values.get('reaction') ?? '').split(':')
-  if (!reference || reference.tracker === 'linear' || reference.tracker === 'azure-devops' || !state.profiles.has(profile) || !issueReactionId.test(subject) || !digest.test(scope) || !intentPattern.test(intent)
+  if (!reference || reference.tracker === 'azure-devops' || !state.profiles.has(profile) || !issueReactionId.test(subject) || !digest.test(scope) || !intentPattern.test(intent)
     || extra !== undefined || !content || (kind !== 'add' && kind !== 'remove') || !issueReactionEmoji.some(([value]) => value === content)) return null
+  if (reference.tracker === 'linear')
+    return submitLinearIssueReaction(state, profile, reference, { subject, scope, intent, content: content as IssueReactionContent, desired: kind === 'add' }, signal, receipts)
   if (reference.tracker === 'gitlab' || reference.tracker === 'forgejo') {
     const form = { subject, scope, intent, content: content as IssueReactionContent, desired: kind === 'add' }
     return reference.tracker === 'gitlab' ? submitGitLabIssueReaction(state, profile, reference, form, signal, receipts)
