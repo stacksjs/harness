@@ -360,6 +360,8 @@ export function viewProps(state: HarnessState, options: {
               ...(turn.automaticCompaction ? { automaticCompaction: true } : {}),
               ...(turn.freshContext ? { freshContext: true } : {}),
               forkable: isForkableResponse(turn),
+              hasNativeRewindCursor: turn.role === 'user' && Boolean(turn.providerTurnId && !turn.compaction
+                && (turn.nativeFork?.driverKind === 'claude' || turn.nativeFork?.driverKind === 'codex')),
               canRewindConversation: Boolean(activeWorkspaceTrusted && conversationRewindPoint(active, index)),
               ...(handoff ? { providerSwitch: {
                 title: handoff.title, fromHtml: escapeTranscriptText(handoff.from), toHtml: escapeTranscriptText(handoff.to),

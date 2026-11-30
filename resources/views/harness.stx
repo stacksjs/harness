@@ -9766,6 +9766,8 @@ defineClientPayload({
       if (receiveHostSettings(frame)) return
       if (threadSidebar?.receive(frame)) return
       if (frame && terminal.receive(frame)) return
+      if (frame?.t === 'subscribed' && frame.sessionId === sessionId && Array.isArray(frame.rewindableTurnIds))
+        rewindableTurns.set(frame.rewindableTurnIds)
       if (frame?.t !== 'event') return
       if (frame.event.sessionId === 0 && frame.event.payload.type === 'profile.claude-compaction.updated') {
         const { profileId, providerInstanceId, changes } = frame.event.payload
@@ -9775,6 +9777,8 @@ defineClientPayload({
       if (frame.event.sessionId !== sessionId || frame.event.seq <= cursor) return
       cursor = frame.event.seq
       const payload = frame.event.payload
+      const authoritativeRewind = Array.isArray(frame.rewindableTurnIds)
+      if (authoritativeRewind) rewindableTurns.set(frame.rewindableTurnIds)
       const updatedQueue = applyFollowUpEvent(followUps(), payload)
       if (updatedQueue !== followUps()) {
         followUps.set(updatedQueue)
@@ -10013,10 +10017,10 @@ defineClientPayload({
           turnDiffs.update(diffs => ({ ...diffs, [payload.turnId]: payload.reviewRepositories }))
         if (payload.type === 'turn.completed' && payload.responseForkable) {
           forkableTurns.update(turns => [...turns, payload.turnId])
-          if (payload.providerTurnId && ['codex', 'claude'].includes(activeDriverValue().split(':')[0]))
+          if (!authoritativeRewind && payload.providerTurnId && ['codex', 'claude'].includes(activeDriverValue().split(':')[0]))
             rewindableTurns.update(turns => [...turns, payload.turnId])
         }
-        else rewindableTurns.set([])
+        else if (!authoritativeRewind) rewindableTurns.set([])
         if (payload.type === 'turn.completed' && payload.contextCompacted) {
           if (payload.turnId === initialResponseTurn) {
             ssrCompaction.set(payload.contextCompaction ?? null)

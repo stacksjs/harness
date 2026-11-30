@@ -19,7 +19,7 @@ import type { DoomedWorktree } from './runtime'
 import { CborError, decode, encode, issueReference, issueRepositoryKey, inputResponseValues, isPermissionMode, isPermissionModeAbove, questionAllowsAttachments, validInputAnswers } from '@harness/contract'
 import { findDenShell } from './pty'
 import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine'
-import { checkpointReviewRepositories, claudeIdleCompaction, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
+import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -1529,6 +1529,14 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     }
   }
 
+  function rewindableTurnIds(sessionId: number): number[] {
+    const state = engine.current
+    const session = state.sessions.get(sessionId)
+    if (!session || !state.workspaces.get(session.workspaceId)?.trusted
+      || (session.driverKind !== 'claude' && session.driverKind !== 'codex')) return []
+    return session.turns.flatMap((turn, index) => conversationRewindPoint(session, index) ? [turn.id] : [])
+  }
+
   function attentionNotices(after: number, through: number) {
     return recoverThreadAttention(store.readEventWindow(after, through, threadAttentionEventTypes), engine.current.sessions)
   }
@@ -1667,6 +1675,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (profile !== undefined) changedProfiles.add(profile)
       }
 
+      const updateRewind = event.payload.type === 'turn.completed' || event.payload.type === 'turn.interrupted'
+        || event.payload.type === 'turn.failed' || event.payload.type === 'session.failed' || event.payload.type === 'session.stopped'
+      const frame = updateRewind ? { t: 'event', event, rewindableTurnIds: rewindableTurnIds(event.sessionId) } : { t: 'event', event }
       for (const socket of sockets) {
         if (event.sessionId !== 0 && !socket.data.subscriptions.has(event.sessionId)) continue
         const buffered = socket.data.catchingUp.get(event.sessionId)
@@ -1676,7 +1687,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }
         const seen = socket.data.cursors.get(event.sessionId) ?? 0
         if (event.seq <= seen) continue
-        send(socket, { t: 'event', event })
+        send(socket, frame)
         socket.data.cursors.set(event.sessionId, event.seq)
       }
       if (attentionSockets.size && event.sessionId) {
@@ -2247,7 +2258,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         }
         socket.data.cursors.set(sessionId, caughtUpTo)
         socket.data.catchingUp.delete(sessionId)
-        send(socket, { t: 'subscribed', sessionId, caughtUpTo })
+        send(socket, { t: 'subscribed', sessionId, caughtUpTo, ...(sessionId !== 0 && { rewindableTurnIds: rewindableTurnIds(sessionId) }) })
         return
       }
 

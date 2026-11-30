@@ -5749,6 +5749,43 @@ check('rewinding the first Claude prompt starts fresh within the same Harness th
   && claudeRewindTurns.at(-1)?.providerSessionId === undefined
   && harness.engine.current.sessions.get(claudeRewindSession)?.providerSessionId === 'fixture-claude-rewind-5')
 
+
+const compactRewindId = 'claude-rewind-after-compaction'
+const compactRewindSession = derivedId(compactRewindId)
+await harness.engine.dispatch({ id: compactRewindId, at: Date.now(), command: {
+  type: 'session.create', workspaceId: multiRepoWorkspace, driverKind: 'claude',
+} })
+await page.goto(`${baseUrl}/s/${compactRewindSession}`)
+const compactRewindPrompt = page.locator('[data-prompt]')
+const compactRewindTurn = (id: number) => page.locator(`[data-turn="${id}"]`)
+const originalRewind = compactRewindTurn(1).locator('[data-edit-earlier-prompt]')
+await compactRewindPrompt.fill('Claude rewind fixture: Before compaction.')
+await page.locator('[data-send]').click()
+await originalRewind.waitFor()
+await compactRewindPrompt.fill('/compact')
+await page.locator('[data-send]').click()
+await compactRewindTurn(2).locator('[data-context-compacted]').filter({ visible: true }).waitFor()
+await originalRewind.waitFor({ state: 'hidden' })
+await page.reload()
+await compactRewindPrompt.fill('Claude rewind fixture: After compaction.')
+await page.locator('[data-send]').click()
+await compactRewindTurn(3).locator('[data-edit-earlier-prompt]').waitFor()
+check('a completed response restores earlier eligible edits after compaction without a reload', await originalRewind.isVisible())
+await page.reload()
+check('reloading preserves the same earlier rewind availability after compaction', await originalRewind.isVisible())
+await originalRewind.click()
+await page.getByRole('alertdialog', { name: 'Edit from here?' }).waitFor()
+for (const [width, height] of workspaceViewports) {
+  await page.setViewportSize({ width, height })
+  await capture(`claude-rewind-after-compaction-${width}x${height}`)
+}
+await page.keyboard.press('Escape')
+await originalRewind.click()
+await page.getByRole('button', { name: 'Revert and keep changes', exact: true }).click()
+await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-prompt]')?.value === 'Claude rewind fixture: Before compaction.')
+check('rewinding across a compaction returns the original prompt and removes the later timeline',
+  await compactRewindTurn(2).count() === 0 && await compactRewindTurn(3).count() === 0)
+
 const projectScriptFolder = join(driveRoot, 'project-script-fixture')
 mkdirSync(projectScriptFolder)
 const projectScriptSource = join(driveRoot, 'project-script-site.ts')

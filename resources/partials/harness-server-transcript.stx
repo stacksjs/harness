@@ -56,7 +56,7 @@
         @endforeach
       </ul>
     @endif
-    @if(turn.canRewindConversation)
+    @if(turn.hasNativeRewindCursor)
     <div hidden :hidden="!canEditEarlierPrompt({{ turn.id }})" class="mb-3 flex justify-end">
       <button type="button" data-edit-earlier-prompt @click="openRewindDialog({{ turn.id }}, $event)" :disabled="Boolean(conversationRewind()) || !sessionOnline()" class="flex gap-1.5 items-center px-2 min-h-8 text-neutral-600 text-xs hover:bg-black/5 rounded-md dark:text-neutral-300 dark:hover:bg-white/10">
         <span class="size-4 i-hugeicons-pencil-edit-01" aria-hidden="true"></span>Edit from here

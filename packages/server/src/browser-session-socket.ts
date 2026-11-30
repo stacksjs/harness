@@ -40,12 +40,10 @@ export function createSessionSocket(options: SessionSocketOptions) {
         frame = decode(new Uint8Array(event.data)) as typeof frame
       }
       catch { return }
+      options.onFrame(frame)
       if (frame?.t === 'subscribed' && frame.sessionId === options.sessionId) {
         delay = 300
         options.onOnline(true)
-      }
-      else {
-        options.onFrame(frame)
       }
     })
     current.addEventListener('close', () => {
