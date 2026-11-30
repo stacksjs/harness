@@ -15,6 +15,7 @@ export interface DiffLineLink extends DiffLineLocation {
   mode: WorkspaceReviewMode | 'session'
   target?: string
   repository?: string
+  ignoreWhitespace?: boolean
 }
 
 interface DiffRow {
@@ -188,8 +189,9 @@ export function workspaceDiffLocation(hash: string): DiffLineLink | null {
   if (mode === 'branch' && target && !/^refs\/(?:heads|remotes)\/.+/u.test(target)) return null
   if (mode !== 'commit' && mode !== 'turn' && mode !== 'branch' && mode !== 'session' && mode !== 'uncommitted') return null
   const repository = params.get('repository') || undefined
-  if (repository && (mode === 'session' || mode === 'turn')) return null
-  return { path, side, line: Number(line), mode, target, ...(repository && { repository }) }
+  if (repository && (mode === 'session' || repository.includes('\0'))) return null
+  const ignoreWhitespace = params.get('ignoreWhitespace') === '1'
+  return { path, side, line: Number(line), mode, target, ...(repository && { repository }), ...(ignoreWhitespace && { ignoreWhitespace }) }
 }
 
 function positiveInteger(value: string | null | undefined): boolean {
@@ -204,6 +206,7 @@ export function workspaceDiffLink(href: string, location: DiffLineLink): string 
   const params = new URLSearchParams({ file: location.path, side: location.side, line: String(location.line), mode: location.mode })
   if (location.target) params.set('target', location.target)
   if (location.repository) params.set('repository', location.repository)
+  if (location.ignoreWhitespace) params.set('ignoreWhitespace', '1')
   url.hash = `diff?${params}`
   return url.href
 }

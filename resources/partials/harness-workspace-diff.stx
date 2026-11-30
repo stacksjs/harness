@@ -69,6 +69,7 @@
         </template>
       </select>
     </label>
+    <button type="button" data-diff-whitespace-control @click="toggleDiffWhitespace" :aria-pressed="diffIgnoreWhitespace() ? 'true' : 'false'" aria-label="Hide whitespace changes" :title="diffIgnoreWhitespace() ? 'Show whitespace changes' : 'Hide whitespace changes'">Whitespace</button>
   </div>
   <section data-diff-git-status hidden :hidden="!diffGitStatus()" aria-label="Repository status"
     class="flex flex-wrap gap-x-3 gap-y-1 items-baseline px-3 py-1.5 min-w-0 text-neutral-600 text-xs dark:text-neutral-300">
@@ -201,7 +202,7 @@
         </template>
       </ul>
       <details data-diff-raw hidden :hidden="!diffPatch()">
-        <summary>Raw patch</summary>
+        <summary :text="diffIgnoreWhitespace() ? 'Filtered patch' : 'Raw patch'">Raw patch</summary>
         <pre :text="diffPatch()"></pre>
       </details>
     </div>

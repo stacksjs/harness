@@ -1337,6 +1337,10 @@ defineClientPayload({
             </div>
           </div>
           <label data-settings-field class="min-h-11 cursor-pointer">
+            <span>Hide whitespace changes by default</span>
+            <input type="checkbox" :checked="storedDiffIgnoreWhitespace() !== false" @change="updateDiffWhitespacePreference" class="accent-neutral-900 dark:accent-neutral-100" />
+          </label>
+          <label data-settings-field class="min-h-11 cursor-pointer">
             <span>Wrap diff lines</span>
             <input type="checkbox" :checked="diffWrap()" @change="toggleDiffWrap" class="accent-neutral-900 dark:accent-neutral-100" />
           </label>
@@ -2066,6 +2070,9 @@ defineClientPayload({
   const diffFileLimits = state(new Map())
   const diffLayout = useLocalStorage('harness.diffLayout', 'stacked')
   const diffWrap = useLocalStorage('harness.diffWrap', true)
+  const storedDiffIgnoreWhitespace = useLocalStorage('harness.diffIgnoreWhitespace', true)
+  const diffWhitespaceOverride = state(null)
+  const diffIgnoreWhitespace = derived(() => diffWhitespaceOverride() ?? (storedDiffIgnoreWhitespace() !== false))
   const storedDiffFileOpening = useLocalStorage('harness.diffFileOpening', 'first')
   const diffFileOpening = derived(() => ['first', 'collapsed', 'expanded'].includes(storedDiffFileOpening()) ? storedDiffFileOpening() : 'first')
 
@@ -8270,7 +8277,7 @@ defineClientPayload({
     const controller = new AbortController()
     const active = () => !controller.signal.aborted && diffTools.workspaceDiffContextKey(diffHunks().get(path)) === key
     const promise = diffTools.loadWorkspaceDiffContext(sessionId, path, hunks[0].beforeObject, {
-      mode: diffReviewMode(), target: diffComparisonTarget, repository: diffRepository(),
+      mode: diffReviewMode(), target: diffComparisonTarget, repository: diffRepository(), ignoreWhitespace: diffIgnoreWhitespace(),
     }, controller.signal).then(lines => {
       if (!active()) return
       const value = { lines, revealed: new Map() }
@@ -8397,12 +8404,31 @@ defineClientPayload({
     revealSelectedDiffLine()
   }
 
+  function resetDiffWhitespaceContext() {
+    stopDiffContextRequests()
+    diffContexts.set(new Map())
+    diffLineReveal.set(null)
+  }
+
+  function toggleDiffWhitespace() {
+    resetDiffWhitespaceContext()
+    diffWhitespaceOverride.set(!diffIgnoreWhitespace())
+  }
+
+  function updateDiffWhitespacePreference(event) {
+    resetDiffWhitespaceContext()
+    batch(() => {
+      storedDiffIgnoreWhitespace.set(event.target.checked)
+      diffWhitespaceOverride.set(null)
+    })
+  }
+
   async function copyDiffLineLink(event) {
     const line = diffLineSelection()
     if (!line) return
     try {
       await diffTools.copyWorkspaceDiffLink(event.currentTarget, {
-        ...line, mode: diffReviewMode(), target: diffComparisonTarget, repository: diffRepository(),
+        ...line, mode: diffReviewMode(), target: diffComparisonTarget, repository: diffRepository(), ignoreWhitespace: diffIgnoreWhitespace(),
       }, desktop()?.clipboard)
       diffLineNotice.set('Line link copied.')
     }
@@ -8415,6 +8441,7 @@ defineClientPayload({
     clearDiffComparison()
     pendingDiffLineLink = link
     batch(() => {
+      diffWhitespaceOverride.set(Boolean(link.ignoreWhitespace))
       if (diffRepository() !== (link.repository || '')) diffReviewOptions.set(null)
       diffRepository.set(link.repository || '')
       diffReviewMode.set(link.mode)
@@ -8469,10 +8496,15 @@ defineClientPayload({
     const status = diff.error ? diff.error
       : !diff.isRepository ? 'This workspace is not a git repository.'
       : files.length ? `${count} ${scope} · +${insertions} −${deletions}`
+      : diffIgnoreWhitespace() ? 'No changes with whitespace hidden.'
       : diff.scope === 'working-tree' ? 'No uncommitted changes.' : `No changes ${scope}.`
     diffComparisonTarget = diff.comparisonTarget
     const linked = pendingDiffLineLink
     const selectedFile = pendingTurnFile
+    if (selectedFile && !diff.error && diffIgnoreWhitespace() && !files.some(file => file.path === selectedFile)) {
+      diffWhitespaceOverride.set(false)
+      return
+    }
     pendingTurnFile = null
     batch(() => {
       diffStatus.set(status)
@@ -8591,7 +8623,7 @@ defineClientPayload({
       }
       target = diffTurn()
     }
-    const comparison = mode === 'session' ? undefined : { mode, target, repository }
+    const comparison = { mode, target, repository, ignoreWhitespace: diffIgnoreWhitespace() }
     return watchChanges(sessionId, showWorkspaceChanges, error => diffStatus.set(error || 'Could not refresh changes.'), comparison)
   })
 
@@ -8914,6 +8946,7 @@ defineClientPayload({
   }
 
   function openDiffPane(trigger) {
+    diffWhitespaceOverride.set(null)
     diffTrigger = trigger
     closeWorkspaceActions()
     if (workspaceFilesOpen()) closeWorkspaceFiles(false)

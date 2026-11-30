@@ -1320,10 +1320,11 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-pull-request-checks] button:focus-visible, [data-pull-request-checks] a:focus-visible,
 [data-pull-request-checks-toggle]:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
 [data-diff-layout-controls] { display: inline-flex; border: 1px solid var(--workspace-line); border-radius: 6px; padding: 2px; }
-[data-diff-layout-controls] button, [data-diff-wrap-control] {
+[data-diff-layout-controls] button, [data-diff-wrap-control], [data-diff-whitespace-control] {
   padding-inline: 8px; min-height: 26px; font-size: 12px; border-radius: 4px;
 }
-[data-diff-header] button[aria-pressed="true"], [data-diff-header] button:hover { background: var(--workspace-hover); }
+[data-diff-header] button[aria-pressed="true"], [data-diff-header] button:hover,
+[data-diff-whitespace-control][aria-pressed="true"], [data-diff-whitespace-control]:hover { background: var(--workspace-hover); }
 [data-diff-comparison]:not([hidden]) {
   display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 6px 12px;
   border-block-end: 1px solid var(--workspace-line); font-size: 12px;

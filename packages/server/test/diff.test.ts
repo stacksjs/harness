@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { expandWorkspaceDiffGap, parseWorkspacePatch, revealWorkspaceDiffContext, workspaceDiffContextKey, workspaceDiffLink, workspaceDiffLinkedRows, workspaceDiffLocation, workspaceDiffRows } from '../src/browser-diff'
 import { capture } from '../src/checkpoint'
-import { MAX_PATCH_BYTES, parseNumstat, parseStatus, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff } from '../src/diff'
+import { MAX_PATCH_BYTES, parseNumstat, parseStatus, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision } from '../src/diff'
 import type { ReviewConversation } from '../src/pull-request-conversations'
 import { placeReviewConversations, reviewLineAnchor, reviewLineSelection } from '../src/pull-request-conversations'
 
@@ -69,6 +69,8 @@ describe('linking to a diff line', () => {
     expect(link.pathname).toBe('/s/42')
     expect(link.search).toBe('?profile=7')
     expect(workspaceDiffLocation(link.hash)).toEqual(location)
+    const filtered = { ...location, repository: 'packages/web [fixture]', ignoreWhitespace: true }
+    expect(workspaceDiffLocation(new URL(workspaceDiffLink(link.href, filtered)).hash)).toEqual(filtered)
     expect(workspaceDiffLocation('#diff?file=notes.txt&side=before&line=1e3&mode=session')).toBeNull()
     expect(workspaceDiffLocation('#diff?file=notes.txt&side=after&line=1&mode=commit&target=HEAD~1')).toBeNull()
   })
@@ -253,6 +255,68 @@ describe('turn attribution', () => {
 })
 
 describe('reading a real workspace', () => {
+  it('hides only whitespace changes while preserving structural changes, counts and context', async () => {
+    const dir = repo()
+    try {
+      const git = (...args: string[]) => {
+        const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
+        if (result.status !== 0) throw new Error(result.stderr)
+        return result.stdout.trim()
+      }
+      writeFileSync(join(dir, 'content.txt'), 'one\nold value\nthree\n')
+      writeFileSync(join(dir, 'binary.dat'), Buffer.from([0, 1]))
+      writeFileSync(join(dir, 'mode.txt'), 'mode\n')
+      writeFileSync(join(dir, 'rename.txt'), 'rename\n')
+      git('add', '.')
+      git('commit', '-qm', 'Add mixed fixture')
+      const before = git('rev-parse', 'HEAD')
+      git('branch', 'fixture-base', before)
+      const revision = await workspaceDiffRevision(dir, before, true)
+      writeFileSync(join(dir, 'tracked.txt'), 'one\n  two\nthree\n')
+      writeFileSync(join(dir, 'content.txt'), ' one\nnew value\nthree\n')
+      writeFileSync(join(dir, 'binary.dat'), Buffer.from([0, 2]))
+      chmodSync(join(dir, 'mode.txt'), 0o755)
+      git('mv', 'rename.txt', 'renamed.txt')
+      writeFileSync(join(dir, 'untracked.txt'), 'new\n')
+      const index = readFileSync(join(dir, '.git/index'))
+      const filtered = await workspaceDiff(dir, undefined, true)
+      expect(filtered.files.map(file => file.path).sort()).toEqual(['binary.dat', 'content.txt', 'mode.txt', 'renamed.txt', 'untracked.txt'])
+      expect(filtered.files.find(file => file.path === 'content.txt')).toMatchObject({ insertions: 1, deletions: 1 })
+      expect(filtered.patch).toContain('+new value')
+      expect(filtered.patch).toContain('new mode 100755')
+      expect(filtered.patch).not.toContain('tracked.txt')
+      expect((await workspaceDiff(dir)).files.map(file => file.path)).toContain('tracked.txt')
+      expect(await workspaceDiffRevision(dir, before, true)).not.toBe(revision)
+
+      const regular = await reviewWorkspaceDiff(dir, 'uncommitted', undefined, [])
+      const review = await reviewWorkspaceDiff(dir, 'uncommitted', undefined, [], regular?.revision, true)
+      expect(review?.files.map(file => file.path)).not.toContain('tracked.txt')
+      expect(review?.revision).not.toBe(regular?.revision)
+      expect(await reviewWorkspaceDiff(dir, 'uncommitted', undefined, [], review?.revision, true)).toBeNull()
+      const beforeObject = parseWorkspacePatch(review!.patch).get('content.txt')?.[0]?.beforeObject
+      const context = await workspaceDiffContext(dir, review!, 'content.txt', beforeObject!)
+      expect(await context.json()).toEqual({ text: 'one\nold value\nthree\n' })
+      expect(readFileSync(join(dir, '.git/index'))).toEqual(index)
+
+      git('add', '.')
+      git('commit', '-qm', 'Record the turn')
+      const after = git('rev-parse', 'HEAD')
+      const turns = [{ id: 1, number: 1, before, after }]
+      const comparisons = await Promise.all([
+        workspaceDiff(dir, before, true),
+        reviewWorkspaceDiff(dir, 'branch', 'refs/heads/fixture-base', [], undefined, true),
+        reviewWorkspaceDiff(dir, 'commit', after, [], undefined, true),
+        reviewWorkspaceDiff(dir, 'turn', '1', turns, undefined, true),
+      ])
+      for (const comparison of comparisons) {
+        expect(comparison?.files.map(file => file.path)).not.toContain('tracked.txt')
+        expect(comparison?.patch).toContain('+new value')
+      }
+      expect((await summarizeTurnFiles(dir, turns[0]!))?.files.map(file => file.path)).toContain('tracked.txt')
+    }
+    finally { rmSync(dir, { recursive: true, force: true }) }
+  }, 20_000)
+
   it('keeps totals for the entire checkpoint comparison while bounding the transcript preview', async () => {
     const dir = repo()
     try {

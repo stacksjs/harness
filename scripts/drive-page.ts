@@ -5309,7 +5309,7 @@ check('visible Changes checks an unchanged Git revision without rebuilding its p
 await terminalHost.focus()
 await page.keyboard.type('git add ledger.txt && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm Signed-ledger')
 await page.keyboard.press('Enter')
-await ledgerChanges.getByText('No uncommitted changes.', { exact: true }).waitFor()
+await ledgerChanges.getByText('No changes with whitespace hidden.', { exact: true }).waitFor()
 await ledgerPanel.getByRole('region', { name: 'Repository status' }).getByText('Clean working tree', { exact: true }).waitFor()
 check('a terminal Git commit automatically updates the open Changes totals',
   await page.locator('[data-diff-file]').count() === 0

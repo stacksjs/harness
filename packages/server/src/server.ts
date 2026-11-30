@@ -1447,6 +1447,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
       const baseline = checkpointRef(session?.checkpoints[0], repository || '')
       const context = operation === 'context'
+      const ignoreWhitespace = url.searchParams.get('ignoreWhitespace') === '1'
       const readContext = (diff: NonNullable<Awaited<ReturnType<typeof reviewWorkspaceDiff>>>) =>
         workspaceDiffContext(path, diff, url.searchParams.get('file') ?? '', url.searchParams.get('object') ?? '')
       if (mode) {
@@ -1454,16 +1455,16 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return Response.json({ error: 'Unknown Git comparison.' }, { status: 400, headers })
         if (repository && mode === 'turn' && !turns.length)
           return Response.json({ error: 'There are no recorded turns for this repository.' }, { status: 404, headers })
-        const diff = await reviewWorkspaceDiff(path, mode, target, turns, context ? undefined : url.searchParams.get('knownRevision') ?? undefined)
+        const diff = await reviewWorkspaceDiff(path, mode, target, turns, context ? undefined : url.searchParams.get('knownRevision') ?? undefined, ignoreWhitespace)
         if (!diff) return new Response(null, { status: 204, headers })
         return context ? await readContext(diff) : Response.json(diff, { headers })
       }
-      if (context) return await readContext(await workspaceDiff(path, baseline))
+      if (context) return await readContext(await workspaceDiff(path, baseline, ignoreWhitespace))
 
       // Preserve the first-checkpoint comparison for older clients.
-      const revision = await workspaceDiffRevision(path, baseline)
+      const revision = await workspaceDiffRevision(path, baseline, ignoreWhitespace)
       if (url.searchParams.get('knownRevision') === revision) return new Response(null, { status: 204, headers })
-      return Response.json({ ...await workspaceDiff(path, baseline), revision }, { headers })
+      return Response.json({ ...await workspaceDiff(path, baseline, ignoreWhitespace), revision }, { headers })
     }
     catch {
       if (operation) return Response.json({ error: operation === 'options' ? 'Could not load Git review options.' : 'Could not load unchanged lines.' }, { status: 503, headers })
