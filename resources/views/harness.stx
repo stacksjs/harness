@@ -33,6 +33,14 @@ export const hostSettings = $props.hostSettings || { defaultDriver: 'claude', fo
 // can offer to stop following it.
 export const projectSettings = $props.projectSettings || {}
 export const projectSettingsId = $props.projectSettingsId || 0
+// The profile between the host and the project. Its own answers only, for the
+// same reason the project's travel apart from the host's. Exporting these is
+// not enough: `defineClientPayload` below is an explicit list, and a name
+// missing from it is simply not defined in the island, which takes the whole
+// root down at setup.
+export const profileSettings = $props.profileSettings || {}
+export const profileSettingsId = $props.profileSettingsId || 0
+export const profileSettingsName = (profiles.find(profile => profile.id === ($props.profileSettingsId || 0)) || {}).name || ''
 export const draftProject = $props.draftWorkspace || null
 export const draftWithoutProject = $props.draftWithoutProject === true
 export const missingThread = $props.missingThread === true
@@ -207,6 +215,9 @@ defineClientPayload({
   projectSettings,
   projectSettingsId,
   projectSettingsName,
+  profileSettings,
+  profileSettingsId,
+  profileSettingsName,
   projectWorkspaceId,
   projectCloneAllowed,
   profileProjects,
@@ -1351,6 +1362,25 @@ defineClientPayload({
             <option value="pi">Pi</option>
           </select>
         </div>
+        <div data-settings-field data-profile-driver-field :hidden="!profileSettingsId">
+          <label for="settings-profile-driver" :text="profileDriverLabel()"></label>
+          <select
+            id="settings-profile-driver"
+            data-profile-driver
+            :value="profileDriverValue()"
+            @change="saveProfileDriverChoice"
+            class="px-2 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15"
+          >
+            <option value="">Follow the host default</option>
+            <option value="claude">Claude Code</option>
+            <option value="codex">Codex</option>
+            <option value="opencode">OpenCode</option>
+            <option value="cursor">Cursor</option>
+            <option value="grok">Grok</option>
+            <option value="kiro">Kiro</option>
+            <option value="pi">Pi</option>
+          </select>
+        </div>
         <div data-settings-field data-project-driver-field :hidden="!projectSettingsId">
           <label for="settings-project-driver" :text="projectDriverLabel()"></label>
           <select
@@ -1360,7 +1390,7 @@ defineClientPayload({
             @change="saveProjectDriverChoice"
             class="px-2 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15"
           >
-            <option value="">Follow the host default</option>
+            <option value="" data-project-inherit :text="projectInheritLabel()"></option>
             <option value="claude">Claude Code</option>
             <option value="codex">Codex</option>
             <option value="opencode">OpenCode</option>
@@ -2042,13 +2072,24 @@ defineClientPayload({
   // Only what this project pins. An absent key is not a default, it is "ask
   // the host", so the row shows "Follow the host default" rather than a value.
   const projectPins = state({ ...projectSettings })
+  const profilePins = state({ ...profileSettings })
   const projectDriverValue = derived(() => projectPins().defaultDriver || '')
+  const profileDriverValue = derived(() => profilePins().defaultDriver || '')
   const projectDriverLabel = derived(() => projectSettingsName
     ? `Agent for new sessions in ${projectSettingsName}`
     : 'Agent for new sessions in this project')
+  const profileDriverLabel = derived(() => profileSettingsName
+    ? `Agent for new sessions in ${profileSettingsName}`
+    : 'Agent for new sessions in this profile')
+  // What the project falls back to is the profile when the profile answers,
+  // and the host otherwise. Saying "the host default" either way would be
+  // wrong half the time.
+  const projectInheritLabel = derived(() => profileDriverValue() && profileSettingsName
+    ? `Follow ${profileSettingsName}`
+    : 'Follow the host default')
   const projectSettingsNote = derived(() => projectDriverValue()
-    ? `Only sessions in ${projectSettingsName || 'this project'} start with that agent. Every other project follows the host default above.`
-    : `${projectSettingsName || 'This project'} follows the host default. Choose an agent to pin it here instead.`)
+    ? `Only sessions in ${projectSettingsName || 'this project'} start with that agent. Every other project follows ${profileDriverValue() && profileSettingsName ? profileSettingsName : 'the host default'}.`
+    : `${projectSettingsName || 'This project'} follows ${projectInheritLabel().replace('Follow ', '')}. Choose an agent to pin it here instead.`)
   const settingsSaveError = state('')
   const claudeWindowError = state('')
   const snoozeEditor = state(null)
@@ -2650,6 +2691,34 @@ defineClientPayload({
       projectPins.set(previous)
       settingsSaveError.set(error.message || 'Could not save that setting for this project.')
     }
+  }
+
+  async function updateProfileSettings(changes, inherit = []) {
+    if (!profileSettingsId) return
+    const previous = profilePins()
+    const next = { ...previous, ...changes }
+    for (const key of inherit) delete next[key]
+    if (Object.keys(next).length === Object.keys(previous).length
+      && Object.entries(next).every(([key, value]) => previous[key] === value)) return
+    profilePins.set(next)
+    settingsSaveError.set('')
+    try {
+      await sendCommand({
+        type: 'settings.update',
+        profileId: profileSettingsId,
+        changes,
+        ...(inherit.length ? { inherit } : {}),
+      })
+    }
+    catch (error) {
+      profilePins.set(previous)
+      settingsSaveError.set(error.message || 'Could not save that setting for this profile.')
+    }
+  }
+
+  function saveProfileDriverChoice(event) {
+    const chosen = event.currentTarget.value
+    void updateProfileSettings(chosen ? { defaultDriver: chosen } : {}, chosen ? [] : ['defaultDriver'])
   }
 
   function saveHostPermissionMode(event) {
@@ -5649,10 +5718,10 @@ defineClientPayload({
   })
 
   function defaultDriver() {
-    // The project's answer where it has one, the host's otherwise. This is
-    // where the setting actually bites: it is the agent the composer starts a
-    // new thread in this project with.
-    const stored = projectPins().defaultDriver || settings().defaultDriver
+    // The narrowest scope that answers: the project, then its profile, then
+    // the host. This is where the setting actually bites, since it is the
+    // agent the composer starts a new thread here with.
+    const stored = projectPins().defaultDriver || profilePins().defaultDriver || settings().defaultDriver
     return KNOWN_DRIVERS.includes(stored) ? stored : 'claude'
   }
 
@@ -9762,25 +9831,31 @@ defineClientPayload({
       if (frame?.t === 'host-settings') {
         settings.update(previous => ({ ...previous, ...frame.settings }))
         if (frame.settings?.snoozePresets) snoozeEditor()?.receive(frame.settings.snoozePresets)
-        // The reply carries a project's answers only when this client asked
-        // about one, and the whole set rather than a delta.
+        // The reply carries a scope's answers only when this client asked
+        // about it, and the whole set rather than a delta.
         if (frame.workspaceId === projectSettingsId && frame.projectSettings) projectPins.set({ ...frame.projectSettings })
+        if (frame.profileId === profileSettingsId && frame.profileSettings) profilePins.set({ ...frame.profileSettings })
         return true
       }
       const event = frame?.t === 'event' && frame.event.sessionId === 0 && frame.event.payload.type === 'settings.updated'
         ? frame.event.payload
         : null
       if (!event) return false
-      // A change to some other project is still a settings event and not the
-      // sidebar's to read, so it is consumed here and dropped.
+      // A change to some other project or profile is still a settings event
+      // and not the sidebar's to read, so it is consumed here and dropped.
+      const applyScope = (pins) => {
+        pins.update((previous) => {
+          const next = { ...previous, ...event.changes }
+          for (const key of event.inherit || []) delete next[key]
+          return next
+        })
+      }
       if (event.workspaceId !== undefined) {
-        if (event.workspaceId === projectSettingsId) {
-          projectPins.update((previous) => {
-            const next = { ...previous, ...event.changes }
-            for (const key of event.inherit || []) delete next[key]
-            return next
-          })
-        }
+        if (event.workspaceId === projectSettingsId) applyScope(projectPins)
+        return true
+      }
+      if (event.profileId !== undefined) {
+        if (event.profileId === profileSettingsId) applyScope(profilePins)
         return true
       }
       settings.update(previous => ({ ...previous, ...event.changes }))
@@ -9854,7 +9929,7 @@ defineClientPayload({
           if (!online) return
           watchSidebarOrder()
           watchThreadAttention(threadNotificationMode() !== 'off' || inAppThreadNotices())
-          connection.send({ t: 'read-settings', ...(projectSettingsId ? { workspaceId: projectSettingsId } : {}) })
+          connection.send({ t: 'read-settings', ...(projectSettingsId ? { workspaceId: projectSettingsId } : {}), ...(profileSettingsId ? { profileId: profileSettingsId } : {}) })
         },
       })
       watchOrder(connection)
@@ -10327,7 +10402,7 @@ defineClientPayload({
         if (online) {
           watchSidebarOrder()
           watchThreadAttention(threadNotificationMode() !== 'off' || inAppThreadNotices())
-          connection.send({ t: 'read-settings', ...(projectSettingsId ? { workspaceId: projectSettingsId } : {}) })
+          connection.send({ t: 'read-settings', ...(projectSettingsId ? { workspaceId: projectSettingsId } : {}), ...(profileSettingsId ? { profileId: profileSettingsId } : {}) })
           void followUpActions()?.flush()
           void refreshProjectSetup()
           void refreshProjectSettlement()
