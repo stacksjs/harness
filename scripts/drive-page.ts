@@ -7373,6 +7373,20 @@ try {
   await clonePage.waitForURL(baseUrl + '/s/' + pullRequestSession)
   await clonePage.waitForFunction(text => document.querySelector<HTMLTextAreaElement>('[data-prompt]')?.value === text, pullRequestPrompt)
   check('a PR link without a prompt opens the existing draft without a replacement dialog', !await promptReview.isVisible())
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
+    await clonePage.setViewportSize({ width, height })
+    await clonePage.keyboard.press('Control+k')
+    const palette = clonePage.getByRole('dialog', { name: 'Search threads' })
+    const query = palette.getByRole('combobox')
+    await query.fill(width === 1280 ? '#7' : 'https://github.com/fixture/notebook/pull/7')
+    const result = palette.getByRole('option', { name: /fixture\/notebook#7/ })
+    await result.waitFor()
+    check(`pull request search explains the matching thread at ${width}×${height}`,
+      await result.getByText('fixture/notebook#7', { exact: true }).isVisible())
+    await capture(`thread-search-pull-request-${width}x${height}`, clonePage)
+    await query.press('Escape')
+    await palette.waitFor({ state: 'hidden' })
+  }
 
   process.env[gitConfigValue] = 'https://github.com/fixture/another-notebook.git'
   const newCheckout = join(driveRoot, 'second-pr-project')

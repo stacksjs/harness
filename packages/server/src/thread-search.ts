@@ -1,11 +1,14 @@
+import type { RepositoryPullRequest } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import { assistantPromptText, threadDisplayTitle } from '@harness/contract'
 import { basename } from 'node:path'
+import { parsePullRequest } from './prompt-links'
 
 interface ThreadSearchMatch {
   id: number
   title: string
   project: string
+  pullRequest?: string
   excerpt?: string
   turnId?: number
 }
@@ -39,11 +42,19 @@ export function searchThreadMentions(state: HarnessState, profileId: number, que
 }
 
 export function searchThreads(state: HarnessState, profileId: number, query: string): ThreadSearchMatch[] {
-  const terms = query.trim().slice(0, 120).split(/\s+/).filter(Boolean).slice(0, 12)
+  const subject = query.trim().slice(0, 120)
+  const terms = subject.split(/\s+/).filter(Boolean).slice(0, 12)
   if (!state.profiles.has(profileId) || terms.length === 0) return []
+  const pullReference = parsePullRequest(subject)
+  const pullNumber = pullReference?.number ?? Number(/^(?:(?:pr|pull(?: request)?)\s*)?#?\s*(\d+)$/iu.exec(subject)?.[1])
+  const pullRepository = pullReference?.repository.toLowerCase()
+  const searchPullRequests = Number.isSafeInteger(pullNumber) && pullNumber > 0
+  const matchesPullRequest = (pull: RepositoryPullRequest) => pull.number === pullNumber
+    && (!pullRepository || pull.repository.toLowerCase() === pullRepository)
   const patterns = terms.map(term => new RegExp(RegExp.escape(term), 'iu'))
   const matchesAll = (text: string) => patterns.every(pattern => pattern.test(text))
   const matchMessages = terms.some(term => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2}|[\p{L}\p{N}]{3}/u.test(term))
+  const pullRequests: ThreadSearchMatch[] = []
   const threads: ThreadSearchMatch[] = []
   const messages: ThreadSearchMatch[] = []
 
@@ -53,9 +64,19 @@ export function searchThreads(state: HarnessState, profileId: number, query: str
     const title = threadTitle(session)
     const project = workspace.scratch ? 'No project' : basename(workspace.path) || workspace.path
     const thread = { id: session.id, title, project }
-    if (matchesAll([title, project, session.branch].join(' '))) {
+    if (searchPullRequests) {
+      const pullRequest = session.pullRequest && matchesPullRequest(session.pullRequest)
+        ? session.pullRequest
+        : session.linkedPullRequests?.find(matchesPullRequest)
+      if (pullRequest) {
+        pullRequests.push({ ...thread, pullRequest: `${pullRequest.repository}#${pullRequest.number}` })
+        if (pullRequests.length >= RESULT_LIMIT) break
+        continue
+      }
+    }
+    if (threads.length < RESULT_LIMIT && matchesAll([title, project, session.branch].join(' '))) {
       threads.push(thread)
-      if (threads.length >= RESULT_LIMIT) break
+      if (!searchPullRequests && threads.length >= RESULT_LIMIT) break
       continue
     }
     if (!matchMessages || messages.length >= RESULT_LIMIT) continue
@@ -71,5 +92,5 @@ export function searchThreads(state: HarnessState, profileId: number, query: str
       break
     }
   }
-  return threads.concat(messages).slice(0, RESULT_LIMIT)
+  return pullRequests.concat(threads, messages).slice(0, RESULT_LIMIT)
 }

@@ -173,6 +173,30 @@ describe('thread search', () => {
     expect(searchThreads(state, 1, 'ap')).toEqual([])
     expect(searchThreads(state, 1, '字形')).toMatchObject([{ id: 100, turnId: 1 }])
   })
+
+  it('finds saved pull request checkouts and links by exact repository and number', () => {
+    const state = stateWith()
+    const pull = { repository: 'Fixture/notebook', repositoryKey: 'root', number: 7 }
+    state.sessions.set(100, session({ pullRequest: { ...pull, commit: 'fixture-commit' } }))
+    state.sessions.set(101, session({ id: 101, linkedPullRequests: [{ ...pull, repository: 'fixture/another' }] }))
+    state.sessions.set(102, session({ id: 102, linkedPullRequests: [{ ...pull, number: 70 }] }))
+    state.sessions.set(103, session({ id: 103, linkedPullRequests: [pull], navigation: { archivedAt: 1 } }))
+    state.sessions.set(200, session({ id: 200, workspaceId: 20, linkedPullRequests: [pull] }))
+
+    for (const query of ['7', '#7', 'PR 7', 'pull request #7']) {
+      expect(searchThreads(state, 1, query)).toMatchObject([
+        { id: 101, pullRequest: 'fixture/another#7' },
+        { id: 100, pullRequest: 'Fixture/notebook#7' },
+      ])
+    }
+    for (const query of ['fixture/Notebook#7', 'https://github.com/fixture/notebook/pull/7#discussion']) {
+      expect(searchThreads(state, 1, query)).toMatchObject([{ id: 100, pullRequest: 'Fixture/notebook#7' }])
+    }
+    expect(searchThreads(state, 1, 'fixture/missing#7')).toEqual([])
+    for (let id = 300; id < 330; id++)
+      state.sessions.set(id, session({ id, turns: [turn({ prompt: 'Sprint 7 notes' })] }))
+    expect(searchThreads(state, 1, '7').slice(0, 2).map(result => result.id)).toEqual([101, 100])
+  })
 })
 
 describe('viewProps — shaping the read model for the page', () => {

@@ -1027,7 +1027,7 @@ defineClientPayload({
           <span class="inline-block size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
         </button>
       </div>
-      <input data-thread-search-input ref="threadSearchInputBox" type="search" maxlength="120" role="combobox" aria-label="Search thread titles and messages" aria-controls="thread-search-list" aria-autocomplete="list" aria-expanded="false" :aria-expanded="threadSearchChoices().length ? 'true' : 'false'" :aria-activedescendant="selectedThreadSearchId()" @input="queueThreadSearch" @compositionend="queueThreadSearch" @keydown="threadSearchKeydown" autocomplete="off" placeholder="Search titles, projects, and messages" class="px-3 py-2 w-full text-[14px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-[8px] dark:border-white/20" />
+      <input data-thread-search-input ref="threadSearchInputBox" type="search" maxlength="120" role="combobox" aria-label="Search thread titles and messages" aria-controls="thread-search-list" aria-autocomplete="list" aria-expanded="false" :aria-expanded="threadSearchChoices().length ? 'true' : 'false'" :aria-activedescendant="selectedThreadSearchId()" @input="queueThreadSearch" @compositionend="queueThreadSearch" @keydown="threadSearchKeydown" autocomplete="off" placeholder="Search titles, projects, PRs, and messages" class="px-3 py-2 w-full text-[14px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-[8px] dark:border-white/20" />
       <p role="status" :hidden="!threadSearchStatus()" :text="threadSearchStatus()" class="mt-2 text-[12px] text-neutral-600 dark:text-neutral-300"></p>
       <div data-share-commands :hidden="!showShareCommand('copy prompt link') && !showShareCommand('copy prompt link with repo and model', true) && !showShareCommand('copy thread link', false, true)">
         <button type="button" @click="copyDraftPromptLink($event)" :hidden="!showShareCommand('copy prompt link')">Copy prompt link</button>
@@ -1040,7 +1040,7 @@ defineClientPayload({
             <span class="min-w-0 font-medium text-[13px] truncate" :text="result.title"></span>
             <span class="max-w-[40%] text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="result.project"></span>
           </div>
-          <p :if="result.excerpt" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300" :text="result.excerpt"></p>
+          <p :if="result.pullRequest || result.excerpt" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300" :text="result.pullRequest || result.excerpt"></p>
         </li>
       </ul>
     </div>
