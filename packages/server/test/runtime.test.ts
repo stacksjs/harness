@@ -251,6 +251,17 @@ it('replays Claude subagent status and keeps child replies out of the parent tra
     expect(await client.waitFor('turn.completed', 30_000, event => event.turnId !== origin)).toBeTruthy()
     expect(client.payloads('subagent.updated').map(event => [event.turnId, event.subagent.status]))
       .toEqual([[origin, 'running'], [origin, 'completed'], [origin, 'running'], [origin, 'stopped']])
+
+    const resumed = client.payloads('turn.completed').at(-1).turnId
+    script.splice(0, script.length,
+      { type: 'session-bound', providerSessionId: 'other-native-conversation' },
+      { type: 'subagent-delta', parentCallId: 'launch', text: 'Different conversation private reply' },
+      { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 },
+    )
+    client.send({ t: 'dispatch', envelope: { id: 'switch-after-subagent', at: 7, command: {
+      type: 'session.turn.start', sessionId, text: 'Open another conversation',
+    } } })
+    expect(await client.waitFor('turn.completed', 30_000, event => event.turnId !== origin && event.turnId !== resumed)).toBeTruthy()
   }
   finally { client.close() }
 
@@ -264,7 +275,27 @@ it('replays Claude subagent status and keeps child replies out of the parent tra
     toolCalls: [{ callId: 'read', ok: true, parentCallId: 'launch' }],
   })
   expect(turns?.[1]?.subagents).toBeUndefined()
-}, 90_000)
+
+  const parent = `http://127.0.0.1:${port}/s/${sessionId}`
+  const child = `${parent}/subagents/${turns?.[0]?.id}/worker`
+  const previousCwd = process.cwd()
+  try {
+    process.chdir(join(import.meta.dir, '../../..'))
+    const rendered = await fetch(child)
+    const html = await rendered.text()
+    expect(rendered.status).toBe(200)
+    expect(rendered.headers.get('cache-control')).toBe('private, no-store')
+    expect(html).toContain('Worker reply')
+    expect(html).toContain('Stopped on request')
+    expect(html).toContain(`href="/s/${sessionId}#turn-${turns?.[0]?.id}"`)
+    expect(html).not.toContain('Parent reply')
+    expect(html).not.toContain('Different conversation private reply')
+    expect((await fetch(`${child}-missing`)).status).toBe(404)
+    expect((await fetch(child.replace(`/s/${sessionId}/`, '/s/99/'))).status).toBe(404)
+    expect((await fetch(child, { headers: { origin: 'https://cross-origin.invalid' } })).status).toBe(403)
+  }
+  finally { process.chdir(previousCwd) }
+}, 120_000)
 
 describe('thread permission policy', () => {
   it('snapshots project defaults, resumes with a changed mode and reapplies a lower host ceiling', async () => {

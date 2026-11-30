@@ -163,6 +163,11 @@ interface NativeForkTarget {
   providerInstanceId?: number
 }
 
+export interface SubagentState extends Subagent {
+  /** Earlier launch calls can own replies when the provider reuses a task ID. */
+  earlierParentCallIds?: string[]
+}
+
 export interface TurnState {
   id: number
   role: 'user' | 'assistant'
@@ -208,7 +213,7 @@ export interface TurnState {
   finalResponse?: string
   /** In the order the agent ran them. */
   toolCalls: ToolCallState[]
-  subagents?: Subagent[]
+  subagents?: SubagentState[]
   subagentReplies?: SubagentReply[]
   approvals?: ApprovalState[]
   inputRequests?: InputRequestState[]
@@ -1090,7 +1095,13 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
       const agents = t.subagents ??= []
       const index = agents.findIndex(agent => agent.taskId === p.subagent.taskId
         && agent.providerSessionId === p.subagent.providerSessionId)
-      if (index >= 0) agents[index] = p.subagent
+      if (index >= 0) {
+        const previous = agents[index]!
+        const calls = previous.earlierParentCallIds ?? []
+        const last = previous.parentCallId
+        const earlier = last && last !== p.subagent.parentCallId && !calls.includes(last) ? [...calls, last] : calls
+        agents[index] = { ...p.subagent, ...(earlier.length ? { earlierParentCallIds: earlier } : {}) }
+      }
       else agents.push(p.subagent)
       break
     }

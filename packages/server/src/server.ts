@@ -69,6 +69,7 @@ import { openScratchWorkspace, scratchWorkspacePath } from './scratch-workspace'
 import { licenseCatalogView, nativeLicenseVersions, readLicenseCatalog } from './open-source-licenses'
 import { settingsSection, workspaceReturn } from './settings-location'
 import { usageWorkspace } from './usage'
+import { renderSubagentAnswers, subagentTranscript } from './subagent-transcript'
 import type { HistoryProvider, NativeUsageFeed } from './native-usage'
 import { NativeUsageHistory } from './native-usage'
 import { searchThreadMentions, searchThreads } from './thread-search'
@@ -3306,6 +3307,24 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         catch {
           return new Response('Could not load open source licenses.', { status: 503, headers })
         }
+      }
+
+      const subagentRoute = /^\/s\/([1-9]\d*)\/subagents\/([1-9]\d*)\/([^/]{1,768})$/u.exec(url.pathname)
+      if (subagentRoute) {
+        const headers = { 'cache-control': 'private, no-store', 'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin' }
+        if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403, headers })
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
+        const session = engine.current.sessions.get(Number(subagentRoute[1]))
+        let taskId: string
+        try { taskId = decodeURIComponent(subagentRoute[3]!) }
+        catch { return new Response(null, { status: 404, headers }) }
+        const view = session && subagentTranscript(session, Number(subagentRoute[2]), taskId)
+        if (!view) return new Response('Subagent transcript unavailable.', { status: 404, headers })
+        srv.timeout(request, 30)
+        return renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-subagent.stx'), { ...view, codecUrl, refreshHref: url.pathname })
+          .then(html => new Response(renderSubagentAnswers(html, view), { headers }))
+          .catch(() => new Response('Could not load the subagent transcript.', { status: 503, headers }))
       }
 
       const settings = settingsSection(url.pathname)

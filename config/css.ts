@@ -112,6 +112,8 @@ const RESPONSIVE_SHELL = `
   --workspace-added-text: #7ad6a3;
   --workspace-removed-text: #ff9a9d;
 }
+[data-subagent-transcript] { min-block-size: 100vh; min-block-size: 100dvh; }
+[data-subagent-transcript] .transcript-code-actions button { min-block-size: 44px; }
 .harness-icon-button {
   display: inline-grid; place-items: center; width: 30px; height: 30px;
   flex: 0 0 30px; border-radius: 7px;

@@ -1798,6 +1798,7 @@ defineClientPayload({
     const replies = subagentRepliesByTurn()[turnId] || []
     return (subagentsByTurn()[turnId] || []).map(agent => ({
       ...agent,
+      href: '/s/' + activeSessionId + '/subagents/' + turnId + '/' + encodeURIComponent(agent.taskId.toWellFormed()),
       reply: replies.find(reply => reply.parentCallId === agent.parentCallId)?.text,
     }))
   }

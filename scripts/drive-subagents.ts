@@ -9,6 +9,7 @@ import { Database } from 'bun:sqlite'
 import { chromium, webkit } from 'playwright-core'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/server'
+import { renderHarnessView, viewProps } from '../packages/server/src/views'
 
 const dir = mkdtempSync(join(tmpdir(), 'harness-subagents-'))
 const databasePath = join(dir, 'fixture.sqlite')
@@ -34,7 +35,7 @@ const driver: Driver = {
         if (text === 'Have a worker check the notes.') {
           yield { type: 'subagent-update', update: { ...task, kind: 'started', title: 'Check the workspace notes' } }
           yield { type: 'tool-call-begin', parentCallId: task.parentCallId, callId: 'read-notes', toolName: 'Read', args: {} }
-          yield { type: 'subagent-delta', parentCallId: task.parentCallId, text: 'Worker found two headings.' }
+          yield { type: 'subagent-delta', parentCallId: task.parentCallId, text: 'Worker found two headings.\n\n```txt\n# Notes\n```' }
           yield { type: 'tool-call-end', callId: 'read-notes', ok: true }
           await releaseWorker.promise
           yield { type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Checked both headings.' } }
@@ -60,8 +61,9 @@ try {
   await dispatch('subagent-project', { type: 'workspace.register', path: dir, trusted: true })
   await dispatch('subagent-thread', { type: 'session.create', workspaceId: derivedId('subagent-project'), driverKind: 'claude' })
 
-  // Warm the SSR and CSS paths separately from the navigation timeout.
-  assert.equal((await fetch(url)).status, 200)
+  // Warm renderer imports before the first browser request starts its timer.
+  const warm = await renderHarnessView(viewProps(host.engine.current, { sessionId, serverUrl: `ws://127.0.0.1:${host.server.port}/ws` }))
+  assert.ok(warm?.includes('data-composer'))
   browser = await engine.launch({ timeout: 120_000 })
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' })
   page.setDefaultTimeout(90_000)
@@ -79,6 +81,11 @@ try {
       await page.setViewportSize({ width, height })
       await target.scrollIntoViewIfNeeded()
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
+      const childPage = page.locator('[data-subagent-transcript]')
+      if (await childPage.count()) {
+        const bounds = await childPage.boundingBox()
+        assert.ok(bounds && bounds.height >= height, 'The transcript background fills the viewport')
+      }
       if (output) await page.screenshot({
         path: join(output, `${engine.name()}-${colorScheme}-subagent-${state}-${width}x${height}.png`),
         animations: 'disabled',
@@ -96,17 +103,44 @@ try {
   assert.equal(await page.locator('[data-response]').getByText('Worker found two headings.').count(), 0)
   await capture('running', agent)
 
+  await agent.getByRole('link', { name: 'Open subagent transcript' }).click()
+  const childHeading = page.getByRole('heading', { name: 'Check the workspace notes', exact: true })
+  await childHeading.waitFor()
+  const originTurn = host.engine.current.sessions.get(sessionId)?.turns[0]?.id
+  assert.ok(originTurn)
+  assert.match(page.url(), /\/subagents\/\d+\/check-notes$/)
+  await page.getByText('Last reported running', { exact: true }).waitFor()
+  await page.locator('[data-subagent-answer]').getByText('Worker found two headings.').waitFor()
+  const wrap = page.getByRole('button', { name: 'Wrap lines' })
+  await wrap.click()
+  assert.equal(await wrap.getAttribute('aria-pressed'), 'false')
+  if (engine.name() === 'chromium') {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin })
+    await page.getByRole('button', { name: 'Copy code', exact: true }).click()
+    await page.getByRole('status').getByText('Code copied to clipboard.', { exact: true }).waitFor()
+    assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trim(), '# Notes')
+  }
+  assert.equal(await page.locator('[data-composer]').count(), 0)
+  await capture('child-running', childHeading)
+
   releaseWorker.resolve()
+  const deadline = Date.now() + 20_000
+  while (host.engine.current.sessions.get(sessionId)?.turns[0]?.status !== 'complete' && Date.now() < deadline)
+    await Bun.sleep(30)
+  assert.equal(host.engine.current.sessions.get(sessionId)?.turns[0]?.status, 'complete')
+  await page.getByRole('link', { name: 'Refresh', exact: true }).click()
+  await page.locator('[data-subagent-status]').getByText('Completed', { exact: true }).waitFor()
+  await capture('child-completed', childHeading)
+  await page.getByRole('link', { name: 'Parent thread', exact: true }).click()
+  await page.waitForURL(url + '#turn-' + originTurn)
   await page.locator('[data-response]').getByText('The parent has finished.').waitFor()
-  await agent.getByText('Completed', { exact: true }).waitFor()
-  await page.reload({ waitUntil: 'commit' })
   await agent.getByText('Completed', { exact: true }).waitFor()
   assert.equal(await agent.count(), 1)
   await agent.locator('summary').click()
   await agent.getByText('Checked both headings.').waitFor()
   await capture('completed', agent)
   assert.deepEqual(errors, [])
-  console.log(`${engine.name()} ${colorScheme}: subagent updates, child replies, tool ancestry and reload verified`)
+  console.log(`${engine.name()} ${colorScheme}: subagent activity, child transcript, refresh and return to parent verified`)
 }
 finally {
   releaseWorker.resolve()
