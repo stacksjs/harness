@@ -60,7 +60,10 @@ function openWindow(craftBin: string, args: string[]) {
   return { exited, close, wasInterrupted: () => interrupted }
 }
 
-function openRemoteWindow(craftBin: string, origin: string, dimensions: string[]) {
+// Craft reserves this result for the configured native menu action.
+const returnFromRemote = 42
+
+function openRemoteWindow(craftBin: string, origin: string, dimensions: string[], canReturn: boolean) {
   const storeKey = createHash('sha256').update(origin).digest('hex').slice(0, 32)
   return openWindow(craftBin, [
     '--external-webview', `harness-remote-${storeKey}`,
@@ -68,16 +71,18 @@ function openRemoteWindow(craftBin: string, origin: string, dimensions: string[]
     '--title', `Harness • ${new URL(origin).host}`,
     '--app-name', 'Harness Remote',
     '--frame-autosave', 'harness-remote',
+    ...(canReturn ? ['--external-return-label', 'Open Local Environment'] : []),
     ...dimensions,
   ])
 }
 
-function checkRemoteWindow(craftBin: string): void {
+function checkRemoteWindow(craftBin: string): boolean {
   if (process.platform !== 'darwin' || Number.parseInt(release(), 10) < 23) throw new Error('Isolated Craft desktop connections require macOS 14 or later.')
   // Older Craft binaries ignore unknown switches.
   const help = spawnSync(craftBin, ['--help'], { encoding: 'utf8', timeout: 5000 })
   if (help.status !== 0 || !/^\s*--external-webview <NAME>/mu.test(help.stdout))
     throw new Error('Set CRAFT_BIN to a Craft build that supports --external-webview.')
+  return /^\s*--external-return-label <LABEL>/mu.test(help.stdout)
 }
 
 export default function (cli: CLI) {
@@ -104,7 +109,8 @@ export default function (cli: CLI) {
         process.exit(ExitCode.FatalError)
       }
       if (options.local) await rm(preferencePath, { force: true })
-      const origin = address ?? await readDesktopOrigin(preferencePath)
+      let origin = address ?? await readDesktopOrigin(preferencePath)
+      let oneShot = Boolean(address)
       if (origin && (remote || options.tray)) {
         console.error('Use --local to start a host with --remote or --tray.')
         process.exit(ExitCode.FatalError)
@@ -118,85 +124,92 @@ export default function (cli: CLI) {
       }
 
       const dimensions = ['--width', String(options.width ?? 1280), '--height', String(options.height ?? 820)]
-      if (origin) {
-        checkRemoteWindow(craftBin)
-        process.exit(await openRemoteWindow(craftBin, origin, dimensions).exited)
-      }
+      for (;;) {
+        if (origin) {
+          const canReturn = checkRemoteWindow(craftBin)
+          const code = await openRemoteWindow(craftBin, origin, dimensions, canReturn).exited
+          if (!canReturn || code !== returnFromRemote) process.exit(code)
+          // An explicit native return starts the local workspace. Opening a
+          // different host once via --connect leaves any saved host unchanged.
+          if (!oneShot) await rm(preferencePath, { force: true })
+          oneShot = false
+        }
 
-      const port = Number(options.port ?? 3789)
-      const { serve } = await import('@harness/server')
-      let window: ReturnType<typeof openWindow> | undefined
-      let destination: string | undefined
-      let restarting = false
-      let restartTimer: ReturnType<typeof setTimeout> | undefined
-      const { engine, access, markWindowSpawned, stop } = await serve({
-        port,
-        remote,
-        craftExecutable: craftBin,
-        switchDesktopEnvironment: process.platform === 'darwin' ? async (target) => {
-          if (restarting || !window) throw new Error('The desktop window is restarting.')
-          restarting = true
-          try {
-            checkRemoteWindow(craftBin)
-            await saveDesktopOrigin(preferencePath, target)
-            destination = target
-            restartTimer = setTimeout(() => window?.close(), 250)
-          }
-          catch (error) {
-            restarting = false
-            throw error
-          }
-        } : undefined,
-        // Bound to every interface only when there is something to let in.
-        ...(remote ? { hostname: '0.0.0.0' } : {}),
-      })
-      console.log(`harness server on http://127.0.0.1:${port} — ${engine.current.profiles.size} profile(s)`)
+        const port = Number(options.port ?? 3789)
+        const { serve } = await import('@harness/server')
+        let window: ReturnType<typeof openWindow> | undefined
+        let destination: string | undefined
+        let restarting = false
+        let restartTimer: ReturnType<typeof setTimeout> | undefined
+        const { engine, access, markWindowSpawned, stop } = await serve({
+          port,
+          remote,
+          craftExecutable: craftBin,
+          switchDesktopEnvironment: process.platform === 'darwin' ? async (target) => {
+            if (restarting || !window) throw new Error('The desktop window is restarting.')
+            restarting = true
+            try {
+              checkRemoteWindow(craftBin)
+              await saveDesktopOrigin(preferencePath, target)
+              destination = target
+              restartTimer = setTimeout(() => window?.close(), 250)
+            }
+            catch (error) {
+              restarting = false
+              throw error
+            }
+          } : undefined,
+          // Bound to every interface only when there is something to let in.
+          ...(remote ? { hostname: '0.0.0.0' } : {}),
+        })
+        console.log(`harness server on http://127.0.0.1:${port} — ${engine.current.profiles.size} profile(s)`)
 
-      if (access) {
-        const { code } = access.openPairing()
-        console.log('')
-        console.log(`  Pair a phone: open http://${lanAddress() ?? '127.0.0.1'}:${port}/ and enter  ${code}`)
-        console.log(`  Five minutes, once. Another: ./buddy harness:pair`)
-      }
+        if (access) {
+          const { code } = access.openPairing()
+          console.log('')
+          console.log(`  Pair a phone: open http://${lanAddress() ?? '127.0.0.1'}:${port}/ and enter  ${code}`)
+          console.log(`  Five minutes, once. Another: ./buddy harness:pair`)
+        }
 
-      // Marked immediately before the spawn, so the reported cold start covers
-      // the window and its page — not this command's own startup, which the
-      // user pays once and which tells us nothing about page weight.
-      markWindowSpawned()
-      window = openWindow(craftBin, [
-        // The window authenticates through a one-time token in the URL; the
-        // server swaps it for a cookie and redirects, so it does not linger.
-        '--url', access ? `http://127.0.0.1:${port}/?token=${access.localToken}` : `http://127.0.0.1:${port}/`,
-        '--title', 'harness',
-        // The menu bar's name (craft v0.0.77+). Before this flag existed the
-        // same effect took a symlink named `harness` in a temp dir, so that
-        // NSProcessInfo.processName read right.
-        '--app-name', 'harness',
-        // Keep composer drafts and appearance preferences across app restarts.
-        '--persistent-storage',
-        // AppKit remembers the frame under this key; width/height below are
-        // first-launch defaults, not overrides.
-        '--frame-autosave', 'harness',
-        ...dimensions,
-        // The web UI draws the sidebar; AppKit draws the material behind it.
-        '--web-sidebar-material',
-        // Matches the aside's width in the view, so the material lines up with
-        // the rendered sidebar rather than showing a seam.
-        '--web-sidebar-width', '280',
-        // The full bridge — and with it tray polling — is gated on this flag
-        // host-side, so asking for a tray also turns on the surface that
-        // drives it.
-        ...(options.tray ? ['--system-tray'] : []),
-      ])
-      let code: number
-      try {
-        code = await window.exited
+        // Marked immediately before the spawn, so the reported cold start covers
+        // the window and its page — not this command's own startup, which the
+        // user pays once and which tells us nothing about page weight.
+        markWindowSpawned()
+        window = openWindow(craftBin, [
+          // The window authenticates through a one-time token in the URL; the
+          // server swaps it for a cookie and redirects, so it does not linger.
+          '--url', access ? `http://127.0.0.1:${port}/?token=${access.localToken}` : `http://127.0.0.1:${port}/`,
+          '--title', 'harness',
+          // The menu bar's name (craft v0.0.77+). Before this flag existed the
+          // same effect took a symlink named `harness` in a temp dir, so that
+          // NSProcessInfo.processName read right.
+          '--app-name', 'harness',
+          // Keep composer drafts and appearance preferences across app restarts.
+          '--persistent-storage',
+          // AppKit remembers the frame under this key; width/height below are
+          // first-launch defaults, not overrides.
+          '--frame-autosave', 'harness',
+          ...dimensions,
+          // The web UI draws the sidebar; AppKit draws the material behind it.
+          '--web-sidebar-material',
+          // Matches the aside's width in the view, so the material lines up with
+          // the rendered sidebar rather than showing a seam.
+          '--web-sidebar-width', '280',
+          // The full bridge — and with it tray polling — is gated on this flag
+          // host-side, so asking for a tray also turns on the surface that
+          // drives it.
+          ...(options.tray ? ['--system-tray'] : []),
+        ])
+        let code: number
+        try {
+          code = await window.exited
+        }
+        finally {
+          clearTimeout(restartTimer)
+          stop()
+        }
+        if (!destination || window.wasInterrupted()) process.exit(code)
+        origin = destination
       }
-      finally {
-        clearTimeout(restartTimer)
-        stop()
-      }
-      if (destination && !window.wasInterrupted()) code = await openRemoteWindow(craftBin, destination, dimensions).exited
-      process.exit(code)
     })
 }
