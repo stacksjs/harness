@@ -444,14 +444,15 @@ export function reloadPreviewFrame(pane: HTMLElement | null, id: number): void {
   if (frame) frame.src = frame.src
 }
 
-export function watchPreviewServers(sessionId: number, changed: (snapshot: PreviewServerSnapshot) => void): () => void {
+export function watchPreviewServers(sessionId: number, changed: (snapshot: PreviewServerSnapshot) => void, onHost = false): () => void {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let previous = ''
+  const endpoint = `/s/${sessionId}/${onHost ? 'preview-browser?servers=1' : 'preview-servers'}`
   async function refresh() {
     let snapshot: PreviewServerSnapshot = { status: 'unavailable', servers: [] }
     try {
-      const response = await fetch(`/s/${sessionId}/preview-servers`, { cache: 'no-store', signal: controller.signal })
+      const response = await fetch(endpoint, { cache: 'no-store', signal: controller.signal })
       if (response.ok) snapshot = await response.json() as PreviewServerSnapshot
     }
     catch { /* A closed pane aborts its request. Network failures can recover on the next refresh. */ }

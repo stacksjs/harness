@@ -7,14 +7,32 @@ const address = 'http://127.0.0.1:4321/'
 
 function canvasFixture() {
   const page = new EventTarget()
+  const clearRect = () => clears++
+  let clears = 0
   return {
     canvas: {
       ownerDocument: { defaultView: page },
-      getContext: () => ({ clearRect() {} }),
+      getContext: () => ({ clearRect }),
     } as unknown as HTMLCanvasElement,
     page,
+    cleared: () => clears,
   }
 }
+
+test('clears the view and closes the host session when the paired credential loses access', async () => {
+  const mocked = spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ id }, { status: 201 }))
+    .mockResolvedValueOnce(Response.json({ error: 'This device has lost access to the preview.' }, { status: 401 }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+  try {
+    const { canvas, cleared } = canvasFixture()
+    await expect(followHostPreview(canvas, 420, address, new AbortController().signal, () => {}))
+      .rejects.toThrow('This device has lost access to the preview.')
+    expect(cleared()).toBe(2)
+    expect(mocked).toHaveBeenLastCalledWith(base + '/' + id, expect.objectContaining({ method: 'DELETE', keepalive: true }))
+  }
+  finally { mocked.mockRestore() }
+})
 
 test('closes a host session acknowledged after the preview pane has closed', async () => {
   const controller = new AbortController()

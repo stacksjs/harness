@@ -58,6 +58,18 @@ test('mirrors live frames into a local viewer and stops on the matching native c
   expect(listeners.size).toBe(0)
 })
 
+test('uses a remote host listener only as the title of an isolated Craft viewer', async () => {
+  const { bridge, options, launch, first } = fixture()
+  const controller = new AbortController()
+  const opening = openPreviewWindow(bridge, address, 'https://paired.example', async () => image, controller.signal, () => {}, true)
+  expect(options()).toMatchObject({ title: 'Preview · 127.0.0.1:5173' })
+  expect(options().html).not.toContain(address)
+  launch.resolve()
+  await opening
+  expect(await first.promise).toContain(image)
+  controller.abort()
+})
+
 test('pauses while capture is obscured and discards an in-flight frame on close', async () => {
   const { bridge, calls, scripts, launch, options } = fixture()
   const controller = new AbortController()

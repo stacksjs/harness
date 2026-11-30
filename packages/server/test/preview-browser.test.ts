@@ -40,12 +40,14 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     </script></html>`, { headers: { 'content-type': 'text/html' } })
   } })
   const browser = new PreviewBrowser(executable!)
-  const scope = { sessionId: 1, workspaceId: 2 }
+  const scope = { sessionId: 1, workspaceId: 2, deviceId: 'viewer', tokenHash: 'original' }
   try {
     const id = await browser.open(scope, site.url)
     const initial = await browser.frame(id, scope)
     expect([...initial.slice(0, 2)]).toEqual([0xFF, 0xD8])
     await expect(browser.frame(id, { ...scope, sessionId: 3 })).rejects.toMatchObject({ status: 404 })
+    await expect(browser.frame(id, { ...scope, deviceId: 'other' })).rejects.toMatchObject({ status: 404 })
+    await expect(browser.frame(id, { ...scope, tokenHash: 'renewed' })).rejects.toMatchObject({ status: 404 })
     changed = true
     const deadline = Date.now() + 7000
     let updated = initial

@@ -644,8 +644,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `, { mode: 0o755 })
       let owner: string | undefined
+      const previewBrowserExecutable = process.env.HARNESS_TEST_PREVIEW_CHROMIUM
       harness = await serve({
-        port, databasePath: join(dir, 'test.sqlite'), previewBrowserExecutable: process.env.HARNESS_TEST_PREVIEW_CHROMIUM, resolveDriver: () => ({
+        port, databasePath: join(dir, 'test.sqlite'), previewBrowserExecutable,
+        remote: Boolean(previewBrowserExecutable), localTokenPath: join(dir, 'host-token'), resolveDriver: () => ({
           ...CodexDriver,
           async probe() { return { status: 'ready' } },
           create(config) {
@@ -654,10 +656,13 @@ for await (const line of createInterface({ input: process.stdin })) {
           },
         }),
       })
-      const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+      const token = harness.access?.localToken
+      const client = await Client.connect(`ws://127.0.0.1:${port}/ws`, token)
       const send = (id: string, command: Command) =>
         client.send({ t: 'dispatch', envelope: { id, at: 5, command } })
-      const discover = (id: number) => fetch(`http://127.0.0.1:${port}/s/${id}/preview-servers`).then(response => response.json())
+      const discover = (id: number) => fetch(`http://127.0.0.1:${port}/s/${id}/preview-servers`, {
+        headers: token ? { authorization: 'Bearer ' + token } : {},
+      }).then(response => response.json())
       const fixturePids = () => existsSync(join(dir, 'fixture-pids'))
         ? readFileSync(join(dir, 'fixture-pids'), 'utf8').trim().split('\n').filter(Boolean).map(Number)
         : []
@@ -666,7 +671,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         send('other-thread', { type: 'session.create', driverKind: 'codex', workspaceId: derivedId('c_w') })
         expect(await client.waitForDispatch('other-thread')).toMatchObject({ t: 'dispatched' })
         send('start-development-server', { type: 'session.turn.start', sessionId, text: 'Start a local fixture site.' })
-        expect(await client.waitFor('turn.completed')).toBeTruthy()
+        expect(await client.waitFor('turn.completed', previewBrowserExecutable ? 15_000 : 3000)).toBeTruthy()
         expect(owner).toMatch(/^[a-f0-9]{64}$/u)
         expect(JSON.stringify(client.events)).not.toContain(owner!)
         const sites = await Bun.file(join(dir, 'fixture-sites.json')).json() as Record<string, string>
@@ -675,25 +680,63 @@ for await (const line of createInterface({ input: process.stdin })) {
         const [sibling, source] = await Promise.all([discover(derivedId('other-thread')), discover(sessionId)])
         expect(sibling).toEqual({ status: 'ready', servers: [] })
         expect(source).toEqual({ status: 'ready', servers: [{ url: sites.owned, label: expect.any(String) }] })
-        if (process.env.HARNESS_TEST_PREVIEW_CHROMIUM) {
+        if (previewBrowserExecutable) {
+          const access = harness.access!
+          const pair = async (name: string, renewal?: Request) => {
+            const outcome = await access.redeem(access.openPairing().code, name, renewal)
+            if (!outcome.ok) throw new Error(outcome.reason)
+            return outcome.token
+          }
+          const viewer = await pair('Preview viewer')
+          const secondViewer = await pair('Other viewer')
+          const cookies = (credential: string) => ({ cookie: 'harness_token=' + credential })
           const base = `http://127.0.0.1:${port}/s/`
           const endpoint = (id: number) => base + id + '/preview-browser'
-          const open = (id: number, url: string) => fetch(endpoint(id), {
-            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }),
-          })
+          const open = async (id: number, url: string, credential = viewer) => {
+            const request = () => fetch(endpoint(id), {
+              method: 'POST', headers: { ...cookies(credential), 'content-type': 'application/json' }, body: JSON.stringify({ url }),
+            })
+            let response = await request()
+            for (let retry = 0; retry < 2 && response.status === 503; retry++) {
+              await response.body?.cancel()
+              response = await request()
+            }
+            return response
+          }
           const other = derivedId('other-thread')
+          const inventory = (id: number) => endpoint(id) + '?servers=1'
+          expect((await fetch(inventory(sessionId))).status).toBe(401)
+          expect((await fetch(inventory(sessionId), { headers: { ...cookies(viewer), 'sec-fetch-site': 'same-site' } })).status).toBe(403)
+          const relayHeaders = { ...cookies(viewer), origin: `https://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }
+          expect((await fetch(inventory(sessionId), { headers: relayHeaders })).status).toBe(200)
+          expect((await fetch(inventory(sessionId), { headers: { ...relayHeaders, origin: 'https://other.invalid' } })).status).toBe(403)
+          expect(await (await fetch(inventory(sessionId), { headers: cookies(viewer) })).json()).toEqual(source)
+          expect(await (await fetch(inventory(other), { headers: cookies(viewer) })).json()).toEqual(sibling)
           expect((await open(other, sites.owned!)).status).toBe(404)
           expect((await open(sessionId, sites.debugger!)).status).toBe(404)
           const started = await open(sessionId, sites.owned!)
           expect(started.status).toBe(201)
           const { id } = await started.json() as { id: string }
-          const frame = await fetch(endpoint(sessionId) + '/' + id)
+          const url = endpoint(sessionId) + '/' + id
+          const frame = await fetch(url, { headers: cookies(viewer) })
           expect(frame.headers.get('content-type')).toBe('image/jpeg')
           expect(frame.headers.get('cache-control')).toBe('private, no-store')
           expect([...new Uint8Array(await frame.arrayBuffer()).slice(0, 2)]).toEqual([0xFF, 0xD8])
-          expect((await fetch(endpoint(other) + '/' + id)).status).toBe(404)
-          expect((await fetch(endpoint(sessionId) + '/' + id, { method: 'DELETE' })).status).toBe(204)
-          expect((await fetch(endpoint(sessionId) + '/' + id)).status).toBe(404)
+          expect((await fetch(endpoint(other) + '/' + id, { headers: cookies(viewer) })).status).toBe(404)
+          expect((await fetch(url, { headers: cookies(secondViewer) })).status).toBe(404)
+          expect((await fetch(url, { headers: cookies(secondViewer), method: 'DELETE' })).status).toBe(204)
+          expect((await fetch(url, { headers: cookies(viewer) })).status).toBe(200)
+          const renewed = await pair('Preview viewer', new Request(url, { headers: cookies(viewer) }))
+          expect((await fetch(url, { headers: cookies(viewer) })).status).toBe(401)
+          expect((await fetch(url, { headers: cookies(renewed) })).status).toBe(404)
+          const fresh = await open(sessionId, sites.owned!, renewed)
+          expect(fresh.status).toBe(201)
+          const current = endpoint(sessionId) + '/' + (await fresh.json() as { id: string }).id
+          const deviceId = access.authenticate(new Request(current, { headers: cookies(renewed) })).deviceId!
+          send('revoke-preview-device', { type: 'device.revoke', deviceId })
+          expect(await client.waitForDispatch('revoke-preview-device')).toMatchObject({ t: 'dispatched' })
+          expect((await fetch(current, { headers: cookies(renewed) })).status).toBe(401)
+          expect((await fetch(inventory(sessionId), { headers: cookies(renewed) })).status).toBe(401)
         }
         process.kill(fixturePids()[0]!)
         const deadline = Date.now() + 2500

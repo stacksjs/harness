@@ -79,7 +79,10 @@ export async function followHostPreview(
       }
       catch (error) {
         if (stopSignal.aborted) return
-        if (error instanceof HostPreviewRequestError && error.status >= 400 && error.status < 500) throw error
+        if (error instanceof HostPreviewRequestError && error.status >= 400 && error.status < 500) {
+          context.clearRect(0, 0, canvas.width, canvas.height)
+          throw error
+        }
         if (++errors >= 3) throw error
         if (errors === 1) onStatus('reconnecting')
       }

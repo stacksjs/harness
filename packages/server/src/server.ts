@@ -1930,6 +1930,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const { deviceId } = event.payload
         const reason = event.payload.type === 'device.revoked' ? 'access revoked' : 'access renewed'
         previewTunnels.endMatching(target => target.deviceId === deviceId, reason)
+        previewBrowser?.endMatching(target => target.deviceId === deviceId)
         for (const socket of sockets) {
           if (socket.data.deviceId !== deviceId) continue
           attentionSockets.delete(socket)
@@ -3107,16 +3108,39 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       if (previewBrowserRoute) {
         const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' }
         const error = (status: number, message: string) => Response.json({ error: message }, { status, headers })
-        if (!canManageDevices(request, url, srv.requestIP(request)?.address ?? ''))
-          return error(403, 'Open this preview on the Harness host.')
+        const origin = request.headers.get('origin')
+        const site = request.headers.get('sec-fetch-site')
+        const originUrl = origin === null ? null : URL.parse(origin)
+        // A loopback relay can terminate TLS while preserving Host. Only an
+        // exact authority and a browser's same-origin assertion allow that
+        // scheme change. The paired credential is still checked below.
+        const relayed = site === 'same-origin' && url.protocol === 'http:' && originUrl?.protocol === 'https:'
+          && originUrl.origin === origin && originUrl.host === url.host
+          && isLoopbackHost(srv.requestIP(request)?.address ?? '')
+        if (site === 'cross-site' || site === 'same-site' || (origin !== null && origin !== url.origin && !relayed))
+          return error(403, 'Open this preview from the Harness Browser pane.')
+        const deviceId = access ? access.authenticate(request).deviceId : 'local'
+        if (!deviceId) return error(401, 'Pair with the Harness host to view a preview.')
+        if (deviceId === 'local' && !canManageDevices(request, url, srv.requestIP(request)?.address ?? ''))
+          return error(403, 'Open this preview from the Harness host or a paired device.')
+        const tokenHash = deviceId === 'local' ? undefined : engine.current.devices.get(deviceId)?.tokenHash
+        const authorised = () => deviceId === 'local'
+          || Boolean(tokenHash && engine.current.devices.get(deviceId)?.tokenHash === tokenHash)
+        if (!authorised()) return error(401, 'This device has lost access to the preview.')
         if (!previewBrowser) return error(503, 'Configure Chromium on the Harness host to use server previews.')
         const session = engine.current.sessions.get(Number(previewBrowserRoute[1]))
         if (!session || !previewScopeAvailable(session.workspaceId, session.id))
           return error(404, 'This thread has no trusted preview scope.')
-        const scope = { sessionId: session.id, workspaceId: session.workspaceId }
+        const scope = { sessionId: session.id, workspaceId: session.workspaceId, deviceId, tokenHash }
         const id = previewBrowserRoute[2]
         try {
-          if (!id && request.method === 'GET') return Response.json({ status: 'ready' }, { headers })
+          if (!id && request.method === 'GET') {
+            if (url.searchParams.get('servers') !== '1') return Response.json({ status: 'ready' }, { headers })
+            const inventory = await threadPreviewServers(scope.workspaceId, scope.sessionId)
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
+            return Response.json(inventory, { headers })
+          }
           if (!id && request.method === 'POST') {
             srv.timeout(request, 45)
             const raw = await readRepositoryBody(request, 8192)
@@ -3124,18 +3148,22 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             try { address = raw ? JSON.parse(raw)?.url : null }
             catch { return error(400, 'Enter a preview address.') }
             const inventory = await threadPreviewServers(scope.workspaceId, scope.sessionId)
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (inventory.status === 'unavailable') return error(503, 'The host could not verify its development servers. Try again.')
             const destination = previewBrowserDestination(address, inventory.servers)
             if (!destination || !previewScopeAvailable(scope.workspaceId, scope.sessionId))
               return error(404, 'Choose a running development server for this thread.')
             const opened = await previewBrowser.open(scope, destination)
-            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId) || request.signal.aborted) {
+            if (!authorised() || !previewScopeAvailable(scope.workspaceId, scope.sessionId) || request.signal.aborted) {
               await previewBrowser.close(opened, scope)
+              if (!authorised()) return error(401, 'This device has lost access to the preview.')
               return error(404, 'The preview scope closed.')
             }
             return Response.json({ id: opened }, { status: 201, headers })
           }
           if (id && request.method === 'GET') {
             const frame = await previewBrowser.frame(id, scope)
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
             if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
             return new Response(frame, { headers: { ...headers, 'content-type': 'image/jpeg' } })
           }
@@ -3146,6 +3174,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return new Response(null, { status: 405, headers: { ...headers, allow: id ? 'GET, DELETE' : 'GET, POST' } })
         }
         catch (cause) {
+          if (!authorised()) return error(401, 'This device has lost access to the preview.')
           if (cause instanceof PreviewBrowserError) return error(cause.status, cause.message)
           throw cause
         }

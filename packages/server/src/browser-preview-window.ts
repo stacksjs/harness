@@ -44,10 +44,20 @@ export async function openPreviewWindow(
   capture: () => Promise<string>,
   signal: AbortSignal,
   onClose: () => void,
+  hosted = false,
 ): Promise<void> {
   signal.throwIfAborted()
-  const result = previewAddress(address, owner)
-  if ('error' in result) throw new Error(result.error)
+  let titleAddress = address
+  if (!hosted) {
+    const result = previewAddress(address, owner)
+    if ('error' in result) throw new Error(result.error)
+    titleAddress = result.url
+  }
+  // A host-rendered URL identifies the pixels. The child window loads only
+  // the local viewer, including when the host's address is remote to Craft.
+  const parsed = URL.parse(titleAddress)
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password)
+    throw new Error('The preview address is invalid.')
   const name = `harness-preview-${crypto.randomUUID()}`
   let opened = false
   let closed = false
@@ -107,7 +117,7 @@ export async function openPreviewWindow(
   globalThis.addEventListener?.('pagehide', close, { once: true })
   try {
     await bridge.open({
-      name, html: viewer, title: `Preview · ${new URL(result.url).host}`,
+      name, html: viewer, title: `Preview · ${parsed.host}`,
       parent: 'main', width: 640, height: 440, alwaysOnTop: true, minimizable: false, chromeControls: false,
     })
     opened = true

@@ -11,6 +11,8 @@ const maximumResourceBytes = 16 * 1024 * 1024
 interface PreviewScope {
   sessionId: number
   workspaceId: number
+  deviceId: string
+  tokenHash?: string
 }
 
 interface Preview extends PreviewScope {
@@ -197,6 +199,7 @@ export class PreviewBrowser {
 
   private scoped(id: string, scope: PreviewScope): Preview | undefined {
     const entry = this.previews.get(id)
-    return entry?.sessionId === scope.sessionId && entry.workspaceId === scope.workspaceId ? entry : undefined
+    return entry?.sessionId === scope.sessionId && entry.workspaceId === scope.workspaceId
+      && entry.deviceId === scope.deviceId && entry.tokenHash === scope.tokenHash ? entry : undefined
   }
 }

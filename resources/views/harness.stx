@@ -3251,12 +3251,15 @@ defineClientPayload({
   const browserPreviewTools = state(null)
   const hostPreviewEnabled = state(false)
   const hostPreviewPhase = state('idle')
+  const hostPreviewAddress = state('')
   const hostPreviewError = state('')
+  const hostPreviewReturnLabel = state(previewDiscoveryAllowed ? 'Direct preview' : 'Back to previews')
+  const previewServerListTitle = state(previewDiscoveryAllowed ? 'Local servers' : 'Host development servers')
   const hostPreviewCanvas = useRef('hostPreviewCanvasBox')
   const hostPreviewStart = useRef('hostPreviewStartBox')
   const hostPreviewDirect = useRef('hostPreviewDirectBox')
   const hostPreviewSelected = derived(() => hostPreviewPhase() !== 'idle')
-  const hostPreviewOffered = derived(() => hostPreviewEnabled() && Boolean(browserPreviewTools()
+  const hostPreviewOffered = derived(() => previewDiscoveryAllowed && hostPreviewEnabled() && Boolean(browserPreviewTools()
     ?.terminalPreviewAddress(activePreviewUrl(), previewOwnerOrigin())))
   let hostPreviewRequest = null
   const previewWindowOpen = state(false)
@@ -3340,6 +3343,7 @@ defineClientPayload({
   const browserPreviewTabs = derived(() => browserPreview()?.tabs || [])
   const activePreviewTab = derived(() => browserPreviewTabs().find(tab => tab.id === browserPreview()?.active))
   const activePreviewUrl = derived(() => activePreviewTab()?.history[activePreviewTab().index] || '')
+  const shownPreviewUrl = derived(() => hostPreviewAddress() || activePreviewUrl())
   const previewDevicePresets = derived(() => browserPreviewTools()?.PREVIEW_DEVICE_PRESETS || [])
   const previewViewport = derived(() => activePreviewTab()?.viewport)
   const previewResizeDraft = state(null)
@@ -3369,7 +3373,7 @@ defineClientPayload({
   const previewServerRows = derived(() => previewServers()?.servers || [])
   effect(() => {
     const tools = browserPreviewTools()
-    if (!previewDiscoveryAllowed || !sessionId || !browserPreviewOpen() || !tools) return
+    if (!sessionId || !browserPreviewOpen() || !tools) return
     const check = new AbortController()
     void tools.hostPreviewAvailable(sessionId, check.signal).then(available => {
       if (!check.signal.aborted) hostPreviewEnabled.set(available)
@@ -3381,10 +3385,12 @@ defineClientPayload({
   let stopPreviewScan = null
   effect(() => {
     const tools = browserPreviewTools()
-    const shouldWatch = previewDiscoveryAllowed && sessionId && browserPreviewOpen() && !activePreviewUrl()
+    const paired = !previewDiscoveryAllowed && hostPreviewEnabled()
+    const shouldWatch = (previewDiscoveryAllowed || paired) && sessionId && browserPreviewOpen()
+      && !activePreviewUrl() && !hostPreviewSelected()
     stopPreviewScan?.()
     stopPreviewScan = null
-    if (tools && shouldWatch) stopPreviewScan = tools.watchPreviewServers(sessionId, snapshot => previewServers.set(snapshot))
+    if (tools && shouldWatch) stopPreviewScan = tools.watchPreviewServers(sessionId, snapshot => previewServers.set(snapshot), paired)
     else previewServers.set(null)
   })
   onDestroy(() => stopPreviewScan?.())
@@ -3392,7 +3398,8 @@ defineClientPayload({
   const desktopForwardPreference = state(null)
   const desktopForwardPending = state(0)
   const desktopForwardMessage = state('')
-  const desktopForwardPanel = derived(() => Boolean(desktopPreviewPorts()) && (desktopForwardPreference() ?? !activePreviewUrl()))
+  const desktopForwardPanel = derived(() => !hostPreviewSelected() && Boolean(desktopPreviewPorts())
+    && (desktopForwardPreference() ?? !activePreviewUrl()))
   const desktopForwardOpensExternally = derived(() => previewOwnerOrigin().startsWith('https://'))
   effect(() => {
     const tools = browserPreviewTools()
@@ -4248,15 +4255,18 @@ defineClientPayload({
     hostPreviewRequest?.abort()
     hostPreviewRequest = null
     hostPreviewPhase.set('idle')
+    hostPreviewAddress.set('')
     hostPreviewError.set('')
-    if (restoreFocus) void nextTick(() => (browserPreviewFloating() ? previewFloatHandle.current : hostPreviewStart.current)?.focus())
+    if (restoreFocus) void nextTick(() => [browserPreviewFloating() ? previewFloatHandle.current : null,
+      hostPreviewStart.current, browserPreviewAddress.current].find(element => element?.getClientRects().length)?.focus())
   }
 
-  async function startHostPreview() {
+  async function startHostPreview(url = shownPreviewUrl()) {
     const tools = browserPreviewTools()
     const canvas = hostPreviewCanvas.current
-    const url = activePreviewUrl()
-    if (!canvas || !url || !hostPreviewOffered() || !tools || hostPreviewRequest) return
+    const listed = !previewDiscoveryAllowed && previewServerRows().some(server => server.url === url)
+    if (!canvas || !url || !tools || hostPreviewRequest || !hostPreviewEnabled()
+      || (!listed && !hostPreviewOffered() && hostPreviewAddress() !== url)) return
     previewWindow?.abort()
     cancelPreviewElementPick()
     cancelPreviewRecording()
@@ -4265,6 +4275,7 @@ defineClientPayload({
     hostPreviewRequest = request
     hostPreviewError.set('')
     previewError.set('')
+    hostPreviewAddress.set(url)
     hostPreviewPhase.set('starting')
     void nextTick(() => hostPreviewDirect.current?.focus())
     try {
@@ -4313,7 +4324,7 @@ defineClientPayload({
     const bridge = platform?.window
     const pane = browserPreviewPane.current
     const tab = activePreviewTab()
-    const url = activePreviewUrl()
+    const url = shownPreviewUrl()
     const mode = previewWindowMode()
     if (!pane || !tab || !url || !mode || !tools) return
     const request = new AbortController()
@@ -4339,7 +4350,7 @@ defineClientPayload({
           () => mode === 'host-native'
             ? Promise.resolve(canvas.toDataURL('image/png'))
             : tools.captureBrowserPreviewImage(pane, tab.id, rect => platform.screenCapture.captureWebView(rect), true),
-          request.signal, clear)
+          request.signal, clear, mode === 'host-native')
         if (previewWindow === request) previewWindowOpen.set(true)
       }
       else {
@@ -4374,7 +4385,7 @@ defineClientPayload({
   }
 
   function floatBrowserPreview() {
-    if (!wideWorkspace() || !browserPreviewEmbedded() || !activePreviewUrl()) return
+    if (!wideWorkspace() || (!hostPreviewSelected() && !browserPreviewEmbedded()) || !shownPreviewUrl()) return
     cancelPreviewElementPick()
     cancelPreviewResize()
     workspaceDetailsOpen.set(false)
@@ -4658,7 +4669,7 @@ defineClientPayload({
   }
 
   function previewTabLabel(tab) {
-    const address = tab.history[tab.index]
+    const address = tab.id === activePreviewTab()?.id ? shownPreviewUrl() : tab.history[tab.index]
     if (!address) return 'New tab'
     const url = new URL(address)
     return url.pathname === '/' ? url.host : url.host + url.pathname
@@ -4839,6 +4850,7 @@ defineClientPayload({
   }
 
   function openPreviewAddress() {
+    if (hostPreviewSelected()) return
     const tab = activePreviewTab()
     const origin = previewOwnerOrigin()
     if (!tab || !origin || !browserPreviewTools()) return
@@ -4857,6 +4869,11 @@ defineClientPayload({
     void nextTick(() => {
       if (activePreviewUrl()) (browserPreviewEmbedded() ? browserPreviewReload.current : browserPreviewExternal.current)?.focus()
     })
+  }
+
+  function openListedPreviewServer(url) {
+    if (previewDiscoveryAllowed) openListedPreview(url)
+    else void startHostPreview(url)
   }
 
   function removePreviewRecent(url, event) {
