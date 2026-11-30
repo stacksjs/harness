@@ -491,6 +491,8 @@ The shared stx raw-text masker now reads the entire opening tag before looking f
 
 ## Stacks upgrade
 
+Buddy applied Stacks 0.75.735 from clean main at `9aa1a3f8b6537615c58df9cb1c304c4913403779` after the Pantry registry recovered. The app, Harness server, and Stacks server resolve the same Stacks and Buddy versions and stx, Components, bun-plugin-stx, Desktop, Sanitizer, and stx Router 0.2.974. Bun 1.3.14 and Pantry 0.11.211 preserved both lockfiles in frozen mode. The fresh database applied 73 migrations and the v0.0.1 copy applied seven. Both passed integrity and foreign-key checks, and the copy retained the original eight events. Chromium and WebKit in light and dark opened the fresh welcome and the original v0.0.1 session URL. All 243 application tests and signed-in Codex CLI conformance passed. [Stacks source](https://github.com/stacksjs/stacks/commit/9aa1a3f8b6537615c58df9cb1c304c4913403779) · [P02](https://github.com/stacksjs/harness/issues/14)
+
 Buddy rechecked clean Stacks main at [`35f44632ca`](https://github.com/stacksjs/stacks/commit/35f44632ca8b5997cd9681a8c6a1fbc900712ca9), which declares Buddy 0.75.730. The ordinary source preview selected 0.75.725. The explicit 0.75.730 preview could not resolve Stacks from the configured registry. Exact Stacks and Buddy versions 0.75.726 through 0.75.730 returned 404, so the application remains on its existing locked cohort. [P02 evidence](https://github.com/stacksjs/harness/issues/14#issuecomment-7261854058)
 
 
