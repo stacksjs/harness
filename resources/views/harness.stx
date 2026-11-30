@@ -1703,12 +1703,21 @@ defineClientPayload({
           <ul aria-label="Saved environments" :hidden="savedEnvironmentRows().length === 0" class="grid gap-3 p-0 list-none">
             <template :for="environment in savedEnvironmentRows()" :key="environment.id">
               <li data-saved-environment class="px-3 py-2 border border-black/10 rounded-lg dark:border-white/15">
-                <p :text="environment.label" class="break-words font-medium text-[13px]"></p>
+                <div class="flex flex-wrap gap-2 items-center justify-between">
+                  <p :text="environment.label" class="break-words font-medium text-[13px]"></p>
+                  <a :href="savedRouteLink(environment.id, environment.routes[0])" :aria-label="'Open preferred route for ' + environment.label" class="flex items-center px-3 min-h-11 text-[12px] border border-black/15 rounded-md dark:border-white/20">Open</a>
+                </div>
                 <ul class="mt-1 p-0 list-none" aria-label="Routes">
                   <template :for="route in environment.routes" :key="route">
-                    <li class="flex flex-wrap gap-2 items-center">
-                      <a :href="route + '/environment/open'" :text="route" class="flex items-center min-h-11 break-all text-[13px] underline"></a>
-                      <button type="button" :aria-label="'Remove route ' + route" @click="removeSavedEnvironmentRoute(environment.id, route, $event)" class="px-2 min-h-11 text-[12px]">Remove route</button>
+                    <li data-saved-route class="grid gap-1 sm:flex sm:gap-x-2 sm:items-center border-black/10 border-t dark:border-white/15">
+                      <a :href="savedRouteLink(environment.id, route)" :text="route" class="flex items-center min-h-11 sm:flex-1 break-all text-[13px] underline"></a>
+                      <div class="flex gap-1 items-center justify-end">
+                        <div :hidden="environment.routes.length < 2" class="flex items-center">
+                          <button type="button" :aria-label="'Move route up ' + route" :disabled="environment.routes[0] === route" @click="reorderSavedEnvironmentRoute(environment.id, route, -1, $event)" class="flex items-center justify-center min-h-11 min-w-11 disabled:opacity-35"><span class="size-4 i-hugeicons-arrow-up-01" aria-hidden="true"></span></button>
+                          <button type="button" :aria-label="'Move route down ' + route" :disabled="environment.routes[environment.routes.length - 1] === route" @click="reorderSavedEnvironmentRoute(environment.id, route, 1, $event)" class="flex items-center justify-center min-h-11 min-w-11 disabled:opacity-35"><span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span></button>
+                        </div>
+                        <button type="button" :aria-label="'Remove route ' + route" @click="removeSavedEnvironmentRoute(environment.id, route, $event)" class="px-2 min-h-11 text-[12px]">Remove route</button>
+                      </div>
                     </li>
                   </template>
                 </ul>
@@ -4237,6 +4246,24 @@ defineClientPayload({
       form.reset()
     }
     catch (error) { environmentDirectoryError.set(error.message) }
+  }
+
+  function savedRouteLink(id, route) {
+    return composerDraftTools?.environmentRouteHref(id, route)
+  }
+
+  function reorderSavedEnvironmentRoute(id, route, direction, event) {
+    const button = event.currentTarget
+    const view = button.ownerDocument.defaultView
+    if (!view || !composerDraftTools) return
+    environmentDirectoryError.set('')
+    try {
+      if (!composerDraftTools.moveEnvironmentRoute(view, id, route, direction)) return
+      savedEnvironmentRows.set(composerDraftTools.savedEnvironments(view))
+      environmentDirectoryNotice.set('Route priority updated.')
+      void nextTick(() => button.closest('[data-saved-route]')?.querySelector('a')?.focus())
+    }
+    catch { environmentDirectoryError.set('Could not save the route order.') }
   }
 
   function removeSavedEnvironmentRoute(id, route, event) {

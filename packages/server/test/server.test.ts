@@ -3276,6 +3276,18 @@ describe('environment identity and device administration', () => {
       const deviceId = [...remote.engine.current.devices.keys()][0]!
       const pairedHeaders = { authorization: `Bearer ${paired.token}` }
       expect(await (await readDescriptor(pairedHeaders)).json()).toEqual(initial)
+
+      const verify = (environment: string, headers?: HeadersInit) => fetch(
+        base + '/environment/open/verified?' + new URLSearchParams({ environment }),
+        { headers, redirect: 'manual' },
+      )
+      expect((await verify(initial.environmentId)).status).toBe(401)
+      const replacement = await verify(crypto.randomUUID(), pairedHeaders)
+      expect(replacement.status).toBe(409)
+      expect(await replacement.text()).toContain('different Harness environment')
+      const verified = await verify(initial.environmentId, pairedHeaders)
+      expect(verified.status).toBe(303)
+      expect(verified.headers.get('location')).toBe('/')
       expect((await mint(pairedHeaders)).status).toBe(403)
 
       const socket = base.replace('http:', 'ws:') + '/ws'

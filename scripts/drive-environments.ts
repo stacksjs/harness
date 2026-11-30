@@ -69,14 +69,31 @@ try {
     const stored = await page.evaluate(() => JSON.stringify({ localStorage, sessionStorage }))
     assert.ok(!stored.includes(new URLSearchParams(new URL(invitation).hash.slice(1)).get('code')!), 'Pairing code stays out of the directory')
   }
+  await page.getByRole('button', { name: 'Move route up ' + alternate, exact: true }).click()
+  await page.getByRole('status').filter({ hasText: 'Route priority updated.' }).waitFor()
   await page.reload()
-  await page.getByRole('link', { name: target, exact: true }).waitFor()
-  await page.getByRole('link', { name: alternate, exact: true }).waitFor()
+  const rows = page.locator('[data-saved-route]')
+  await rows.first().getByRole('link', { name: alternate, exact: true }).waitFor()
+  await rows.nth(1).getByRole('link', { name: target, exact: true }).waitFor()
+  const preferred = page.getByRole('link', { name: /Open preferred route for/ })
+  assert.equal(new URL((await preferred.getAttribute('href'))!).origin, alternate)
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    if (output) await page.screenshot({ path: join(output, 'saved-' + viewport.width + 'x' + viewport.height + '.png') })
+    if (output) await page.screenshot({ path: join(output, 'priority-' + viewport.width + 'x' + viewport.height + '.png') })
   }
+
+  await page.goto(alternate + '/environment/open?environment=' + crypto.randomUUID())
+  await page.getByText('This address now points to a different Harness environment.').waitFor()
+  assert.equal(await page.locator('[data-harness-shell]').count(), 0)
+  if (output) await page.screenshot({ path: join(output, 'different-environment.png') })
+  await page.getByRole('button', { name: 'Go back' }).click()
+  await preferred.waitFor()
+  await preferred.click()
+  await page.waitForURL(alternate + '/')
+  await page.locator('[data-harness-shell]').waitFor()
+
+  await page.goto(settings)
   await page.getByRole('button', { name: 'Remove route ' + target, exact: true }).click()
   await page.getByRole('status').filter({ hasText: 'Route removed' }).waitFor()
   assert.equal(await page.getByRole('link', { name: target, exact: true }).count(), 0)
@@ -84,7 +101,7 @@ try {
   await page.getByRole('link', { name: alternate, exact: true }).click()
   await page.waitForURL(alternate + '/')
   await page.locator('[data-harness-shell]').waitFor()
-  console.log('PASS', engine.name(), colorScheme, 'enrollment, verified route grouping, reload, removal and navigation')
+  console.log('PASS', engine.name(), colorScheme, 'enrollment, route grouping and priority, identity validation, removal and navigation')
 }
 finally {
   await browser.close()

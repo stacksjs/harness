@@ -22,7 +22,7 @@ import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
-import { directOrigin, environmentOpenPath, environmentReturnPath, environmentsPath, isEnvironmentId } from './direct-environment'
+import { directOrigin, environmentOpenPath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId } from './direct-environment'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -1525,6 +1525,28 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
   const pairingHeaders = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }
 
+  function environmentOpenError(message: string, status: number): Response {
+    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Could not open environment</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif }
+  body { margin: 0; padding: 24px; min-height: calc(100dvh - 48px); display: grid; place-items: center }
+  main { width: min(100%, 340px) }
+  h1 { font-size: 1.15rem }
+  button { font: inherit; padding: 0.65rem 1rem; min-height: 44px; border: 0; border-radius: 10px; background: #3b6ef5; color: white }
+</style>
+<main><h1>Could not open environment</h1><p>${escapeTranscriptText(message)}</p>
+<button type="button" id="environment-back" hidden>Go back</button></main>
+<script>
+  if (history.length > 1) {
+    const back = document.getElementById('environment-back')
+    back.hidden = false
+    back.addEventListener('click', () => history.back())
+  }
+</script></html>`, { status, headers: pairingHeaders })
+  }
+
   function pairingPage(error: string | null, destination = '/', renewing = false): string {
     const action = renewing ? 'Renew this device' : 'Pair this device'
     const message = error
@@ -2653,9 +2675,32 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       // Strict cookies are available even after a cross-site navigation.
       const returningEnvironment = url.pathname === environmentReturnPath
       if ((returningEnvironment || url.pathname === environmentOpenPath) && request.method === 'GET') {
-        const destination = returningEnvironment ? environmentsPath : '/'
+        const expected = url.searchParams.get('environment')
+        if (expected !== null && !isEnvironmentId(expected))
+          return environmentOpenError('The saved environment identity is invalid.', 400)
+        let destination = '/'
+        if (returningEnvironment) destination = environmentsPath
+        else if (expected) destination = `${environmentVerifyPath}?environment=${expected}`
         return new Response(`<!doctype html><meta charset="utf-8"><title>Open Harness</title><a href="${destination}">Open Harness</a>
 <script>location.replace('${destination}'${returningEnvironment ? ' + location.hash' : ''})</script>`, { headers: pairingHeaders })
+      }
+
+      if (url.pathname === environmentVerifyPath && request.method === 'GET') {
+        const expected = url.searchParams.get('environment')
+        if (!isEnvironmentId(expected))
+          return environmentOpenError('The saved environment identity is invalid.', 400)
+        const allowed = access?.authenticate(request).ok ?? canManageDevices(request, url, srv?.requestIP(request)?.address ?? '')
+        if (!allowed)
+          return environmentOpenError('This route no longer accepts your sign-in. Pair this address again to reconnect.', 401)
+        const descriptor = await getEnvironment().catch(() => null)
+        if (!descriptor)
+          return environmentOpenError('This host could not read its environment identity.', 503)
+        if (descriptor.environmentId !== expected)
+          return environmentOpenError('This address now points to a different Harness environment.', 409)
+        return new Response(null, {
+          status: 303,
+          headers: { 'location': '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+        })
       }
 
       // Everything below this line assumes the caller is allowed to be here.

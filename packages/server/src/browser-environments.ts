@@ -1,4 +1,4 @@
-import { directOrigin, environmentsPath, isEnvironmentId } from './direct-environment'
+import { directOrigin, environmentOpenPath, environmentsPath, isEnvironmentId } from './direct-environment'
 
 const directoryKey = 'harness.direct-environments.v1'
 const pendingKey = 'harness.environment-pairing.v1'
@@ -93,4 +93,23 @@ export function forgetEnvironmentRoute(view: Window, id: string, origin: string)
     : entry,
   ).filter(entry => entry.routes.length > 0)
   view.localStorage.setItem(directoryKey, JSON.stringify(entries))
+}
+
+export function environmentRouteHref(id: string, origin: string): string {
+  const address = new URL(environmentOpenPath, origin)
+  address.searchParams.set('environment', id)
+  return address.href
+}
+
+export function moveEnvironmentRoute(view: Window, id: string, origin: string, direction: -1 | 1): boolean {
+  const entries = savedEnvironments(view)
+  const entry = entries.find(saved => saved.id === id)
+  if (!entry) return false
+  const index = entry.routes.indexOf(origin)
+  const target = index + direction
+  if (index < 0 || target < 0 || target >= entry.routes.length) return false
+  entry.routes.splice(index, 1)
+  entry.routes.splice(target, 0, origin)
+  view.localStorage.setItem(directoryKey, JSON.stringify(entries))
+  return true
 }
