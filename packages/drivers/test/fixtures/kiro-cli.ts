@@ -101,7 +101,10 @@ else if (args === 'acp --agent-engine=v3 --auth-method=cli') {
     else if (method === 'session/load' && (params.sessionId === originalId || Object.hasOwn(readHistories(), params.sessionId))) {
       sessionId = params.sessionId
       chunk('history already shown')
-      send({ id, result: account.agents ? { configOptions: configOptions() } : {} })
+      send({ id, result: {
+        ...(account.agents ? { configOptions: configOptions() } : {}),
+        ...(account.loadAs ? { sessionId: account.loadAs } : {}),
+      } })
     }
     else if (method === 'session/load') send({ id, error: { code: -32602, message: 'Unknown conversation' } })
     else if (method === 'session/fork') {

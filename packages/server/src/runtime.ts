@@ -508,6 +508,7 @@ export class ProviderRuntime {
         ...(returning || session.importedNative || nativeFork || resumeSessionAt || turn.replacesTurnId !== undefined || restartedTurn
           || (running.savedLaunch?.kiroCredentialId && providerSessionId) ? { requireResume: true } : {}),
         ...(restartedTurn ? { restartContinuation: true } : {}),
+        ...(providerSessionId && driverKind !== 'claude' && driverKind !== 'codex' ? { reportResumedSession: true } : {}),
         ...claudeResume,
       })
       if (!events) throw new Error('This provider does not support manual compaction in Harness.')

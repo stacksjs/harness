@@ -654,8 +654,10 @@ class AcpInstance implements ProviderInstance {
         sessionId: providerSessionId,
         cwd: this.config.workspacePath,
         mcpServers: mcpServersParam(this.config.mcpServers),
-      })
-      if (!loaded.error && !queue.closed && this.queue === queue) {
+      }, { timeout: 15_000 })
+      const reportedId = loaded.result?.sessionId
+      if (!loaded.error && !loaded.transportError && loaded.result !== undefined
+        && (reportedId === undefined || reportedId === providerSessionId) && !queue.closed && this.queue === queue) {
         this.sessionId = providerSessionId
         if (revision === this.configRevision) this.updateConfigOptions(loaded.result?.configOptions)
       }
@@ -779,12 +781,14 @@ class AcpInstance implements ProviderInstance {
     if (input.providerSessionId && !this.sessionId) {
       await this.loadSession(input.providerSessionId, queue)
       if (queue.closed || this.queue !== queue) return
-      if (!this.sessionId && input.requireResume) {
-        queue.finish({ type: 'resume-unavailable' })
-        return
-      }
+    }
+    if ((input.requireResume && input.providerSessionId && this.sessionId !== input.providerSessionId)
+      || (input.restartContinuation && !input.providerSessionId)) {
+      queue.finish({ type: 'resume-unavailable' })
+      return
     }
 
+    const resumed = this.sessionId !== null
     if (!this.sessionId) {
       const revision = this.configRevision
       const created = await this.request('session/new', {
@@ -802,8 +806,9 @@ class AcpInstance implements ProviderInstance {
         return
       }
       if (revision === this.configRevision) this.updateConfigOptions(created.result?.configOptions)
-      queue.push({ type: 'session-bound', providerSessionId: this.sessionId })
     }
+    if (!resumed || input.reportResumedSession || input.restartContinuation)
+      queue.push({ type: 'session-bound', providerSessionId: this.sessionId })
 
     if (!this.sessionConfigured) {
       for (const option of this.behavior.configure?.(this.config) ?? []) {

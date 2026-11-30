@@ -5,7 +5,8 @@ import { validInputAnswers } from '@harness/contract'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { EventQueue } from './event-queue'
 import { HandoffHistoryAccess } from './handoff-history-access'
 import { serveHandoffHistory } from './handoff-history-mcp'
@@ -29,6 +30,8 @@ interface PiProcess {
   contextWindow?: number
   forkBoundary?: string
 }
+
+type PiTurnOptions = Pick<StartTurnInput, 'readHandoffHistory' | 'restartContinuation' | 'reportResumedSession'>
 
 type PendingDialog = (
   { kind: 'approval', confirmationKey?: string }
@@ -91,7 +94,7 @@ export class PiSession implements ProviderInstance {
   }
 
   startTurn(input: StartTurnInput): AsyncIterable<ProviderEvent> {
-    return this.runTurn(input.providerSessionId, (child, turn) => this.prompt(child, turn, input), Boolean(input.readHandoffHistory))
+    return this.runTurn(input.providerSessionId, (child, turn) => this.prompt(child, turn, input), input)
   }
 
   compact(providerSessionId: string, options?: { customInstructions?: string }): AsyncIterable<ProviderEvent> {
@@ -107,7 +110,7 @@ export class PiSession implements ProviderInstance {
   }
 
   private async *runTurn(providerSessionId: string | undefined, run: (child: PiProcess, turn: PiTurn) => Promise<void>,
-    needsHistory = false): AsyncGenerator<ProviderEvent> {
+    options?: PiTurnOptions): AsyncGenerator<ProviderEvent> {
     if (this.disposed || this.turn) {
       yield { type: 'error', message: 'The Pi session is closed or already running a turn.' }
       return
@@ -119,7 +122,7 @@ export class PiSession implements ProviderInstance {
       prompting: false,
       agentStarted: false,
       hadDialog: false,
-      bound: Boolean(providerSessionId),
+      bound: Boolean(providerSessionId && !options?.reportResumedSession && !options?.restartContinuation),
       finalizing: false,
       modelFailed: false,
       compacting: false,
@@ -132,7 +135,7 @@ export class PiSession implements ProviderInstance {
     try {
       // Open in parallel with the event consumer. Pi may need an approval before
       // a turn settles, including when its prompt response is delayed.
-      const operation = this.runInProcess(providerSessionId, turn, run, needsHistory)
+      const operation = this.runInProcess(providerSessionId, turn, run, options)
       yield* turn.events
       await operation
     }
@@ -296,10 +299,14 @@ export class PiSession implements ProviderInstance {
   }
 
   private async runInProcess(providerSessionId: string | undefined, turn: PiTurn, run: (child: PiProcess, turn: PiTurn) => Promise<void>,
-    needsHistory: boolean): Promise<void> {
+    options?: PiTurnOptions): Promise<void> {
     let child: PiProcess
     try {
-      child = await this.openProcess(providerSessionId, turn, needsHistory)
+      if (options?.restartContinuation && (!providerSessionId || !await this.ownsSession(providerSessionId))) {
+        this.finish(turn, { type: 'resume-unavailable' })
+        return
+      }
+      child = await this.openProcess(providerSessionId, turn, Boolean(options?.readHandoffHistory))
     }
     catch {
       if (turn.interrupted) this.finish(turn)
@@ -357,6 +364,19 @@ export class PiSession implements ProviderInstance {
     child.appliedModel = inheritsModel ? undefined : model
     child.appliedThinking = effort
     child.contextWindow = tokenCount(selected?.contextWindow) || undefined
+  }
+
+  private async ownsSession(path: string): Promise<boolean> {
+    const env = piEnvironment(this.config)
+    const home = env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent')
+    const directory = env.PI_CODING_AGENT_SESSION_DIR?.trim() || join(home, 'sessions')
+    const [root, file] = await Promise.all([
+      realpath(resolve(this.config.workspacePath, directory)).catch(() => undefined),
+      realpath(path).catch(() => undefined),
+    ])
+    if (!root || !file) return false
+    const name = relative(root, file)
+    return Boolean(name && name !== '..' && !name.startsWith('..' + sep) && !isAbsolute(name))
   }
 
   private async openProcess(requestedId: string | undefined, turn: PiTurn, needsHistory: boolean): Promise<PiProcess> {

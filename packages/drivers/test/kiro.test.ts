@@ -395,6 +395,35 @@ it.each(['accept', 'reject'])('honors Kiro model advertisements when they %s rea
   }
 })
 
+it.each(['confirmed', 'missing', 'different'] as const)('requires the original ACP conversation during restart (%s)', async (scenario) => {
+  const cli = testCli()
+  const config = cli.home('account', { ...available, ...(scenario === 'different' ? { loadAs: 'another-account-thread' } : {}) })
+  const instance = await KiroDriver.create(config)
+  try {
+    const providerSessionId = scenario === 'missing' ? 'missing-thread' : 'kiro-native-fixture'
+    const events = await collect(instance.startTurn({
+      text: 'Continue the confirmed conversation.', providerSessionId, requireResume: true, restartContinuation: true,
+    }))
+    const frames = calls(config.home)
+    expect(frames.find(entry => entry.method === 'session/load')?.params.sessionId).toBe(providerSessionId)
+    expect(frames.some(entry => entry.method === 'session/new')).toBe(false)
+    const prompts = frames.filter(entry => entry.method === 'session/prompt')
+    if (scenario === 'confirmed') {
+      expect(events).toContainEqual({ type: 'session-bound', providerSessionId })
+      expect(events.at(-1)?.type).toBe('turn-complete')
+      expect(prompts.map(entry => entry.params.sessionId)).toEqual([providerSessionId])
+    }
+    else {
+      expect(events).toEqual([{ type: 'resume-unavailable' }])
+      expect(prompts).toEqual([])
+    }
+  }
+  finally {
+    await instance.stop()
+    cli.cleanup()
+  }
+}, 30_000)
+
 it('uses the selected model and supervised posture and resumes without repeating history', async () => {
   const cli = testCli()
   const config = cli.home('account', available)

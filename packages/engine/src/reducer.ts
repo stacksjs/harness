@@ -164,6 +164,19 @@ function turnStarted(session: SessionState, text: string, selections?: TurnSelec
   }
 }
 
+const restartAttemptLimit = 3
+const restartAttemptWindow = 5 * 60 * 1000
+
+function restartLimitReached(session: SessionState, at: number): boolean {
+  const cutoff = at - restartAttemptWindow
+  let expected = session.turns.at(-1)?.id
+  for (const turn of session.turns.slice(-restartAttemptLimit).reverse()) {
+    if (turn.id !== expected || turn.restartedFromTurnId === undefined || (turn.restartRequestedAt ?? 0) < cutoff) return false
+    expected = turn.restartedFromTurnId
+  }
+  return session.turns.length >= restartAttemptLimit
+}
+
 function checkoutRewindPending(state: HarnessState, session: SessionState, checkingOwnRewind = false): boolean {
   for (const other of state.sessions.values()) {
     if ((other.pendingRewind || (other.conversationRewind?.checkpointId && (!checkingOwnRewind || other.id !== session.id)))
@@ -1400,13 +1413,13 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const turn = session?.turns.at(-1)
       if (!session || turn?.id !== command.turnId || turn.status !== 'running') return []
       const interrupted: AppendableEvent = { sessionId: session.id, commandId, at, payload: { type: 'turn.interrupted', turnId: turn.id } }
-      if (session.state !== 'running' || turn.compaction || turn.startedByWorkflow || turn.restartedFromTurnId !== undefined
+      const logout = !turn.attachments?.length && turn.prompt.trim().toLowerCase() === '/logout'
+      if (session.state !== 'running' || turn.compaction || logout || turn.startedByWorkflow || restartLimitReached(session, at)
         || !session.providerSessionId || turn.boundProviderSessionId !== session.providerSessionId
         || (!turn.response.trim() && !turn.toolCalls.length && !turn.steerable)
         || session.pendingApprovals.length || session.pendingInputs.length
         || session.handoff?.pending || session.pendingRewind || session.conversationRewind || providerConversation(session)?.resumeSessionAt
         || session.navigation?.archivedAt || session.navigation?.settledAt || (session.navigation?.snoozedUntil ?? 0) > at
-        || (session.driverKind !== 'claude' && session.driverKind !== 'codex')
         || !state.workspaces.get(session.workspaceId)?.trusted
         || !workspaceSettings(state, session.workspaceId).continueThreadsAfterRestart) return [interrupted]
 

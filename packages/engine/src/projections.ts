@@ -188,6 +188,7 @@ export interface TurnState {
   canReplaceWithImage?: true
   replacesTurnId?: number
   restartedFromTurnId?: number
+  restartRequestedAt?: number
   /** The provider confirmed this binding while running this turn. */
   boundProviderSessionId?: string
   /** Workflow-backed runs have their own restart and retry policy. */
@@ -919,7 +920,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         ...(p.automaticCompaction ? { automaticCompaction: true } : {}),
         ...(p.freshContext ? { freshContext: true } : {}),
         ...(p.replacesTurnId === undefined ? {} : { replacesTurnId: p.replacesTurnId }),
-        ...(p.restartedFromTurnId === undefined ? {} : { restartedFromTurnId: p.restartedFromTurnId }),
+        ...(p.restartedFromTurnId === undefined ? {} : { restartedFromTurnId: p.restartedFromTurnId, restartRequestedAt: event.at }),
         ...(event.commandId.startsWith('workflow_agent_') ? { startedByWorkflow: true } : {}),
         ...(p.codexSelection ? { codexSelection: p.codexSelection } : {}),
         ...(p.modelSelection ? { modelSelection: p.modelSelection } : {}),

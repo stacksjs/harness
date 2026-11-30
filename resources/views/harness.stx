@@ -1646,7 +1646,7 @@ defineClientPayload({
             <label for="host-restart-continuation" class="flex flex-col gap-3 items-start sm:flex-row sm:items-center sm:justify-between p-3 text-sm">
               <span>
                 <span class="block font-medium">Continue threads after restarts</span>
-                <span id="host-restart-continuation-help" class="block mt-1 text-neutral-600 text-xs dark:text-neutral-300">Resume interrupted Claude Code and Codex threads when the same conversation is available. Turns awaiting your response are marked interrupted.</span>
+                <span id="host-restart-continuation-help" class="block mt-1 text-neutral-600 text-xs dark:text-neutral-300">Resume interrupted threads when the provider can reopen the same conversation. Turns awaiting your response are marked interrupted.</span>
               </span>
               <input id="host-restart-continuation" ref="restartContinuationInputBox" type="checkbox" class="shrink-0 size-5 accent-neutral-900 dark:accent-neutral-100"
                 aria-label="Continue threads after restarts" aria-describedby="host-restart-continuation-help" :checked="settings().continueThreadsAfterRestart" :disabled="!canChangePermissions"

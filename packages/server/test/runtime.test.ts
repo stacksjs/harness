@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { decode, defaultHostSettings, encode } from '@harness/contract'
 import { ChatGptCredentialStore, CodexDriver, PREVIEW_THREAD_ENV } from '@harness/drivers'
-import { derivedId } from '@harness/engine'
+import { derivedId, reduce } from '@harness/engine'
 import { addSavedProvider, removeSavedProvider } from '../src/provider-instances'
 import { ProviderRuntime } from '../src/runtime'
 import { serve as serveHarness } from '../src/server'
@@ -1094,12 +1094,14 @@ describe('fresh provider session', () => {
       client = await Client.connect(url)
       client.send({ t: 'subscribe', sessionId })
       expect(await client.waitFor('turn.interrupted')).toBeTruthy()
+      expect(await client.waitFor('turn.started', 10_000, event => event.turnId === 2)).toMatchObject({ restartedFromTurnId: 1 })
+      expect(await client.waitFor('turn.completed', 10_000, event => event.turnId === 2)).toBeTruthy()
       expect(harness.engine.current.sessions.get(sessionId)?.followUps).toMatchObject({ held: true, entries: [{ freshContext: true }] })
       send('fresh-resume', { type: 'session.queue.send', sessionId, id: 'fresh-queued' })
-      expect(await client.waitFor('turn.started', 3000, event => event.turnId === 2)).toMatchObject({ freshContext: true })
-      expect(await client.waitFor('turn.completed', 3000, event => event.turnId === 2)).toBeTruthy()
-      expect(harness.engine.current.sessions.get(sessionId)?.providerSessionId).toBe('native-queued-2')
-      expect(bindings).toEqual([undefined, undefined])
+      expect(await client.waitFor('turn.started', 10_000, event => event.turnId === 3)).toMatchObject({ freshContext: true })
+      expect(await client.waitFor('turn.completed', 10_000, event => event.turnId === 3)).toBeTruthy()
+      expect(harness.engine.current.sessions.get(sessionId)?.providerSessionId).toBe('native-queued-3')
+      expect(bindings).toEqual([undefined, 'native-queued-1', undefined])
     }
     finally {
       gate.resolve()
@@ -4375,7 +4377,7 @@ describe('a restart does not strand a turn', () => {
     expect(session.pendingApprovals).toEqual([])
   })
 
-  it.each(['confirmed', 'disabled', 'project override', 'workflow', 'ambiguous', 'resume unavailable', 'interrupted continuation'] as const)(
+  it.each(['confirmed', 'disabled', 'project override', 'workflow', 'ambiguous', 'resume unavailable', 'interrupted continuation', 'uncertain continuation'] as const)(
     'recovers a stranded turn according to its durable state (%s)',
     async (scenario) => {
       const databasePath = join(dir, 'test.sqlite')
@@ -4413,8 +4415,8 @@ describe('a restart does not strand a turn', () => {
                 yield { type: 'resume-unavailable' }
                 return
               }
-              if (scenario === 'interrupted continuation') {
-                yield { type: 'session-bound', providerSessionId: 'native-thread' }
+              if (scenario === 'interrupted continuation' || scenario === 'uncertain continuation') {
+                if (scenario === 'interrupted continuation') yield { type: 'session-bound', providerSessionId: 'native-thread' }
                 yield { type: 'assistant-delta', text: 'Continuing.' }
                 await new Promise(() => {})
               }
@@ -4439,24 +4441,48 @@ describe('a restart does not strand a turn', () => {
       expect(recovery.restartedFromTurnId).toBe(turnId)
       expect(recovery.attachments).toBeUndefined()
       expect(recovery.prompt).not.toContain(session.turns[0]!.prompt)
-      const expected = scenario === 'resume unavailable' ? 'failed' : scenario === 'interrupted continuation' ? 'running' : 'complete'
-      const deadline = Date.now() + 3000
+      const interruptedAgain = scenario === 'interrupted continuation' || scenario === 'uncertain continuation'
+      const expected = scenario === 'resume unavailable' ? 'failed' : interruptedAgain ? 'running' : 'complete'
+      const deadline = Date.now() + 10_000
       while (Date.now() < deadline && (recovery.status !== expected || !resumed.length
-        || (scenario === 'interrupted continuation' && !recovery.response))) await Bun.sleep(10)
+        || (interruptedAgain && !recovery.response))) await Bun.sleep(10)
       expect(recovery.status).toBe(expected)
       expect(resumed).toEqual([expect.objectContaining({
         providerSessionId: 'native-thread', requireResume: true, restartContinuation: true, text: recovery.prompt,
       })])
 
+      const expectedLaunches = scenario === 'interrupted continuation' ? 3 : 1
+      for (let launch = 2; launch <= expectedLaunches; launch++) {
+        harness.stop()
+        port = 0
+        harness = await serve({ port, databasePath, resolveDriver: () => recoveryDriver })
+        const restored = harness.engine.current.sessions.get(sessionId)!
+        const current = restored.turns.at(-1)!
+        expect(current.restartedFromTurnId).toBe(restored.turns.at(-2)?.id)
+        const deadline = Date.now() + 10_000
+        while (Date.now() < deadline && !current.response) await Bun.sleep(10)
+        expect(current.response).toBe('Continuing.')
+        expect(restored.followUps.held).toBe(true)
+        expect(resumed).toHaveLength(launch)
+      }
+      if (scenario === 'interrupted continuation') {
+        const state = harness.engine.current
+        const last = state.sessions.get(sessionId)!.turns.at(-1)!
+        const command = { type: 'thread.turn.recover', sessionId, turnId: last.id } as const
+        const at = last.restartRequestedAt! + 5 * 60 * 1000 + 1
+        expect(reduce(state, command, { id: 'after-quiet-window', at, command }).map(event => event.payload.type))
+          .toEqual(['turn.interrupted', 'turn.started', 'queue.held'])
+      }
       harness.stop()
       port = 0
       harness = await serve({ port, databasePath, resolveDriver: () => recoveryDriver })
       const restored = harness.engine.current.sessions.get(sessionId)!
-      expect(restored.turns).toHaveLength(2)
-      expect(restored.turns[1]?.status).toBe(scenario === 'interrupted continuation' ? 'interrupted' : expected)
+      expect(restored.turns).toHaveLength(expectedLaunches + 1)
+      expect(restored.turns.at(-1)?.status).toBe(interruptedAgain ? 'interrupted' : expected)
       expect(restored.followUps.held).toBe(true)
-      expect(resumed).toHaveLength(1)
+      expect(resumed).toHaveLength(expectedLaunches)
     },
+    90_000,
   )
 
   it('leaves a session that was already idle alone', async () => {
