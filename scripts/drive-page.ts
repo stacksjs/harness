@@ -5119,6 +5119,23 @@ try {
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Reload preview')
   check('opening a discovered server loads it and leaves focus in the browser toolbar', true)
   await page.setViewportSize({ width: 1440, height: 900 })
+  if (process.env.HARNESS_PREVIEW_CHROMIUM) {
+    const direct = browserPane.locator('iframe[data-preview-frame]:not([hidden])')
+    await direct.evaluate(frame => { (frame as HTMLElement).dataset.previewDrive = 'original' })
+    await browserPane.getByRole('button', { name: 'Render on host' }).click()
+    await browserPane.getByRole('status').filter({ hasText: 'Host preview · read-only' }).waitFor()
+    await capture('workspace-browser-host-render')
+    await browserPane.getByRole('button', { name: 'Float browser preview' }).click()
+    const floatedHost = page.getByRole('region', { name: 'Floating browser preview', exact: true })
+    check('the floating preview retains its host-rendered canvas',
+      await floatedHost.getByRole('img', { name: 'Live page rendered on the host' }).isVisible())
+    await capture('workspace-browser-host-floating')
+    await floatedHost.getByRole('button', { name: 'Open in panel' }).click()
+    await browserPane.getByRole('button', { name: 'Direct preview' }).click()
+    await activeFrame.getByRole('heading', { name: 'Terminal development server' }).waitFor()
+    check('returning from host rendering restores the original direct preview',
+      await direct.getAttribute('data-preview-drive') === 'original')
+  }
   await newPreview.click()
   await ownedCard.waitFor()
   await terminalHost.focus()

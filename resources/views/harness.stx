@@ -3249,6 +3249,16 @@ defineClientPayload({
     }
   })
   const browserPreviewTools = state(null)
+  const hostPreviewEnabled = state(false)
+  const hostPreviewPhase = state('idle')
+  const hostPreviewError = state('')
+  const hostPreviewCanvas = useRef('hostPreviewCanvasBox')
+  const hostPreviewStart = useRef('hostPreviewStartBox')
+  const hostPreviewDirect = useRef('hostPreviewDirectBox')
+  const hostPreviewSelected = derived(() => hostPreviewPhase() !== 'idle')
+  const hostPreviewOffered = derived(() => hostPreviewEnabled() && Boolean(browserPreviewTools()
+    ?.terminalPreviewAddress(activePreviewUrl(), previewOwnerOrigin())))
+  let hostPreviewRequest = null
   const previewWindowOpen = state(false)
   const previewWindowPending = state(false)
   const previewPictureInPicture = state(null)
@@ -3256,7 +3266,7 @@ defineClientPayload({
   const previewWindowMode = derived(() => {
     const pane = browserPreviewPane.current
     const tools = browserPreviewTools()
-    if (!browserPreviewOpen() || !browserPreviewEmbedded() || !pane || !tools) return null
+    if (!browserPreviewOpen() || !browserPreviewEmbedded() || !pane || !tools || hostPreviewSelected()) return null
     if (browserPreviewCaptureAvailable() && tools.canOpenPreviewWindow(desktop()?.window)) return 'native'
     return tools.canPreparePreviewPictureInPicture(pane.ownerDocument) ? 'browser' : null
   })
@@ -3304,6 +3314,7 @@ defineClientPayload({
   onDestroy(() => {
     browserPreviewCaptureGeneration++
     previewWindow?.abort()
+    hostPreviewRequest?.abort()
     cancelPreviewRecording()
     releaseBrowserPreviewCrop()
   })
@@ -3347,6 +3358,15 @@ defineClientPayload({
   onDestroy(() => { stopPreviewArea?.(); cancelPreviewResize() })
   const previewServers = state(null)
   const previewServerRows = derived(() => previewServers()?.servers || [])
+  effect(() => {
+    const tools = browserPreviewTools()
+    if (!previewDiscoveryAllowed || !sessionId || !browserPreviewOpen() || !tools) return
+    const check = new AbortController()
+    void tools.hostPreviewAvailable(sessionId, check.signal).then(available => {
+      if (!check.signal.aborted) hostPreviewEnabled.set(available)
+    })
+    return () => { check.abort(); hostPreviewEnabled.set(false) }
+  })
   const browserPreviewReload = useRef('browserPreviewReloadBox')
   const browserPreviewExternal = useRef('browserPreviewExternalBox')
   let stopPreviewScan = null
@@ -4202,6 +4222,7 @@ defineClientPayload({
 
   function closeBrowserPreview(restoreFocus = true) {
     previewWindow?.abort()
+    stopHostPreview()
     cancelPreviewElementPick()
     cancelPreviewRecording()
     cancelPreviewResize()
@@ -4211,6 +4232,45 @@ defineClientPayload({
     const trigger = browserPreviewTrigger
     browserPreviewTrigger = null
     if (restoreFocus) void nextTick(() => [trigger, browserPreviewToggle.current, workspaceActionsToggle.current].find(element => element?.getClientRects().length)?.focus())
+  }
+
+  function stopHostPreview(restoreFocus = false) {
+    hostPreviewRequest?.abort()
+    hostPreviewRequest = null
+    hostPreviewPhase.set('idle')
+    hostPreviewError.set('')
+    if (restoreFocus) void nextTick(() => (browserPreviewFloating() ? previewFloatHandle.current : hostPreviewStart.current)?.focus())
+  }
+
+  async function startHostPreview() {
+    const tools = browserPreviewTools()
+    const canvas = hostPreviewCanvas.current
+    const url = activePreviewUrl()
+    if (!canvas || !url || !hostPreviewOffered() || !tools || hostPreviewRequest) return
+    previewWindow?.abort()
+    cancelPreviewElementPick()
+    cancelPreviewRecording()
+    cancelPreviewResize()
+    const request = new AbortController()
+    hostPreviewRequest = request
+    hostPreviewError.set('')
+    previewError.set('')
+    hostPreviewPhase.set('starting')
+    void nextTick(() => hostPreviewDirect.current?.focus())
+    try {
+      await tools.followHostPreview(canvas, sessionId, url, request.signal, phase => {
+        if (hostPreviewRequest === request) hostPreviewPhase.set(phase)
+      })
+    }
+    catch (error) {
+      if (hostPreviewRequest === request) {
+        hostPreviewError.set(error?.message || 'Could not render this preview on the host.')
+        hostPreviewPhase.set('failed')
+      }
+    }
+    finally {
+      if (hostPreviewRequest === request) hostPreviewRequest = null
+    }
   }
 
   async function togglePreviewWindow() {
@@ -4586,8 +4646,10 @@ defineClientPayload({
 
   function setBrowserPreview(tabs, active) {
     const nextTab = tabs.find(tab => tab.id === active)
-    if (active !== activePreviewTab()?.id || nextTab?.history[nextTab.index] !== activePreviewUrl())
+    if (active !== activePreviewTab()?.id || nextTab?.history[nextTab.index] !== activePreviewUrl()) {
       previewWindow?.abort()
+      stopHostPreview()
+    }
     cancelPreviewElementPick()
     cancelPreviewRecording()
     cancelPreviewResize()

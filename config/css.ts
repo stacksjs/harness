@@ -1527,6 +1527,10 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 }
 [data-preview-documents] iframe { display: block; width: 100%; height: 100%; border: none; background: white; }
 [data-preview-documents] iframe[hidden], [data-preview-empty][hidden] { display: none; }
+[data-host-preview-controls] { border-block-end: 1px solid var(--workspace-line); }
+[data-host-preview-controls]:not([hidden]) { display: flex; }
+[data-host-preview-frame]:not([hidden]) { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--workspace-navigation); }
+@media (pointer: coarse) { [data-host-preview-controls] button { min-height: 44px; } }
 [data-preview-recent], [data-preview-server] { min-height: 44px; border: 1px solid var(--workspace-line); }
 [data-preview-recent]:hover, [data-preview-server]:hover { background: var(--workspace-hover); }
 [data-preview-recent] .harness-icon-button { min-width: 44px; min-height: 44px; }
