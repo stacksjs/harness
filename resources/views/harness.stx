@@ -4838,6 +4838,8 @@ defineClientPayload({
   const permissionError = state('')
   const savedPermissionMode = state(initialPermissionMode)
   const permissionFallback = state(initialPermissionFallback)
+  const showPermissionBusyNotice = derived(() => Boolean(sessionId && uiBusy() && canChangePermissions))
+  const showDraftPermissionReset = derived(() => Boolean(!sessionId && canChangePermissions && draftPermissionChoice()))
   const defaultPermissionMode = derived(() => (draftWithoutProject && !sessionId ? settings().defaultPermissionMode
     : projectPins().defaultPermissionMode === undefined ? settings().defaultPermissionMode : projectPins().defaultPermissionMode) || null)
   const currentPermissionMode = derived(() => effectivePermissionChoice(

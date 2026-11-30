@@ -69,6 +69,9 @@ try {
   const errors: string[] = []
   for (const tab of [page, observer]) {
     tab.on('pageerror', error => errors.push(error.message))
+    tab.on('console', (message) => {
+      if (message.type() === 'error' && message.text().includes('hydration invariant failed')) errors.push(message.text())
+    })
     tab.on('dialog', async dialog => {
       errors.push(dialog.message())
       await dialog.dismiss()
@@ -130,6 +133,12 @@ try {
   await page.locator('[data-permission-option="auto"]').click()
   await checkMode('Auto')
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 65_000 })
+  await checkMode('Auto')
+  await trigger().click()
+  await page.getByRole('button', { name: 'Use the default for this draft', exact: true }).click()
+  await checkMode('Auto-accept edits')
+  await trigger().click()
+  await page.locator('[data-permission-option="auto"]').click()
   await checkMode('Auto')
   await prompt().fill('Check the fixture permissions')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
