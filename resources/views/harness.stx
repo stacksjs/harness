@@ -3251,8 +3251,20 @@ defineClientPayload({
   const browserPreviewTools = state(null)
   const previewWindowOpen = state(false)
   const previewWindowPending = state(false)
-  const previewWindowAvailable = derived(() => browserPreviewEmbedded() && browserPreviewCaptureAvailable()
-    && Boolean(browserPreviewTools()?.canOpenPreviewWindow(desktop()?.window)))
+  const previewPictureInPicture = state(null)
+  const previewPictureInPictureButton = useRef('previewPictureInPictureButtonBox')
+  const previewWindowMode = derived(() => {
+    const pane = browserPreviewPane.current
+    const tools = browserPreviewTools()
+    if (!browserPreviewOpen() || !browserPreviewEmbedded() || !pane || !tools) return null
+    if (browserPreviewCaptureAvailable() && tools.canOpenPreviewWindow(desktop()?.window)) return 'native'
+    return tools.canPreparePreviewPictureInPicture(pane.ownerDocument) ? 'browser' : null
+  })
+  const previewWindowLabel = derived(() => {
+    if (previewWindowMode() === 'native')
+      return previewWindowOpen() ? 'Close separate preview window' : 'Open separate preview window'
+    return previewWindowOpen() ? 'Close picture-in-picture' : 'Share preview for picture-in-picture'
+  })
   let previewWindow = null
   const browserPreviewEmbedded = state(false)
   const browserPreviewCaptureAvailable = state(false)
@@ -4203,6 +4215,25 @@ defineClientPayload({
 
   async function togglePreviewWindow() {
     if (previewWindow) {
+      const ready = previewPictureInPicture()
+      if (ready && !previewWindowOpen() && !previewWindowPending()) {
+        const request = previewWindow
+        previewWindowPending.set(true)
+        try {
+          await ready.open()
+          if (previewWindow === request) previewWindowOpen.set(true)
+        }
+        catch {
+          if (previewWindow === request) {
+            request.abort()
+            previewError.set('Could not open picture-in-picture. Share the preview and try again.')
+          }
+        }
+        finally {
+          if (previewWindow === request) previewWindowPending.set(false)
+        }
+        return
+      }
       previewWindow.abort()
       return
     }
@@ -4212,27 +4243,45 @@ defineClientPayload({
     const pane = browserPreviewPane.current
     const tab = activePreviewTab()
     const url = activePreviewUrl()
-    if (!pane || !tab || !url || !previewWindowAvailable() || !tools?.canOpenPreviewWindow(bridge)) return
+    const mode = previewWindowMode()
+    if (!pane || !tab || !url || !mode || !tools) return
     const request = new AbortController()
     previewWindow = request
     previewWindowPending.set(true)
     previewError.set('')
     const clear = () => {
       if (previewWindow !== request) return
+      const focused = pane.ownerDocument.activeElement
+      const restoreFocus = focused?.closest('[data-preview-pip-actions]')
       previewWindow = null
       previewWindowOpen.set(false)
       previewWindowPending.set(false)
+      previewPictureInPicture.set(null)
+      if (restoreFocus) void nextTick(() => [...pane.querySelectorAll('[data-preview-window-trigger]')]
+        .find(button => button.getClientRects().length)?.focus())
     }
     try {
-      await tools.openPreviewWindow(bridge, url, previewOwnerOrigin(),
-        () => tools.captureBrowserPreviewImage(pane, tab.id, rect => platform.screenCapture.captureWebView(rect), true),
-        request.signal, clear)
-      if (previewWindow === request) previewWindowOpen.set(true)
+      if (mode === 'native') {
+        await tools.openPreviewWindow(bridge, url, previewOwnerOrigin(),
+          () => tools.captureBrowserPreviewImage(pane, tab.id, rect => platform.screenCapture.captureWebView(rect), true),
+          request.signal, clear)
+        if (previewWindow === request) previewWindowOpen.set(true)
+      }
+      else {
+        const frame = pane.querySelector('iframe[data-preview-frame="' + tab.id + '"]')
+        if (!frame || frame.hidden) throw new Error('Open a visible preview first.')
+        const ready = await tools.preparePreviewPictureInPicture(frame, request.signal, clear)
+        if (previewWindow === request) {
+          previewPictureInPicture.set(ready)
+          void nextTick(() => previewPictureInPictureButton.current?.focus())
+        }
+      }
     }
-    catch {
+    catch (error) {
       clear()
       if (!request.signal.aborted)
-        previewError.set('Could not open a separate preview window. Try Open in browser from the Browser pane.')
+        previewError.set(mode === 'native' ? 'Could not open a separate preview window. Try Open in browser from the Browser pane.'
+          : error?.name === 'NotAllowedError' ? 'Preview sharing was cancelled.' : error?.message || 'Could not share the preview.')
     }
     finally {
       if (previewWindow === request) previewWindowPending.set(false)
