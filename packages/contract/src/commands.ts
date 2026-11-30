@@ -207,6 +207,7 @@ export type InternalCommand =
   | { type: 'thread.steer.ready', sessionId: number, turnId: number, canReplaceWithImage?: true }
   | { type: 'thread.steer.settle', sessionId: number, id: string, requestId: string, outcome: SteeringOutcome }
   | { type: 'thread.queue.advance', sessionId: number }
+  | { type: 'thread.subagent.continue', sessionId: number, sourceTurnId: number, taskId: string, providerSessionId: string }
   | { type: 'thread.compact.idle', sessionId: number, afterTurnId: number }
   | { type: 'thread.queue.hold', sessionId: number }
   | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, permissionMode?: PermissionMode, providerInstanceId?: number, path: string, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }

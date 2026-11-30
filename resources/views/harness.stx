@@ -10033,9 +10033,8 @@ defineClientPayload({
           activeModel.set(selection.model)
           if (useApplied) showDraftModelSelection(selection)
         }
-        // Only the user's half opens a new exchange; the assistant's turn is
-        // the reply within it.
-        if (payload.role === 'user') {
+        // A native continuation opens a separate exchange without a user prompt.
+        if (payload.role === 'user' || payload.nativeContinuation) {
           const cited = codec.splitAssistantCitations(payload.text ?? '')
           const promptHtml = codec.renderLinkedUserPrompt(cited.text)
           responseByTurn.set(payload.turnId, '')
@@ -10058,6 +10057,8 @@ defineClientPayload({
             automaticCompaction: payload.automaticCompaction === true,
             freshContext: payload.freshContext === true,
             restartedFromTurnId: payload.restartedFromTurnId,
+            nativeContinuationHref: payload.nativeContinuation
+              ? '/s/' + activeSessionId + '/subagents/' + payload.nativeContinuation.sourceTurnId + '/' + encodeURIComponent(payload.nativeContinuation.taskId.toWellFormed()) : '',
             providerSwitch: payload.switchedProvider ? handoffDivider(payload.switchedProvider, payload.providerHandoff, payload.freshContext) : null,
             modelChange: payload.modelChanged && selection ? modelSelectionLabel({ ...selection, model: modelName || selection.model }) : '',
             tools: [],

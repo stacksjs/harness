@@ -418,8 +418,9 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
   if ('backgroundProviderSessionId' in command && command.backgroundProviderSessionId) {
     const session = state.sessions.get(command.sessionId)
     const turn = session?.turns.at(-1)
-    if (!session || turn?.id !== command.turnId || turn.status !== 'complete'
-      || turn.boundProviderSessionId !== command.backgroundProviderSessionId
+    const source = session?.turns.find(candidate => candidate.id === command.turnId)
+    if (!session || (turn?.id !== command.turnId && turn?.nativeContinuation?.sourceTurnId !== command.turnId) || source?.status !== 'complete'
+      || source.boundProviderSessionId !== command.backgroundProviderSessionId
       || session.providerSessionId !== command.backgroundProviderSessionId
       || !state.workspaces.get(session.workspaceId)?.trusted) return []
   }
@@ -1431,7 +1432,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const interrupted: AppendableEvent = { sessionId: session.id, commandId, at, payload: { type: 'turn.interrupted', turnId: turn.id } }
       const logout = !turn.attachments?.length && turn.prompt.trim().toLowerCase() === '/logout'
       if (turn.recoveryLaunch === 'prepared') return []
-      if (turn.compaction || logout || turn.startedByWorkflow || restartLimitReached(session, at)
+      if (turn.compaction || logout || turn.nativeContinuation || turn.startedByWorkflow || restartLimitReached(session, at)
         || !session.providerSessionId || turn.boundProviderSessionId !== session.providerSessionId
         || (!turn.response.trim() && !turn.toolCalls.length && !turn.steerable)
         || !eligibleForRestart(state, session, at)) return [interrupted]
@@ -1515,10 +1516,31 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         payload: { type: 'assistant.delta', turnId: command.turnId, text: command.text },
       }]
 
+    case 'thread.subagent.continue': {
+      const { sourceTurnId, taskId, providerSessionId } = command
+      const session = state.sessions.get(command.sessionId)
+      const latest = session?.turns.at(-1)
+      if (session?.driverKind !== 'claude' || session.state !== 'idle' || session.navigation?.archivedAt
+        || session.handoff?.pending || session.conversationRewind || !state.workspaces.get(session.workspaceId)?.trusted
+        || !providerSessionId || session.providerSessionId !== providerSessionId || latest?.status !== 'complete'
+        || latest.boundProviderSessionId !== providerSessionId
+        || (latest.id !== sourceTurnId && latest.nativeContinuation?.sourceTurnId !== sourceTurnId)) return []
+      const task = session.turns.find(turn => turn.id === sourceTurnId)?.subagents
+        ?.find(agent => agent.taskId === taskId && agent.providerSessionId === providerSessionId)
+      if (task?.status !== 'completed' || session.turns.some(turn => turn.nativeContinuation?.sourceTurnId === sourceTurnId
+        && turn.nativeContinuation.taskId === taskId)) return []
+      const turnId = (session.lastTurnId ?? latest.id) + 1
+      return [
+        { sessionId: session.id, commandId, at,
+          payload: { type: 'turn.started', turnId, role: 'assistant', nativeContinuation: { sourceTurnId, taskId } } },
+        { sessionId: session.id, commandId, at, payload: { type: 'session.provider-bound', providerSessionId, turnId } },
+      ]
+    }
+
     case 'thread.subagent.update': {
       const { update } = command
       const session = state.sessions.get(command.sessionId)
-      const active = session?.turns.at(-1)
+      const active = command.backgroundProviderSessionId ? session?.turns.find(turn => turn.id === command.turnId) : session?.turns.at(-1)
       if (!session || active?.id !== command.turnId || (active.status !== 'running' && !command.backgroundProviderSessionId)
         || !update.taskId || !update.providerSessionId || active.boundProviderSessionId !== update.providerSessionId) return []
 

@@ -16,8 +16,10 @@ export function subagentTranscript(session: SessionState, turnId: number, taskId
     // Only the native conversation that owns this task contributes entries.
     if (turn.boundProviderSessionId !== agent.providerSessionId) return []
     const tools = turn.toolCalls.filter(call => call.parentCallId && calls.has(call.parentCallId)).map((call) => {
-      const running = childCanRun && call.parentCallId === agent.parentCallId && turn === latestTurn
-        && (turn.status === 'running' || (turn.status === 'complete' && observingBackground))
+      const ownsBackground = observingBackground && turn.status === 'complete'
+        && (turn === latestTurn || latestTurn?.nativeContinuation?.sourceTurnId === turn.id)
+      const running = childCanRun && call.parentCallId === agent.parentCallId
+        && ((turn === latestTurn && turn.status === 'running') || ownsBackground)
       return {
         nameHtml: escapeTranscriptText(call.name),
         status: call.ok === true ? 'Completed' : call.ok === false ? 'Failed' : running ? 'Running' : 'Result unavailable',

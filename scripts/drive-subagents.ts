@@ -37,7 +37,7 @@ const driver: Driver = {
   async create() {
     let deliver: StartTurnInput['onBackgroundSubagent']
     return {
-      async *startTurn({ text, onBackgroundSubagent }) {
+      async *startTurn({ text, onBackgroundSubagent, onNativeSubagentContinuation }) {
         yield { type: 'session-bound', providerSessionId }
         if (text === 'Have a worker check the notes.') {
           deliver = onBackgroundSubagent
@@ -54,6 +54,11 @@ const driver: Driver = {
             await onBackgroundSubagent?.(providerSessionId, {
               type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Checked both headings.' },
             })
+            const response = (async function* () {
+              yield { type: 'assistant-delta', text: 'The parent received the notes.' } as const
+              yield { type: 'turn-complete', tokensIn: 3, tokensOut: 2, costMicros: 9, providerTurnId: 'wake-message' } as const
+            })()
+            assert.ok(await onNativeSubagentContinuation?.(providerSessionId, task.taskId, response))
           }).finally(() => { workerRunning = false })
         }
         yield { type: 'assistant-delta', text: 'The parent has finished.' }
@@ -188,6 +193,13 @@ try {
   await siblingPage.close()
   await page.locator('[data-subagent-status]').getByText('Last reported running', { exact: true }).waitFor()
 
+  const parentObserver = await context.newPage()
+  parentObserver.setDefaultTimeout(90_000)
+  parentObserver.on('pageerror', error => errors.push(error.message))
+  await parentObserver.goto(url)
+  await parentObserver.locator('[data-composer][data-session-online="true"]').waitFor()
+  await parentObserver.locator('[data-response]').getByText('The parent has finished.').waitFor()
+
   await wrap.focus()
   offline = true
   await disconnect()
@@ -214,6 +226,22 @@ try {
   await agent.locator('summary').click()
   await agent.getByText('Checked both headings.').waitFor()
   await capture('completed', agent)
+  const wake = page.locator('[data-native-continuation]')
+  await wake.waitFor()
+  assert.equal(await wake.getByRole('link', { name: 'subagent finished' }).getAttribute('href'), `/s/${sessionId}/subagents/${originTurn}/${task.taskId}`)
+  const continuationResponse = page.locator('[data-response]').getByText('The parent received the notes.')
+  await continuationResponse.waitFor()
+  const turns = host.engine.current.sessions.get(sessionId)?.turns
+  assert.deepEqual(turns?.map(turn => [turn.role, turn.status, turn.prompt]), [
+    ['user', 'complete', 'Have a worker check the notes.'],
+    ['assistant', 'complete', ''],
+  ])
+  assert.deepEqual(turns?.[1]?.nativeContinuation, { sourceTurnId: originTurn, taskId: task.taskId })
+  assert.equal(turns?.[1]?.cost, 9)
+  await capture('parent-continuation', continuationResponse)
+  await parentObserver.locator('[data-native-continuation]').waitFor()
+  await parentObserver.locator('[data-response]').getByText('The parent received the notes.').waitFor()
+  await parentObserver.close()
   assert.deepEqual(errors, [])
   console.log(`${engine.name()} ${colorScheme}: subagent activity, child transcript, targeted stop, reconnect, and return to parent verified`)
 }

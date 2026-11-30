@@ -301,6 +301,7 @@ it('persists late child activity after the root result and rejects it after the 
   const databasePath = join(dir, 'test.sqlite')
   const task = { taskId: 'background-worker', providerSessionId: 'claude-background-fixture' }
   let report: StartTurnInput['onBackgroundSubagent']
+  let adopt: StartTurnInput['onNativeSubagentContinuation']
   let observing = false
   let stopRequested = false
   let stopAttempts = 0
@@ -313,6 +314,7 @@ it('persists late child activity after the root result and rejects it after the 
           yield { type: 'session-bound', providerSessionId: task.providerSessionId }
           if (input.text === 'Launch worker') {
             report = input.onBackgroundSubagent
+            adopt = input.onNativeSubagentContinuation
             observing = true
             yield { type: 'subagent-update', update: { ...task, kind: 'started', parentCallId: 'launch', title: 'Read notes' } }
             yield { type: 'tool-call-begin', callId: 'read', parentCallId: 'launch', toolName: 'Read', args: {} }
@@ -389,6 +391,10 @@ it('persists late child activity after the root result and rejects it after the 
     expect(await childPage()).not.toContain('Stop requested.')
     expect((await stop()).status).toBe(409)
     expect(stopAttempts).toBe(1)
+    const continuation = (async function* (): AsyncIterable<ProviderEvent> {
+      yield { type: 'assistant-delta', text: 'Unexpected wake' }
+    })()
+    expect(await adopt?.(task.providerSessionId, task.taskId, continuation)).toBe(false)
     send('another-foreground', 'New prompt')
     expect(await client.waitFor('turn.completed', 25_000, p => p.turnId !== root.turnId)).toBeTruthy()
     expect(await report?.(task.providerSessionId, { type: 'subagent-delta', parentCallId: 'launch', text: 'Stale child reply' })).toBe(false)

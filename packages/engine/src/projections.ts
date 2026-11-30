@@ -194,6 +194,7 @@ export interface TurnState {
   canReplaceWithImage?: true
   replacesTurnId?: number
   restartedFromTurnId?: number
+  nativeContinuation?: { sourceTurnId: number, taskId: string }
   restartRequestedAt?: number
   recoveryLaunch?: 'prepared' | 'claimed'
   /** The provider confirmed this binding while running this turn. */
@@ -923,6 +924,7 @@ export function apply(state: HarnessState, event: HarnessEvent): HarnessState {
         role: p.role,
         status: 'running',
         prompt: p.text ?? '',
+        ...(p.nativeContinuation ? { nativeContinuation: p.nativeContinuation } : {}),
         ...(p.attachments?.length ? { attachments: p.attachments } : {}),
         ...(p.terminalExcerpts?.length ? { terminalExcerpts: p.terminalExcerpts } : {}),
         ...(p.compaction ? { compaction: true } : {}),

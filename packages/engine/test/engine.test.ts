@@ -37,6 +37,45 @@ beforeEach(() => {
   clock = 1786000000000
 })
 
+it('claims a provider continuation once and recovers it without a replacement prompt', async () => {
+  const { engine, store } = await bootedEngine()
+  const { workspaceId } = await withWorkspace(engine)
+  const created = envelope({ type: 'session.create', workspaceId, driverKind: 'claude' })
+  await engine.dispatch(created)
+  const sessionId = derivedId(created.id)
+  const internal = (command: Command) => engine.dispatchInternal(envelope(command))
+  const providerSessionId = 'native-session'
+  const taskId = 'notes-worker'
+  await engine.dispatch(envelope({ type: 'session.turn.start', sessionId, text: 'Check the notes' }))
+  await internal({ type: 'thread.session.set', sessionId, turnId: 1, providerSessionId })
+  await internal({ type: 'thread.subagent.update', sessionId, turnId: 1, update: {
+    kind: 'started', taskId, providerSessionId, parentCallId: 'launch',
+  } })
+  await internal({ type: 'thread.turn.complete', sessionId, turnId: 1, tokensIn: 1, tokensOut: 1, cost: 1 })
+  const wake = { type: 'thread.subagent.continue', sessionId, sourceTurnId: 1, taskId, providerSessionId } as const
+  expect((await internal(wake)).events).toHaveLength(0)
+  await internal({ type: 'thread.subagent.update', sessionId, turnId: 1, backgroundProviderSessionId: providerSessionId, update: {
+    kind: 'changed', taskId, providerSessionId, status: 'completed',
+  } })
+  expect((await internal({ ...wake, providerSessionId: 'another-account' })).events).toHaveLength(0)
+  await engine.dispatch(envelope({ type: 'workspace.trust', workspaceId, trusted: false }))
+  expect((await internal(wake)).events).toHaveLength(0)
+  await engine.dispatch(envelope({ type: 'workspace.trust', workspaceId, trusted: true }))
+  const results = await Promise.all([internal(wake), internal(wake)])
+  expect(results.flatMap(result => result.events.map(event => event.payload.type))).toEqual(['turn.started', 'session.provider-bound'])
+  await internal({ type: 'thread.message.assistant.delta', sessionId, turnId: 2, text: 'The notes arrived.' })
+
+  const restored = new Engine({ store, reducer: reduce })
+  await restored.hydrate()
+  expect(restored.current.sessions.get(sessionId)?.turns.at(-1)).toMatchObject({
+    id: 2, role: 'assistant', prompt: '', response: 'The notes arrived.',
+    nativeContinuation: { sourceTurnId: 1, taskId }, boundProviderSessionId: providerSessionId,
+  })
+  const recovered = await restored.dispatchInternal(envelope({ type: 'thread.turn.recover', sessionId, turnId: 2 }))
+  expect(recovered.events.map(event => event.payload.type)).toEqual(['turn.interrupted'])
+  expect(restored.current.sessions.get(sessionId)?.turns).toHaveLength(2)
+})
+
 describe('Engine — the M1 exit criterion', () => {
   it('writes a profile and reads it back through a projection', async () => {
     const { engine } = await bootedEngine()

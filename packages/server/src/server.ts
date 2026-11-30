@@ -450,6 +450,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     permissionCeiling,
     onBackgroundSubagentsSettled(sessionId) {
       syncSleepInhibitor()
+      advanceFollowUps(sessionId)
       scheduleIdleCompaction(sessionId)
     },
     // Push provider output the moment it lands, so a transcript streams rather
@@ -1626,6 +1627,13 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         projectSetup.prune(terminalScopeExists)
         changedProfiles.add(event.payload.profileId)
       }
+      if (event.payload.type === 'session.permission-changed')
+        void runtime.stopBackgroundSubagents(event.sessionId).catch(() => {})
+      if (event.payload.type === 'workspace.trust-changed' && !event.payload.trusted) {
+        for (const thread of engine.current.sessions.values()) {
+          if (thread.workspaceId === event.payload.workspaceId) void runtime.stopBackgroundSubagents(thread.id).catch(() => {})
+        }
+      }
       if (event.payload.type === 'workspace.added' && !event.payload.scratch) changedProfiles.add(event.payload.profileId)
       if (event.payload.type === 'workspace.promoted') {
         const profile = engine.current.workspaces.get(event.payload.workspaceId)?.profileId
@@ -1944,6 +1952,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   }
 
   function advanceFollowUps(sessionId: number): void {
+    if (runtime.hasBackgroundSubagents(sessionId)) return
     if (closing || turnExecutions.has(sessionId)) return
     const session = engine.current.sessions.get(sessionId)
     if (!session || session.state !== 'idle' || session.followUps.held || !session.followUps.entries.length

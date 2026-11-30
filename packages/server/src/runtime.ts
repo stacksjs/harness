@@ -108,6 +108,18 @@ export class ProviderRuntime {
     return false
   }
 
+  async stopBackgroundSubagents(sessionId: number): Promise<void> {
+    if (!this.hasBackgroundSubagents(sessionId)) return
+    const turn = this.options.engine.current.sessions.get(sessionId)?.turns.at(-1)
+    try {
+      await this.stopSession(sessionId)
+    }
+    finally {
+      if (turn?.nativeContinuation && turn.status === 'running')
+        await this.emit({ type: 'thread.turn.interrupt', sessionId, turnId: turn.id })
+    }
+  }
+
   subagentStopControl(sessionId: number, originTurnId: number, taskId: string) {
     const state = this.options.engine.current
     const session = state.sessions.get(sessionId)
@@ -378,7 +390,8 @@ export class ProviderRuntime {
    * Returns when the provider's stream ends. Callers that must not block on an
    * agent — the socket handler, notably — should not await this.
    */
-  async runTurn(sessionId: number, turnId: number, text: string, allowProjectCommands = false): Promise<void> {
+  async runTurn(sessionId: number, turnId: number, text: string, allowProjectCommands = false,
+    continuation?: { running: Running, events: AsyncIterable<ProviderEvent> }): Promise<void> {
     const session = this.options.engine.current.sessions.get(sessionId)
     const turn = session?.turns.at(-1)
     if (!session || turn?.id !== turnId || turn.status !== 'running') return
@@ -402,7 +415,7 @@ export class ProviderRuntime {
 
     const promptText = appendReferencedThreadContext(this.options.engine.current, session, text, textWithPromptContext(text, turn.terminalExcerpts))
     if (turn.freshContext) await this.stopSession(sessionId)
-    const savedHandoff = session.handoff
+    const savedHandoff = continuation ? undefined : session.handoff
     const handoff = savedHandoff?.pending ? savedHandoff : undefined
     const recoverable = Boolean(savedHandoff && !savedHandoff.resumeNative && !compaction
       && (this.options.resolve ?? resolveDriver)(session.driverKind)?.supportsHandoffHistory)
@@ -471,7 +484,7 @@ export class ProviderRuntime {
     }
 
     if (session.turns.at(-1)?.id !== turnId || session.turns.at(-1)?.status !== 'running') return
-    const running = await this.instanceFor(sessionId, session.driverKind, allowProjectCommands)
+    const running = continuation?.running ?? await this.instanceFor(sessionId, session.driverKind, allowProjectCommands)
     if (!running) return
 
     if (session.turns.at(-1)?.id !== turnId || session.turns.at(-1)?.status !== 'running') return
@@ -489,7 +502,7 @@ export class ProviderRuntime {
     // is worse than none, because it looks like a safe point and is not. It
     // costs one `git add -A` against a temporary index, and it is skipped
     // silently for a workspace that is not a repository.
-    if (!compaction && !session.checkpoints.some(checkpoint => checkpoint.kind === 'turn-start' && checkpoint.turnId === turnId))
+    if (!continuation && !compaction && !session.checkpoints.some(checkpoint => checkpoint.kind === 'turn-start' && checkpoint.turnId === turnId))
       await this.captureCheckpoint(sessionId, turnId, 'turn-start')
     if (running.abandoned || running.interrupted || running.turnId !== turnId) return
 
@@ -548,7 +561,20 @@ export class ProviderRuntime {
             && current.handoff === savedHandoff && latest?.id === turnId && latest.status === 'running'
         })
         : undefined
-      const events = compaction ? running.instance.compact?.(session.providerSessionId, session.driverKind === 'pi'
+      const ownsBackground = async (nativeId: string): Promise<boolean> => {
+        if (!await rootSettled.promise || this.sessions.get(sessionId) !== running || running.abandoned || running.interrupted) return false
+        const state = this.options.engine.current
+        const current = state.sessions.get(sessionId)
+        const workspace = state.workspaces.get(workspaceId)
+        const latest = current?.turns.at(-1)
+        const source = current?.turns.find(candidate => candidate.id === turnId)
+        return workspace?.trusted === true && workspace.profileId === profileId && current?.workspaceId === workspaceId
+          && current.driverKind === driverKind && current.providerInstanceId === providerInstanceId
+          && running.permissionMode === effectivePermissionMode(driverKind, current.permissionMode, this.options.permissionCeiling)
+          && current.providerSessionId === nativeId && source?.status === 'complete' && source.boundProviderSessionId === nativeId
+          && (latest?.id === turnId || latest?.nativeContinuation?.sourceTurnId === turnId)
+      }
+      const events = continuation ? continuation.events : compaction ? running.instance.compact?.(session.providerSessionId, session.driverKind === 'pi'
         ? compactCommand(text, 'pi') : claudeResume) : running.instance.startTurn({
         text: [prompt, attachmentNote].filter(Boolean).join('\n\n'),
         ...(nativeImages.length ? { localImages: nativeImages } : {}),
@@ -559,17 +585,25 @@ export class ProviderRuntime {
         ...(driverKind === 'claude' ? {
           onBackgroundSubagentsSettled: () => this.options.onBackgroundSubagentsSettled?.(sessionId),
           onBackgroundSubagent: async (nativeId: string, event: BackgroundSubagentEvent) => {
-            // The SDK may report child activity while the root result is still
-            // committing. Apply it after settlement, using the same event log.
-            if (!await rootSettled.promise || this.sessions.get(sessionId) !== running || running.abandoned) return false
-            const state = this.options.engine.current
-            const current = state.sessions.get(sessionId)
-            const workspace = state.workspaces.get(workspaceId)
-            const latest = current?.turns.at(-1)
-            if (workspace?.trusted !== true || workspace.profileId !== profileId || current?.workspaceId !== workspaceId
-              || current.driverKind !== driverKind || current.providerInstanceId !== providerInstanceId
-              || latest?.id !== turnId || latest.status !== 'complete' || latest.boundProviderSessionId !== nativeId) return false
+            // The SDK may report child activity while the root result is still committing.
+            if (!await ownsBackground(nativeId)) return false
             await this.recordSubagentActivity(sessionId, turnId, event, nativeId)
+            return true
+          },
+          onNativeSubagentContinuation: async (nativeId: string, taskId: string, events: AsyncIterable<ProviderEvent>) => {
+            if (!await ownsBackground(nativeId)) return false
+            const result = await this.options.engine.dispatchInternal(this.envelope({
+              type: 'thread.subagent.continue', sessionId, sourceTurnId: turnId, taskId, providerSessionId: nativeId,
+            }))
+            const started = result.events.find(event => event.payload.type === 'turn.started')?.payload
+            if (started?.type !== 'turn.started') return false
+            this.options.onEvents?.(result.events)
+            void this.runTurn(sessionId, started.turnId, '', allowProjectCommands, { running, events })
+              .catch(() => this.emit({
+                type: 'thread.error', sessionId, turnId: started.turnId, message: 'Could not attach to the Claude continuation.',
+              }))
+              .finally(() => this.options.onBackgroundSubagentsSettled?.(sessionId))
+              .catch(() => {})
             return true
           },
         } : {}),

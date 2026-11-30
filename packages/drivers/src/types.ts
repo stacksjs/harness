@@ -137,6 +137,8 @@ export interface StartTurnInput {
   deferInlineHistory?: true
   /** Deliver late child activity while the original native conversation is still owned by this turn. */
   onBackgroundSubagent?: (providerSessionId: string, event: BackgroundSubagentEvent) => Promise<boolean>
+  /** Adopt a task-notification continuation already started by the native conversation. */
+  onNativeSubagentContinuation?: (providerSessionId: string, taskId: string, events: AsyncIterable<ProviderEvent>) => Promise<boolean>
   onBackgroundSubagentsSettled?: () => void
   /** Provider's own session id, when resuming rather than starting fresh. */
   providerSessionId?: string

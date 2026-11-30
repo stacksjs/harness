@@ -237,11 +237,11 @@ export class ClaudeInstance implements ProviderInstance {
     })
   }
 
-  private options(queue: EventQueue, providerSessionId?: string): Options {
+  private options(interaction: () => EventQueue, providerSessionId?: string): Options {
     const options: Options = {
       cwd: this.config.workspacePath,
-      canUseTool: (toolName, input, options) => this.canUseTool(queue, toolName, input, options),
-      onElicitation: (request, { signal }) => this.onElicitation(queue, request, signal),
+      canUseTool: (toolName, input, options) => this.canUseTool(interaction(), toolName, input, options),
+      onElicitation: (request, { signal }) => this.onElicitation(interaction(), request, signal),
       // Deltas are the whole point of a streaming transcript: without this the
       // SDK only reports complete assistant messages and the UI shows nothing
       // until the turn ends.
@@ -358,6 +358,15 @@ export class ClaudeInstance implements ProviderInstance {
   private async run(input: StartTurnInput, queue: EventQueue, compacting: boolean): Promise<void> {
     let run: Query | undefined
     const background = !compacting ? input.onBackgroundSubagent : undefined
+    const adopt = background && input.onNativeSubagentContinuation
+    const rootCalls = new Set<string>()
+    const rootTasks = new Set<string>()
+    const wakeSources = new Set<string>()
+    let wake: EventQueue | undefined
+    let wakeTimer: ReturnType<typeof setTimeout> | undefined
+    let wakePrepared = false
+    let wakeProviderTurnId: string | undefined
+    let lastCostMicros = 0
     const keepInputOpen = background ? Promise.withResolvers<void>() : undefined
     const pendingTasks = new Map<string, string | undefined>()
     const stopRequests = new Map<string, Promise<boolean>>()
@@ -368,6 +377,10 @@ export class ClaudeInstance implements ProviderInstance {
     const close = () => {
       if (closed) return
       closed = true
+      clearTimeout(wakeTimer)
+      wake?.finish({ type: 'error', message: 'Claude Code ended before reporting its continuation result.' })
+      if (this.activeQueue === wake) this.activeQueue = null
+      if (wake) this.releasePending(wake)
       keepInputOpen?.resolve()
       if (run && this.running === run) this.subagentControls = undefined
       run?.close()
@@ -385,7 +398,7 @@ export class ClaudeInstance implements ProviderInstance {
     try {
       const sdk = !this.queryFactory || input.readHandoffHistory ? await import('@anthropic-ai/claude-agent-sdk') : undefined
       const query = this.queryFactory ?? sdk!.query
-      const options = this.options(queue, input.providerSessionId)
+      const options = this.options(() => wake ?? queue, input.providerSessionId)
       if (input.restartContinuation) {
         const available = input.providerSessionId && (input.forkAcrossWorktrees || await this.history({
           type: 'available', providerSessionId: input.providerSessionId, dir: this.config.workspacePath,
@@ -429,7 +442,7 @@ export class ClaudeInstance implements ProviderInstance {
         )
         options.mcpServers = { ...servers, [name]: sdk.createSdkMcpServer({ name, tools: [read] }) }
         options.canUseTool = (toolName, args, permissions) =>
-          this.canUseTool(queue, toolName, args, permissions, toolName === historyToolName ? handoffHistoryTool.label : toolName)
+          this.canUseTool(wake ?? queue, toolName, args, permissions, toolName === historyToolName ? handoffHistoryTool.label : toolName)
       }
       if (input.forkAcrossWorktrees && input.providerSessionId) {
         // A UUID only reopens sessions recorded for this checkout. Claude
@@ -481,6 +494,22 @@ export class ClaudeInstance implements ProviderInstance {
           if (!background || !bound) return
           if (!('session_id' in message)) continue
           if (message.session_id !== bound) return
+          if (!wake && wakeSources.size === 1 && message.type === 'system' && message.subtype === 'init') wakePrepared = true
+          if (adopt && !wake && wakePrepared && wakeSources.size === 1
+            && ((message.type === 'stream_event' && message.parent_tool_use_id === null && message.event.type === 'message_start')
+              || (message.type === 'assistant' && message.parent_tool_use_id === null))) {
+            clearTimeout(wakeTimer)
+            wakeTimer = undefined
+            wakePrepared = false
+            const source = wakeSources.values().next().value!
+            wakeSources.clear()
+            const continuation = new EventQueue()
+            wake = continuation
+            if (!await adopt(bound, source, continuation) || closed) return
+            this.activeQueue = continuation
+          }
+          if (wake && message.type === 'assistant' && message.parent_tool_use_id === null && message.uuid && !message.error)
+            wakeProviderTurnId = message.uuid
           for (const event of translate(message)) {
             if (event.type === 'subagent-update' && pendingTasks.has(event.update.taskId)) {
               if (event.update.parentCallId) parentCalls.add(event.update.parentCallId)
@@ -488,6 +517,16 @@ export class ClaudeInstance implements ProviderInstance {
               if (message.type === 'system' && message.subtype === 'task_notification') {
                 pendingTasks.delete(event.update.taskId)
                 stopRequests.delete(event.update.taskId)
+                if (adopt && !wake && rootTasks.delete(event.update.taskId) && message.status === 'completed') {
+                  wakeSources.add(event.update.taskId)
+                  wakeTimer ??= setTimeout(() => {
+                    wakeSources.clear()
+                    wakePrepared = false
+                    wakeTimer = undefined
+                    if (!pendingTasks.size && !wake) close()
+                  }, 120_000)
+                  wakeTimer.unref()
+                }
               }
             }
             else if (event.type === 'subagent-delta' && parentCalls.has(event.parentCallId)) {
@@ -499,10 +538,30 @@ export class ClaudeInstance implements ProviderInstance {
             }
             else if (event.type === 'tool-call-end') {
               const parent = childCalls.get(event.callId)
-              if (parent && parentCalls.has(parent) && !await background(bound, event)) return
+              if (parent && parentCalls.has(parent)) {
+                if (!await background(bound, event)) return
+                continue
+              }
+              wake?.push(event)
+            }
+            else if (wake) {
+              if (event.type === 'turn-complete') {
+                const costMicros = Math.max(0, event.costMicros - lastCostMicros)
+                lastCostMicros = event.costMicros
+                wake.finish({ ...event, costMicros, ...(wakeProviderTurnId ? { providerTurnId: wakeProviderTurnId } : {}) })
+                if (this.activeQueue === wake) this.activeQueue = null
+                this.releasePending(wake)
+                wake = undefined
+                wakeProviderTurnId = undefined
+              }
+              else if (event.type === 'error') {
+                wake.finish(event)
+                return
+              }
+              else wake.push(event)
             }
           }
-          if (pendingTasks.size === 0) return
+          if (pendingTasks.size === 0 && !wake && wakeSources.size !== 1) return
           continue
         }
         if ((input.requireResume || input.resumeSessionAt) && 'session_id' in message && message.session_id !== bound) {
@@ -547,6 +606,10 @@ export class ClaudeInstance implements ProviderInstance {
               if (event.update.kind === 'started') {
                 if (pendingTasks.get(taskId) !== parentCallId) stopRequests.delete(taskId)
                 pendingTasks.set(taskId, parentCallId)
+                if (adopt && message.type === 'system' && message.subtype === 'task_started') {
+                  const depth = (message as typeof message & { spawn_depth?: number }).spawn_depth
+                  if (depth === 1 || (depth === undefined && parentCallId && rootCalls.has(parentCallId))) rootTasks.add(taskId)
+                }
               }
               if (pendingTasks.has(taskId) && parentCallId) {
                 if (!pendingTasks.get(taskId)) pendingTasks.set(taskId, parentCallId)
@@ -557,7 +620,10 @@ export class ClaudeInstance implements ProviderInstance {
                 stopRequests.delete(taskId)
               }
             }
-            else if (event.type === 'tool-call-begin' && event.parentCallId) childCalls.set(event.callId, event.parentCallId)
+            else if (event.type === 'tool-call-begin') {
+              if (event.parentCallId) childCalls.set(event.callId, event.parentCallId)
+              else if (adopt && ['Agent', 'Task', 'SendMessage'].includes(event.toolName)) rootCalls.add(event.callId)
+            }
           }
           if (event.type === 'turn-complete') {
             const maxTokens = occupancy && message.type === 'result' ? message.modelUsage?.[occupancy.model]?.contextWindow : undefined
@@ -570,6 +636,7 @@ export class ClaudeInstance implements ProviderInstance {
               ? { ...event, contextCompacted: true }
               : { type: 'error', message: 'Claude Code finished without confirming context compaction.' })
             if (background && bound && pendingTasks.size) {
+              lastCostMicros = event.costMicros
               rootFinished = true
               this.releasePending(queue)
               this.closeBackground = close

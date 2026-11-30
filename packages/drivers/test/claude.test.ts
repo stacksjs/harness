@@ -1,5 +1,6 @@
 import type { Query, SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { DriverKind } from '@harness/contract'
+import type { ProviderEvent } from '../src/types'
 import { describe, expect, it } from 'bun:test'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -349,6 +350,57 @@ it('ends the foreground turn while Claude continues to report a tracked child', 
     await instance.stop()
   }
 }, 30_000)
+
+it('adopts a top-level task notification continuation from the same Claude query', async () => {
+  const release = Promise.withResolvers<void>()
+  const adoption = Promise.withResolvers<AsyncIterable<ProviderEvent>>()
+  const task = { type: 'system', task_id: 'wake-task', session_id: 'sess_abc', tool_use_id: 'launch-worker' }
+  const instance = new ClaudeInstance({ workspacePath: tmpdir() }, () => ({
+    async *[Symbol.asyncIterator]() {
+      yield { ...task, subtype: 'task_started', task_type: 'local_agent', spawn_depth: 1, description: 'Check notes' }
+      yield streamDelta('Root finished')
+      yield successResult(0.05)
+      await release.promise
+      yield { ...task, subtype: 'task_notification', status: 'completed', summary: 'Child report' }
+      yield { type: 'system', subtype: 'init', session_id: 'sess_abc' }
+      yield { type: 'stream_event', session_id: 'sess_abc', parent_tool_use_id: null, event: { type: 'message_start' } }
+      yield streamDelta('Parent woke')
+      yield successResult(0.07)
+    },
+    close() {},
+  }) as unknown as Query)
+  const background: string[] = []
+  try {
+    const first = []
+    for await (const event of instance.startTurn({
+      text: 'Start a worker',
+      async onBackgroundSubagent(nativeId, event) {
+        expect(nativeId).toBe('sess_abc')
+        background.push(event.type)
+        return true
+      },
+      async onNativeSubagentContinuation(nativeId, taskId, events) {
+        expect(nativeId).toBe('sess_abc')
+        expect(taskId).toBe('wake-task')
+        expect(background).toEqual(['subagent-update'])
+        adoption.resolve(events)
+        return true
+      },
+    })) first.push(event)
+    expect(first.at(-1)).toMatchObject({ type: 'turn-complete', costMicros: 50_000 })
+    release.resolve()
+    const second = []
+    for await (const event of await adoption.promise) second.push(event)
+    expect(second).toMatchObject([
+      { type: 'assistant-delta', text: 'Parent woke' },
+      { type: 'turn-complete', costMicros: 20_000 },
+    ])
+  }
+  finally {
+    release.resolve()
+    await instance.stop()
+  }
+}, 15_000)
 
 describe('Claude driver — translating the SDK stream', () => {
   it('turns a text delta into an assistant delta', () => {
