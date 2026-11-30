@@ -8842,6 +8842,84 @@ await openProjectDraft(scopedService)
 check('the project follows the host again once it pins nothing',
   ((await composerAgent.textContent()) ?? '').includes('Claude'))
 
+// 16b. Profile scope: the same three questions one level up. A profile sits
+// between the host and its projects, so the project that pins nothing has to
+// follow it, the project that pins something has to beat it, and a project
+// handing its answer back has to fall to the profile rather than the host.
+const profileAgent = scopePage.locator('#settings-profile-driver')
+const projectInheritOption = scopePage.locator('#settings-project-driver option[data-project-inherit]')
+const ledgerProfileId = derivedId(ledgerProfile)
+const otherProfileFolder = join(driveRoot, 'other-profile-project')
+mkdirSync(otherProfileFolder)
+await harness.engine.dispatch({ id: 'profile-scope-other', at: Date.now(), command: { type: 'profile.create', name: 'Other space' } })
+await harness.engine.dispatch({
+  id: 'profile-scope-other-project',
+  at: Date.now(),
+  command: { type: 'workspace.register', profileId: derivedId('profile-scope-other'), path: otherProfileFolder, trusted: true },
+})
+const otherProfileProject = derivedId('profile-scope-other-project')
+
+/** What a profile itself pins, as the log holds it. */
+const pinnedProfileAgent = (profileId: number): string | undefined =>
+  harness.engine.current.profiles.get(profileId)?.settings?.defaultDriver
+
+async function waitForPinnedProfileAgent(profileId: number, driver: string | undefined, timeoutMs = 4000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (pinnedProfileAgent(profileId) === driver) return true
+    await scopePage.waitForTimeout(50)
+  }
+  return false
+}
+
+await openProjectGeneral(scopedService)
+check('a profile that pins nothing says it follows the host, and names itself',
+  await profileAgent.inputValue() === ''
+  && ((await scopePage.locator('[data-profile-driver-field] label').textContent()) ?? '').includes('Terminal review'))
+await profileAgent.selectOption('codex')
+check('pinning an agent for the profile leaves the host and the other profile alone',
+  await waitForPinnedProfileAgent(ledgerProfileId, 'codex')
+  && harness.engine.current.settings.defaultDriver === 'claude'
+  && pinnedProfileAgent(derivedId('profile-scope-other')) === undefined)
+// The project pins nothing, so its row now offers to follow the profile by
+// name rather than the host, and the composer starts there.
+check('a project that pins nothing offers to follow its profile by name',
+  await projectAgent.inputValue() === ''
+  && ((await projectInheritOption.textContent()) ?? '').trim() === 'Follow Terminal review')
+await capture('settings-profile-agent-desktop', scopePage)
+await openProjectDraft(scopedDocs)
+check('every project in that profile starts with the profile agent',
+  ((await composerAgent.textContent()) ?? '').includes('Codex'))
+await openProjectDraft(otherProfileProject)
+check('a project in another profile still starts with the host agent',
+  ((await composerAgent.textContent()) ?? '').includes('Claude'))
+
+// A project answers against its profile, and handing that answer back falls
+// to the profile rather than all the way to the host.
+await openProjectGeneral(scopedService)
+await projectAgent.selectOption('cursor')
+check('a project answers against its profile', await waitForPinnedAgent(scopedService, 'cursor'))
+await openProjectDraft(scopedService)
+check('the project agent beats the profile agent', ((await composerAgent.textContent()) ?? '').includes('Cursor'))
+await openProjectGeneral(scopedService)
+await projectAgent.selectOption('')
+check('handing the project answer back falls to the profile, not the host',
+  await waitForPinnedAgent(scopedService, undefined)
+  && pinnedProfileAgent(ledgerProfileId) === 'codex')
+await openProjectDraft(scopedService)
+check('the project follows its profile once it pins nothing',
+  ((await composerAgent.textContent()) ?? '').includes('Codex'))
+
+await openProjectGeneral(scopedService)
+await profileAgent.selectOption('')
+check('handing the profile answer back forgets the override and returns to the host',
+  await waitForPinnedProfileAgent(ledgerProfileId, undefined)
+  && harness.engine.current.profiles.get(ledgerProfileId)?.settings === undefined
+  && ((await projectInheritOption.textContent()) ?? '').trim() === 'Follow the host default')
+await openProjectDraft(scopedDocs)
+check('every project in the profile is back on the host agent',
+  ((await composerAgent.textContent()) ?? '').includes('Claude'))
+
 await openProjectDraft(scopedDocs)
 const plainDraftUrl = scopePage.url()
 const plainDraftPrompt = scopePage.locator('[data-prompt]')
