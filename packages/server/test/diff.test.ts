@@ -44,6 +44,30 @@ it('attaches review conversations to the matching side and preserves unanchored 
   expect(placeReviewConversations(unknown, [])).toEqual([{ patch: unknown, rows: [], conversations: [] }])
 })
 
+it('marks whitespace-only replacement pairs while preserving review anchors and original line positions', () => {
+  const patch = [
+    '@@ -1,5 +1,6 @@',
+    '-  unchanged', '-  reviewed', '-Old content', '+Inserted', '+unchanged', '+reviewed', '+New content',
+    ' Context', '-  EOF', '+EOF', '\\ No newline at end of file',
+  ].join('\n')
+  const comment: ReviewConversation = {
+    id: 'reviewed', anchor: 'thread-reviewed', path: 'fixture.txt', side: 'after', line: 3, outdated: false,
+    location: '', isResolved: false, viewerCanResolve: false, viewerCanUnresolve: false, viewerCanReply: false,
+    replyIntent: '', comments: [], nextComments: null, previousComments: null,
+  }
+  const sections = placeReviewConversations(patch, [comment])
+  const rows = sections.flatMap(section => section.rows)
+  expect(rows.filter(row => row.whitespaceOnly).map(row => row.text)).toEqual(['-  unchanged', '+unchanged'])
+  expect(sections[0]?.rows.at(-1)).toMatchObject({ after: 3, text: '+reviewed' })
+  expect(sections[0]?.conversations).toEqual([comment])
+  const withRange = placeReviewConversations(patch, [{ ...comment, startLine: 2, startSide: 'after' }])
+  expect(withRange.flatMap(section => section.rows).some(row => row.whitespaceOnly)).toBe(false)
+  expect(sections.map(section => section.patch).join('\n')).toBe(patch)
+  expect(reviewLineSelection(sections, 'fixture', 'fixture-R4', 'fixture-L1')).toEqual({
+    first: 1, last: 7, line: 'fixture-R4', start: 'fixture-L1',
+  })
+})
+
 it('expands unchanged lines with distinct before and after numbers across an insertion', () => {
   const path = 'sample.txt'
   const object = 'c'.repeat(40)

@@ -3,7 +3,7 @@
     @if(row.kind === 'header' || row.kind === 'note')
       <code data-pr-patch-meta>{{ row.text }}</code>
     @else
-      <div data-pr-line-row data-kind="{{ row.kind }}" data-position="{{ row.position }}" data-hunk="{{ row.hunk }}"
+      <div data-pr-line-row data-kind="{{ row.kind }}" data-position="{{ row.position }}" data-hunk="{{ row.hunk }}" @if(row.whitespaceOnly) data-pr-whitespace-only@endif
         @if(file.lineSelection && row.position >= file.lineSelection.first && row.position <= file.lineSelection.last) data-selected@endif>
         @if(row.before)
           <a id="{{ lineId(file, 'L', row.before) }}" href="#{{ lineId(file, 'L', row.before) }}" data-pr-line="L"

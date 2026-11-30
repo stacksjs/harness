@@ -122,6 +122,7 @@ export const commentsHref = (thread, direction) => {
   return commentsBase + '&conversation=' + thread.anchor + '&commentScope=' + selected.commentScopes[thread.anchor]
     + '&' + key + '=' + encodeURIComponent(cursor) + '#' + thread.anchor
 }
+export const canFilterPrWhitespace = (selected?.files || []).some(file => file.sections.some(section => section.rows.some(row => row.whitespaceOnly)))
 export const linkedFile = (selected?.files || []).find(file => file.lineSelection)
 export const linkedPatch = linkedFile ? { ...linkedFile.lineSelection, file: linkedFile.anchor } : null
 export const lineId = (file, side, number) => file.anchor + '-' + side + number
@@ -167,6 +168,10 @@ const patchSelection = state(@json(linkedPatch))
 const extendPatch = state(false)
 const patchMessage = state('')
 const showPatchLink = state(false)
+const prFiles = useRef('prFilesBox')
+const diffWhitespacePreference = useLocalStorage('harness.diffIgnoreWhitespace', true)
+const prWhitespaceOverride = state(null)
+const prIgnoreWhitespace = derived(() => prWhitespaceOverride() ?? (diffWhitespacePreference() !== false))
 const patchBase = @json(commentsBase)
 const patchHead = @json(selected?.head || '')
 const patchBaseSha = @json(selected?.baseSha || '')
@@ -444,6 +449,29 @@ function patchSelectionHref() {
   return view ? withCurrentPullRequestQuery(href, view.location) : href
 }
 
+function patchRowVisible(row) {
+  return !prIgnoreWhitespace() || !row.matches('[data-pr-whitespace-only]:not([data-selected]):not(:has(:target))')
+}
+
+function syncPatchTabStop(file) {
+  const current = file.querySelector('[data-pr-line][tabindex="0"]')
+  if (current && patchRowVisible(current.closest('[data-pr-line-row]'))) return
+  if (current) current.tabIndex = -1
+  const first = [...file.querySelectorAll('[data-pr-line-row]')].find(patchRowVisible)?.querySelector('[data-pr-line]')
+  if (first) first.tabIndex = 0
+}
+
+function syncPatchTabStops() {
+  prFiles.current?.querySelectorAll('[data-pr-file-path]').forEach(syncPatchTabStop)
+}
+
+function togglePrWhitespace() {
+  prWhitespaceOverride.set(!prIgnoreWhitespace())
+  void nextTick(syncPatchTabStops)
+}
+
+onMount(() => { void nextTick(syncPatchTabStops) })
+
 function selectPatchLine(file, link, extend) {
   const row = link.closest('[data-pr-line-row]')
   const previous = patchSelection()
@@ -468,6 +496,10 @@ function selectPatchLine(file, link, extend) {
   link.focus({ preventScroll: true })
   link.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   patchSelection.set({ file: file.id, line: link.id, start: start.id })
+  if (previous && previous.file !== file.id) {
+    const previousFile = file.ownerDocument.getElementById(previous.file)
+    if (previousFile) syncPatchTabStop(previousFile)
+  }
   patchMessage.set(extend && origin && start === link && origin !== link ? 'Range starts again in this hunk.' : '')
   extendPatch.set(false)
   showPatchLink.set(false)
@@ -492,7 +524,7 @@ function navigatePatchLines(event) {
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(event.key)) return
   event.preventDefault()
   const row = link.closest('[data-pr-line-row]')
-  const rows = [...file.querySelectorAll('[data-pr-line-row]')]
+  const rows = [...file.querySelectorAll('[data-pr-line-row]')].filter(patchRowVisible)
   const index = rows.indexOf(row)
   const destination = event.key === 'Home' ? rows[0] : event.key === 'End' ? rows.at(-1)
     : event.key === 'ArrowUp' ? rows[index - 1] : event.key === 'ArrowDown' ? rows[index + 1] : row
@@ -506,7 +538,6 @@ function clearPatchSelection(list) {
   const active = list.querySelector('[data-pr-line][aria-current]')
   for (const selected of list.querySelectorAll('[data-pr-line-row][data-selected]')) selected.removeAttribute('data-selected')
   active?.removeAttribute('aria-current')
-  active?.focus({ preventScroll: true })
   const view = list.ownerDocument.defaultView
   const address = new URL(view.location.href)
   if (address.searchParams.has('reviewLine')) {
@@ -514,6 +545,11 @@ function clearPatchSelection(list) {
     address.hash = ''
     view.history.replaceState(view.history.state, '', address)
   }
+  syncPatchTabStops()
+  const file = active?.closest('[data-pr-file-path]')
+  const next = active && patchRowVisible(active.closest('[data-pr-line-row]')) ? active
+    : file?.querySelector('[data-pr-line][tabindex="0"]') ?? file?.querySelector(':scope > details > summary')
+  next?.focus({ preventScroll: true })
   patchSelection.set(null)
   extendPatch.set(false)
   patchMessage.set('')
@@ -1217,13 +1253,18 @@ function prFiltersKeydown(event) {
               @endforeach
             </ol>
           @else
-            @if(inlineReviewAvailable)
+            @if(inlineReviewAvailable || canFilterPrWhitespace)
+              @if(inlineReviewAvailable && inlineReviewNotice)<p role="status" data-pr-viewed-notice>{{ inlineReviewNotice }}</p>@endif
               <div id="inline-review-controls" data-pr-review-controls>
-                <span role="status">{{ inlineReviewNotice }}</span>
-                <button type="button" data-pr-button data-pr-review-open ref="reviewOpenButton" hidden :hidden="!inlineReviewReady()"
-                  :aria-label="reviewButtonLabel()" @click="openInlineReview">Review pull request
-                  <span :hidden="!inlineReview().comments.length" :text="String(inlineReview().comments.length)" aria-hidden="true"></span>
-                </button>
+                @if(canFilterPrWhitespace)
+                  <button type="button" data-pr-button data-pr-whitespace-toggle :aria-pressed="prIgnoreWhitespace() ? 'true' : 'false'" @click="togglePrWhitespace">Hide whitespace changes</button>
+                @endif
+                @if(inlineReviewAvailable)
+                  <button type="button" data-pr-button data-pr-review-open ref="reviewOpenButton" hidden :hidden="!inlineReviewReady()"
+                    :aria-label="reviewButtonLabel()" @click="openInlineReview">Review pull request
+                    <span :hidden="!inlineReview().comments.length" :text="String(inlineReview().comments.length)" aria-hidden="true"></span>
+                  </button>
+                @endif
               </div>
             @endif
             @if(!selected.files?.length)<p>No files on this page.</p>@endif
@@ -1261,7 +1302,7 @@ function prFiltersKeydown(event) {
                 <span role="status" :text="patchMessage()"></span>
               </div>
             @endif
-            <ul data-pr-files>
+            <ul data-pr-files ref="prFilesBox" :data-ignore-whitespace="prIgnoreWhitespace() ? 'true' : 'false'">
               @foreach(selected.files || [] as file)
                 <li id="{{ file.anchor }}" data-pr-file-path="{{ file.path }}" @click="clickPatchLine" @keydown="navigatePatchLines">
                   <details data-pr-file-patch @if(file.lineSelection || file.anchor === viewedAnchor || file.sections.some(section => section.conversations.some(thread => thread.anchor === conversationAnchor))) open@endif>
@@ -1269,6 +1310,7 @@ function prFiltersKeydown(event) {
                       <code>{{ file.path }}</code>
                       <span>{{ file.status }} <strong data-pr-additions>+{{ file.additions }}</strong> <strong data-pr-deletions>-{{ file.deletions }}</strong></span>
                     </summary>
+                    <p data-pr-whitespace-notice>Whitespace-only lines are hidden.</p>
                     @if(file.previousPath)<p>Renamed from <code>{{ file.previousPath }}</code></p>@endif
                     @if(!file.patch)<p>No text patch available. Open the request on GitHub to inspect this file.</p>@endif
                     @foreach(file.sections as section)

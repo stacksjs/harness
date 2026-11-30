@@ -1206,6 +1206,10 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-pr-patch]:not(pre) { padding: 0; white-space: normal; font: 12px/1.55 var(--font-mono, monospace); }
 [data-pr-patch-meta] { display: block; white-space: pre-wrap; padding: 3px 8px; background: var(--workspace-navigation); }
 [data-pr-line-row] { display: grid; grid-template-columns: min(18%, 6ch) min(18%, 6ch) minmax(0, 1fr); }
+[data-pr-whitespace-notice] { display: none; margin-block: 6px; font-size: 12px; }
+[data-pr-files][data-ignore-whitespace="true"] [data-pr-line-row][data-pr-whitespace-only]:not([data-selected]):not(:has(:target)) { display: none; }
+[data-pr-files][data-ignore-whitespace="true"] [data-pr-file-patch]:has([data-pr-whitespace-only]:not([data-selected])) > [data-pr-whitespace-notice] { display: block; }
+[data-pr-whitespace-toggle][aria-pressed="true"] { background: var(--workspace-hover); }
 [data-pr-line-row] > code { padding-inline: 6px; white-space: pre-wrap; }
 [data-pr-line-row][data-kind="addition"] { background: color-mix(in srgb, var(--workspace-added-text) 10%, var(--workspace-bg)); }
 [data-pr-line-row][data-kind="deletion"] { background: color-mix(in srgb, var(--workspace-removed-text) 10%, var(--workspace-bg)); }
@@ -1216,7 +1220,7 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-pr-line-tools] { position: sticky; inset-block-start: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px; background: var(--workspace-surface); border-block-end: 1px solid var(--workspace-line); }
 [data-pr-line-tools][hidden] { display: none; }
 [data-pr-review-controls] { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block-end: 10px; scroll-margin-block-start: 8px; }
-[data-pr-review-controls] > [role="status"] { font-size: 12px; }
+[data-pr-review-controls] [data-pr-review-open] { margin-inline-start: auto; }
 [data-pr-review-open] { gap: 6px; margin-inline-start: auto; }
 [data-pr-review-open] > span { font: 11px var(--font-mono, monospace); padding: 2px 4px; border-radius: 4px; background: var(--workspace-hover); }
 [data-pr-review-composer] { display: grid; gap: 6px; margin: 4px 6px; padding: 10px; color: inherit; background: var(--workspace-surface); border: 1px solid var(--workspace-line); border-inline-start: 2px solid var(--workspace-accent); border-radius: 6px; font: 13px/1.4 var(--font-sans, system-ui); }
