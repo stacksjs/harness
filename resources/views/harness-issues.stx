@@ -43,7 +43,7 @@ export const labelFound = $props.labelFound
 export const lookupLimited = $props.lookupLimited
 export const findAssignee = $props.findAssignee
 export const assigneeChoices = $props.assigneeChoices
-export const canEditAzureAssignees = $props.canEditAzureAssignees
+export const canEditHostedAssignees = $props.canEditHostedAssignees
 export const canEditHostedLabels = $props.canEditHostedLabels
 export const canEditMetadata = $props.canEditMetadata
 export const issueStatus = $props.issueStatus
@@ -509,7 +509,7 @@ function closeIssueFilters(event) {
                   @else
                     <span>None</span>
                   @endif
-                  @if((canEditMetadata || canEditAzureAssignees) && !metadataEditor && !metadataDraft)
+                  @if((canEditMetadata || canEditHostedAssignees) && !metadataEditor && !metadataDraft)
                     <a href="{{ metadataAssigneesHref }}#issue-metadata" data-issue-button>Change assignees</a>
                   @endif
                 </dd>

@@ -27,11 +27,12 @@ const workflowSelection = `
     }
   }
 `
+const assigneeFields = 'id displayName name email'
 const issueFields = `
   id identifier number title url createdAt updatedAt
   state { name type } team { key }
   creator { displayName } botActor { name }
-  assignee { email } labels(first: 30) { nodes { name color team { key } } }
+  assignee { ${assigneeFields} } labels(first: 30) { nodes { name color team { key } } }
 `
 const identity = 'organization { urlKey }'
 const viewerIdentity = 'viewer { id }'
@@ -73,13 +74,13 @@ const issueQuery = `
   }
 `
 type Connection<T> = { nodes?: T[], pageInfo?: { hasNextPage?: boolean, endCursor?: string, hasPreviousPage?: boolean, startCursor?: string } }
-type LinearUser = { displayName?: string, email?: string }
+type LinearUser = { id?: string, name?: string, displayName?: string, email?: string }
 type LinearComment = { id?: string, body?: string, createdAt?: string, url?: string, user?: LinearUser, botActor?: { name?: string } }
 type WorkflowState = { id?: string, name?: string, type?: string, position?: number, team?: { key?: string } }
 type LinearIssue = {
   id?: string, identifier?: string, number?: number, title?: string, url?: string, createdAt?: string, updatedAt?: string,
   state?: WorkflowState, team?: { key?: string, states?: Connection<WorkflowState> }, creator?: LinearUser, botActor?: { name?: string },
-  assignee?: LinearUser, labels?: Connection<LinearLabel & { color?: string }>, description?: string | null, comments?: Connection<LinearComment>,
+  assignee?: LinearUser | null, labels?: Connection<LinearLabel & { color?: string }>, description?: string | null, comments?: Connection<LinearComment>,
 }
 
 /** The host binds teams explicitly. Credential files are never sent to clients or loaded into process.env. */
@@ -220,7 +221,7 @@ type LinearCommentIdentity = { id?: string, body?: string, user?: { id?: string 
 type LinearViewer = { viewer?: { id?: string } }
 
 function issueAuthority(repository: LinearIssueRepository, number: number, data: LinearViewer & { issue?: LinearIssueIdentity },
-  operation: 'comment' | 'text' | 'state' | 'labels') {
+  operation: 'comment' | 'text' | 'state' | 'labels' | 'assignees') {
   const { issue, viewer } = data
   if (!issue?.id || !uuid.test(issue.id) || !viewer?.id || !uuid.test(viewer.id)
     || issue.team?.key !== repository.team || issue.identifier !== repository.team + '-' + number) return null
@@ -402,7 +403,7 @@ export async function linearIssueStatusWriter(repository: LinearIssueRepository,
 type LinearLabel = { id?: string, name?: string, team?: { key?: string } | null }
 const labelFields = 'id name team { key }'
 
-export function linearLabelKey(value: unknown): value is string {
+export function linearEntityKey(value: unknown): value is string {
   return typeof value === 'string' && uuid.test(value)
 }
 
@@ -412,7 +413,7 @@ function linearLabelOptions(connection: Connection<LinearLabel> | undefined, tea
   const seen = new Set<string>()
   const choices = []
   for (const label of connection.nodes) {
-    if (!linearLabelKey(label?.id) || seen.has(label.id) || typeof label.name !== 'string'
+    if (!linearEntityKey(label?.id) || seen.has(label.id) || typeof label.name !== 'string'
       || !label.name.trim() || label.name.length > 255 || /\p{Cc}/u.test(label.name)
       || (label.team !== null && label.team?.key !== team)) return null
     seen.add(label.id)
@@ -483,6 +484,85 @@ export async function linearIssueLabelWriter(repository: LinearIssueRepository, 
   }
 }
 
+function linearAssignee(user: LinearUser | undefined) {
+  if (!linearEntityKey(user?.id)) return null
+  const name = [user.displayName, user.name, user.email].find(value =>
+    typeof value === 'string' && value.trim() && value.length <= 255 && !/\p{Cc}/u.test(value),
+  )
+  const email = typeof user.email === 'string' && /^[\w.+-]+@[\w.-]+$/u.test(user.email) ? user.email.slice(0, 160) : ''
+  return name ? { key: user.id, name, description: name === email ? '' : email } : null
+}
+
+export async function linearIssueAssigneeWriter(repository: LinearIssueRepository, number: number, signal: AbortSignal) {
+  const key = await linearCredential(repository)
+  const read = async () => {
+    const data = await linearQuery<LinearViewer & { issue?: LinearIssueIdentity & { assignee?: LinearUser | null } }>(
+      repository, `
+        query HarnessLinearAssigneeAuthority($id: String!) {
+          ${identity}
+          ${viewerIdentity}
+          issue(id: $id) { id identifier team { key } assignee { ${assigneeFields} } }
+        }`, { id: repository.team + '-' + number }, signal, key,
+    )
+    const binding = issueAuthority(repository, number, data, 'assignees')
+    const user = data.issue?.assignee
+    const assignee = linearAssignee(user ?? undefined)
+    if (!binding || (!assignee && user !== null)) return null
+    return { ...binding, applied: assignee ? [assignee] : [], canTriage: true, triageScope: binding.scope, multipleAssignees: false }
+  }
+  const authority = await read()
+  if (!authority) return null
+  const readMembers = async (filter: Record<string, unknown>) => {
+    const data = await linearQuery<LinearViewer & { teams?: Connection<{ key?: string, members?: Connection<LinearUser> }> }>(
+      repository, `
+        query HarnessLinearAssigneeCatalog($team: String!, $filter: UserFilter!) {
+          ${identity}
+          ${viewerIdentity}
+          teams(first: 1, filter: { key: { eq: $team } }) {
+            nodes {
+              key
+              members(first: 100, filter: $filter) {
+                nodes { ${assigneeFields} }
+                pageInfo { hasNextPage }
+              }
+            }
+          }
+        }`, { team: repository.team, filter: { ...filter, active: { eq: true } } }, signal, key,
+    )
+    const team = data.teams?.nodes?.[0]
+    const members = team?.members
+    if (data.viewer?.id !== authority.viewer || team?.key !== repository.team || !Array.isArray(members?.nodes)
+      || typeof members.pageInfo?.hasNextPage !== 'boolean' || members.nodes.length > 100) return null
+    const choices = new Map<string, NonNullable<ReturnType<typeof linearAssignee>>>()
+    for (const member of members.nodes) {
+      const candidate = linearAssignee(member)
+      if (candidate) choices.set(candidate.key, candidate)
+    }
+    return { choices: [...choices.values()], more: members.pageInfo.hasNextPage }
+  }
+  return {
+    authority,
+    read,
+    search: (search: string) => readMembers(search
+      ? { or: ['displayName', 'name', 'email'].map(field => ({ [field]: { containsIgnoreCase: search } })) } : {}),
+    async validateCandidate(choice: { key: string, name: string }) {
+      const catalog = await readMembers({ id: { eq: choice.key } })
+      return Boolean(catalog && !catalog.more && catalog.choices.some(member => member.key === choice.key && member.name === choice.name))
+    },
+    async write(_added: { key: string }[], _removed: { key: string }[], target: { key: string }[]) {
+      const { denied, mutation } = await linearMutation<'issueUpdate', { success?: boolean }>(
+        key, 'issueUpdate', `
+          mutation HarnessLinearAssigneeUpdate($id: String!, $input: IssueUpdateInput!) {
+            issueUpdate(id: $id, input: $input) { success }
+          }`, { id: authority.issueId, input: { assigneeId: target[0]?.key ?? null } }, signal,
+      )
+      if (denied) return 'denied' as const
+      if (mutation?.success === false) return 'refused' as const
+      return 'ambiguous' as const
+    },
+  }
+}
+
 export async function readLinearIssue(repository: LinearIssueRepository, number: number, before: string, signal: AbortSignal) {
   const data = await linearQuery<LinearViewer & { issue?: LinearIssue }>(repository, issueQuery, { id: repository.team + '-' + number, before: before || null }, signal)
   const issue = data.issue
@@ -499,11 +579,13 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
   })
   const text = linearText(issue)
   const textAuthority = issueAuthority(repository, number, data, 'text')
+  const assignee = linearAssignee(issue.assignee ?? undefined)
   const labelNames = row.labels.map(label => label.name.toLowerCase())
   const labelScopes = (issue.labels?.nodes ?? []).slice(0, 30).flatMap(label => typeof label?.name === 'string'
     ? [label.team === null ? 'Workspace' : label.team?.key === repository.team ? repository.team : ''] : [])
   return {
     ...row,
+    assignees: assignee ? [assignee.name] : row.assignees,
     labels: row.labels.map((label, index) => ({
       ...label, scope: labelNames.indexOf(label.name.toLowerCase()) === labelNames.lastIndexOf(label.name.toLowerCase())
         ? '' : labelScopes[index],
@@ -511,6 +593,7 @@ export async function readLinearIssue(repository: LinearIssueRepository, number:
     dateLabel: row.created ? dateLabel.format(row.created) : '', description: issue.description?.slice(0, 65_536) ?? '',
     commentScope: issueAuthority(repository, number, data, 'comment')?.scope ?? '',
     canEditLabels: Boolean(issueAuthority(repository, number, data, 'labels')),
+    canEditAssignees: (Boolean(assignee) || issue.assignee === null) && Boolean(issueAuthority(repository, number, data, 'assignees')),
     statusAuthority: linearStatusAuthority(repository, number, data),
     editableText: text && textAuthority ? { ...text, scope: textAuthority.scope } : null,
     activity, reactions: null, activityAvailable: Array.isArray(issue.comments?.nodes), activityDegraded: false,

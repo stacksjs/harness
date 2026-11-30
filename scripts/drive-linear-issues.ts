@@ -57,9 +57,13 @@ const labels = [
   { name: 'Race label', team: null },
 ].map((label, index) => ({ ...label, id: 'c7f26ce1-0b18-4d25-9f4e-588179c7d00' + index, color: '#123456' }))
 const [trace, teamReview, workspaceReview, outside, race] = labels as [typeof labels[number], typeof labels[number], typeof labels[number], typeof labels[number], typeof labels[number]]
+const originalAssignee = { id: viewerId, displayName: 'Riley', name: 'Riley Field', email: 'riley@example.test' }
+const targetAssignee = { id: '9caba813-1ecf-437a-93bb-debbaa1decad', displayName: 'Morgan', name: 'Morgan Vale', email: 'morgan@example.test' }
+const secondAssignee = { id: '9caba813-1ecf-437a-93bb-debbaa1decae', displayName: 'Morgan', name: 'Morgan Park', email: 'park@example.test' }
+const teamMembers = [originalAssignee, targetAssignee, secondAssignee]
 const issue = { id: 'a7c8d3e3-3bbc-41dc-96e4-210ec153fd96', identifier: 'ENG-42', number: 42, title: 'Restore the Linear marker', url: address,
   createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z', state: states[1]!,
-  team: { key: 'ENG', states: { nodes: states, pageInfo: { hasNextPage: false } } }, creator: { displayName: 'Kara' }, assignee: { email: 'riley@example.test' },
+  team: { key: 'ENG', states: { nodes: states, pageInfo: { hasNextPage: false } } }, creator: { displayName: 'Kara' }, assignee: originalAssignee as typeof originalAssignee | null,
   labels: { nodes: [trace], pageInfo: { hasNextPage: false } }, description: 'Mirror the **field marker** before publishing.' as string | null }
 const queries: Record<string, unknown>[] = []
 let rejected = false
@@ -77,6 +81,14 @@ let labelSnapshot: typeof labels | null = null
 let labelRace: typeof labels[number] | null = null
 let labelAttempts = 0
 const labelWrites: { addedLabelIds: string[], removedLabelIds: string[] }[] = []
+let denyAssignee = false
+let inactiveAssigneeId = ''
+let loseAssigneeResponse = false
+let assigneeSnapshot: typeof issue.assignee | undefined
+let assigneeChangeOnPreflight: typeof issue.assignee | undefined
+let assigneeAuthorityReads = 0
+let assigneeAttempts = 0
+const assigneeWrites: (string | null)[] = []
 let denyText = false
 let loseTextResponse = false
 let hideSavedDescription = false
@@ -152,6 +164,46 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     issue.labels.nodes = labels.filter(label => current.has(label.id))
     labelWrites.push(input)
     if (loseLabelResponse) throw new Error('fixture lost the Linear label response')
+    return Response.json({ data: { issueUpdate: { success: true } } })
+  }
+  if (query.includes('query HarnessLinearAssigneeAuthority(')) {
+    assert.equal(variables.id, 'ENG-42')
+    if (++assigneeAuthorityReads === 2 && assigneeChangeOnPreflight !== undefined) {
+      issue.assignee = assigneeChangeOnPreflight
+      assigneeChangeOnPreflight = undefined
+    }
+    return Response.json({ data: { organization, viewer, issue: { ...issue,
+      assignee: assigneeSnapshot === undefined ? issue.assignee : assigneeSnapshot,
+    } } })
+  }
+  if (query.includes('query HarnessLinearAssigneeCatalog(')) {
+    assert.equal(variables.team, 'ENG')
+    assert.match(query, /members\(first: 100, filter: \$filter\)/u)
+    assert.deepEqual(variables.filter.active, { eq: true })
+    const needle = variables.filter.or?.[0]?.displayName?.containsIgnoreCase?.toLowerCase()
+    const candidate = variables.filter.id?.eq
+    const members = candidate ? teamMembers.filter(member => member.id === candidate) : needle
+      ? teamMembers.filter(member => [member.displayName, member.name, member.email].some(value => value.toLowerCase().includes(needle)))
+      : [originalAssignee, targetAssignee]
+    return Response.json({ data: { organization, viewer, teams: { nodes: [{
+      key: 'ENG', members: {
+        nodes: members.filter(member => member.id !== inactiveAssigneeId),
+        pageInfo: { hasNextPage: !needle && !candidate },
+      },
+    }] } } })
+  }
+  if (query.includes('mutation HarnessLinearAssigneeUpdate')) {
+    assigneeAttempts++
+    assert.equal(variables.id, issue.id)
+    assert.deepEqual(Object.keys(variables.input), ['assigneeId'])
+    if (denyAssignee) return Response.json({ errors: [{ path: ['issueUpdate'], extensions: { code: 'FORBIDDEN' } }] })
+    const id = variables.input.assigneeId
+    const assignee = teamMembers.find(member => member.id === id)
+    assert.ok(assignee || id === null)
+    if (loseAssigneeResponse) assigneeSnapshot = issue.assignee
+    issue.assignee = assignee ?? null
+    assigneeWrites.push(id)
+    if (loseAssigneeResponse) throw new Error('fixture lost the Linear assignment response')
     return Response.json({ data: { issueUpdate: { success: true } } })
   }
   if (query.includes('mutation HarnessLinearIssueUpdate')) {
@@ -583,6 +635,102 @@ try {
   assert.equal(labelAttempts, 2)
   if (destination) await page.screenshot({ path: join(destination, 'linear-labels-saved-390x844.png') })
 
+  const changeAssignee = page.getByRole('link', { name: 'Change assignees', exact: true })
+  const assigneeForm = page.getByRole('form', { name: 'Change assignees', exact: true })
+  const saveAssignee = assigneeForm.getByRole('button', { name: 'Save assignees' })
+  const searchAssignee = assigneeForm.getByRole('searchbox', { name: 'Search assignees' })
+  const findAssignees = assigneeForm.getByRole('button', { name: 'Search Linear' })
+  const person = (id: string) => assigneeForm.locator('input[type="radio"][name="choice"][value="' + id + '"]')
+  await changeAssignee.click()
+  await assigneeForm.getByText('Search to see more results.', { exact: true }).waitFor()
+  await searchAssignee.fill('park@example.test')
+  await findAssignees.click()
+  await person(secondAssignee.id).check()
+  await searchAssignee.fill('morgan@example.test')
+  await findAssignees.click()
+  assert.equal(await person(secondAssignee.id).isChecked(), true)
+  await person(targetAssignee.id).waitFor()
+  assert.equal(await assigneeForm.locator('input[name="choice"]:checked').count(), 1)
+  if (destination) await page.screenshot({ path: join(destination, 'linear-assignee-search-390x844.png') })
+
+  assigneeAuthorityReads = 0
+  assigneeChangeOnPreflight = targetAssignee
+  await saveAssignee.click()
+  await page.getByText(/changed.*reopen/iu).first().waitFor()
+  assert.equal(assigneeAttempts, 0)
+  assert.equal(issue.assignee?.id, targetAssignee.id)
+  await changeAssignee.click()
+  await person('').check()
+  denyAssignee = true
+  await saveAssignee.click()
+  await page.getByText('This Linear account cannot edit assignees.', { exact: true }).waitFor()
+  assert.equal(issue.assignee?.id, targetAssignee.id)
+  denyAssignee = false
+
+  await changeAssignee.click()
+  await searchAssignee.fill('park@example.test')
+  await findAssignees.click()
+  await person(secondAssignee.id).check()
+  inactiveAssigneeId = secondAssignee.id
+  await saveAssignee.click()
+  await page.getByText(/changed.*reopen/iu).first().waitFor()
+  assert.equal(assigneeAttempts, 1)
+  inactiveAssigneeId = ''
+
+  await changeAssignee.click()
+  await searchAssignee.fill('Morgan')
+  await findAssignees.click()
+  await person(secondAssignee.id).check()
+  const assigneeAction = new URL((await assigneeForm.getAttribute('action'))!, url).href
+  const reviewedAssignee = new URLSearchParams({
+    kind: 'assignees',
+    scope: await assigneeForm.locator('[name="scope"]').inputValue(),
+    revision: await assigneeForm.locator('[name="revision"]').inputValue(),
+    intent: await assigneeForm.locator('[name="intent"]').inputValue(),
+    choice: secondAssignee.id,
+  })
+  const multiAssignee = new URLSearchParams(reviewedAssignee)
+  multiAssignee.append('choice', targetAssignee.id)
+  const submitChoices = (form: URLSearchParams) => page.request.post(assigneeAction, {
+    data: form.toString(), headers: { Origin: url, 'Content-Type': 'application/x-www-form-urlencoded' }, maxRedirects: 0,
+  })
+  const multiResult = await submitChoices(multiAssignee)
+  assert.equal(multiResult.status(), 409)
+  assert.equal(assigneeAttempts, 1)
+  if (destination) {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.screenshot({ path: join(destination, 'linear-assignee-editor-1440x900.png') })
+    await page.setViewportSize({ width: 390, height: 844 })
+  }
+
+  loseAssigneeResponse = true
+  await saveAssignee.click()
+  const checkAssignee = page.getByRole('form', { name: 'Recover issue changes' }).getByRole('button', { name: 'Check Linear' })
+  await checkAssignee.waitFor()
+  assert.deepEqual(assigneeWrites, [secondAssignee.id])
+  host.stop()
+  host = await startHost(port)
+  loseAssigneeResponse = false
+  assigneeSnapshot = undefined
+  viewer = { ...viewer, id: alternateViewerId }
+  assert.equal((await submitChoices(reviewedAssignee)).status(), 409)
+  viewer = { ...viewer, id: viewerId }
+  await checkAssignee.click()
+  await changeAssignee.waitFor()
+  assert.equal((await submitChoices(reviewedAssignee)).status(), 303)
+  assert.deepEqual(assigneeWrites, [secondAssignee.id])
+  await changeAssignee.click()
+  assert.equal(await person(secondAssignee.id).isChecked(), true)
+  await person('').check()
+  await searchAssignee.fill('Morgan')
+  await findAssignees.click()
+  assert.equal(await person('').isChecked(), true)
+  await saveAssignee.click()
+  await changeAssignee.waitFor()
+  assert.deepEqual(assigneeWrites, [secondAssignee.id, null])
+  assert.equal(assigneeAttempts, 3)
+  if (destination) await page.screenshot({ path: join(destination, 'linear-assignee-cleared-390x844.png') })
+
   assert.ok(!(await page.content()).includes(secret))
   assert.ok(!(await page.content()).includes(credentialFile))
   await draft.click()
@@ -607,7 +755,7 @@ try {
   await page.locator('[data-issue-detail]').getByText('The Linear account belongs to a different workspace.', { exact: true }).waitFor()
   assert.ok(!(await page.content()).includes('Mirror the'))
   assert.deepEqual(errors, [])
-  console.log(`Linear Issues, durable comments, text edits, status changes, and label changes passed in ${engine.name()} ${colorScheme}`)
+  console.log(`Linear Issues, durable comments, text edits, status changes, labels, and assignees passed in ${engine.name()} ${colorScheme}`)
 }
 finally {
   globalThis.fetch = previousFetch

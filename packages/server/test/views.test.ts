@@ -354,7 +354,7 @@ describe('the revert control', () => {
 })
 
 
-it('renders checkboxes for shared issue metadata and radios for Azure assignees', async () => {
+it('renders checkboxes for shared metadata and radios for single-assignee trackers', async () => {
   const previousCwd = process.cwd()
   process.chdir(join(import.meta.dir, '../../..'))
   try {
@@ -364,6 +364,8 @@ it('renders checkboxes for shared issue metadata and radios for Azure assignees'
       ['Forgejo', 'assignees', ['checkbox']],
       ['Azure DevOps', 'labels', ['checkbox']],
       ['Azure DevOps', 'assignees', ['radio', 'radio']],
+      ['Linear', 'labels', ['checkbox']],
+      ['Linear', 'assignees', ['radio', 'radio']],
     ] as const) {
       const html = await renderHarnessTemplate(path, { textForge: tracker, metadataAction: '/issues/metadata',
         metadataEditor: { kind, options: [{ key: 'sample', name: 'Example', checked: true }], checked: ['sample'] },

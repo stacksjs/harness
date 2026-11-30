@@ -12,7 +12,7 @@ import { gitLabIssueCredential, gitLabTriageKey, readGitLabIssueText, searchGitL
 import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { issueCreationMarker } from './issue-creation-marker'
 import { issueReferenceForSelection, trustedIssueRepositories } from './issue-repositories'
-import { linearIssueLabelWriter, linearIssueStatusWriter, linearLabelKey } from './linear-issues'
+import { linearEntityKey, linearIssueAssigneeWriter, linearIssueLabelWriter, linearIssueStatusWriter } from './linear-issues'
 import { issueStatusPlan, saveIssueStatus, writeGitHubIssueStatus } from './issue-status'
 import { applyPullRequestLabelChanges, parseLabelSelection, readPullRequestLabelEditor } from './pull-request-labels'
 import { repositoryGitHubCredential, repositoryGitHubRequest, RepositoryPullRequestError } from './repository-pull-request'
@@ -184,6 +184,7 @@ type TriageCatalog = (search: string) => Promise<{ choices: Person[], more: bool
 type TriageAdapter = {
   read: () => Promise<HostedTriageAuthority | null>
   search: TriageCatalog
+  validateCandidate?: (choice: Person) => Promise<boolean>
   write: (added: Person[], removed: Person[], target: Person[]) => Promise<'acknowledged' | 'ambiguous' | 'denied' | 'refused' | 'changed' | null>
   replaceLabels?: boolean
 }
@@ -200,7 +201,7 @@ function parseHostedTriage(scope: string, checked: string[], kind: GitLabTriageK
     const key = Array.isArray(row) ? row[0] : null
     const validKey = tracker === 'azure-devops' ? typeof key === 'string' && /^[a-f0-9]{64}$/u.test(key)
       : tracker === 'forgejo' ? typeof key === 'string' && /^[1-9]\d{0,15}$/u.test(key) && Number.isSafeInteger(Number(key))
-      : tracker === 'linear' ? kind === 'labels' && linearLabelKey(key)
+      : tracker === 'linear' ? linearEntityKey(key)
         : gitLabTriageKey(kind, key)
     if (!Array.isArray(row) || row.length !== 4 || !validKey || options.has(key)
       || typeof row[1] !== 'string' || !row[1].trim() || row[1].length > 255 || /\p{Cc}/u.test(row[1])
@@ -236,9 +237,9 @@ async function makeHostedTriageEditor(authority: HostedTriageAuthority, kind: Gi
     matches: catalog.choices.length, more: catalog.more, limited: catalog.limited, checked: choices.filter(row => row.checked).map(row => row.key) }
 }
 
-export async function readLinearLabelEditor(repository: LinearIssueRepository, number: number, signal: AbortSignal) {
-  const adapter = await linearIssueLabelWriter(repository, number, signal)
-  return adapter ? makeHostedTriageEditor(adapter.authority, 'labels', adapter.search) : null
+export async function readLinearTriageEditor(repository: LinearIssueRepository, number: number, signal: AbortSignal, kind: GitLabTriageKind) {
+  const adapter = await (kind === 'labels' ? linearIssueLabelWriter : linearIssueAssigneeWriter)(repository, number, signal)
+  return adapter ? makeHostedTriageEditor(adapter.authority, kind, adapter.search) : null
 }
 
 export async function readAzureTriageEditor(repository: AzureDevOpsIssueRepository, number: number, signal: AbortSignal, kind: GitLabTriageKind) {
@@ -289,8 +290,9 @@ async function saveHostedTriage(adapter: TriageAdapter, kind: GitLabTriageKind, 
   if (kind === 'assignees' && target.length > 1 && authority.multipleAssignees !== true
     && (authority.multipleAssignees === false || target.length > authority.applied.length)) return 'limit'
   for (const row of added) {
-    const catalog = await adapter.search(row.name)
-    if (!catalog?.choices.some(choice => choice.key === row.key && choice.name === row.name)) return 'changed'
+    const valid = adapter.validateCandidate ? await adapter.validateCandidate(row)
+      : (await adapter.search(row.name))?.choices.some(choice => choice.key === row.key && choice.name === row.name)
+    if (!valid) return 'changed'
   }
   // Search can take time. Re-read the current choices under the pinned account before claiming.
   const current = await adapter.read()
@@ -457,10 +459,11 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
   const intent = values.get('intent') ?? ''
   const reviewed = values.get('revision') ?? ''
   const submittedChoices = values.getAll('choice')
-  const selected = reference?.tracker === 'azure-devops' && kind === 'assignees' && submittedChoices.length === 1 && submittedChoices[0] === ''
+  const singleAssignee = kind === 'assignees' && (reference?.tracker === 'azure-devops' || reference?.tracker === 'linear')
+  const selected = singleAssignee && submittedChoices.length === 1 && submittedChoices[0] === ''
     ? [] : submittedChoices.sort()
   const operation = values.get('operation') ?? 'save'
-  if (!reference || (reference.tracker === 'linear' && kind === 'assignees') || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
+  if (!reference || !state.profiles.has(profile) || !kind || !uuid.test(intent) || !/^[a-f0-9]{64}$/u.test(reviewed)
     || !scope.startsWith('[') || scope.length > 950_000 || !['save', 'search'].includes(operation)) return null
   const hostedOptions = reference.tracker !== 'github' && kind !== 'state' ? parseHostedTriage(scope, selected, kind, reference.tracker) : null
   const labels = reference.tracker === 'github' && kind === 'labels' ? parseLabelSelection(scope, selected) : null
@@ -472,12 +475,13 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
   const finish = (result: Result, editor?: IssueMetadataEditor | null) => {
     const denied = kind === 'state' ? forge + ' does not allow this issue status change.'
       : forge === 'GitHub' ? messages.denied
-        : 'This ' + forge + ' account cannot edit ' + (forge === 'Linear' ? 'labels.' : 'labels or assignees.')
+        : 'This ' + forge + ' account cannot edit ' + (forge === 'Linear' ? kind + '.' : 'labels or assignees.')
     const message = result === 'denied' ? denied
       : result === 'limit' && forge === 'GitLab' ? 'This project has no confirmed support for multiple assignees. Select one assignee.'
         : result === 'limit' && forge === 'Azure DevOps' ? 'Azure Boards accepts one assignee per work item.'
-          : result === 'busy' && kind !== 'state' ? 'An issue edit is in progress. Reopen the issue to check the result.'
-            : messages[result].replaceAll('GitHub', forge)
+          : result === 'limit' && forge === 'Linear' ? 'A Linear issue can have one assignee.'
+            : result === 'busy' && kind !== 'state' ? 'An issue edit is in progress. Reopen the issue to check the result.'
+              : messages[result].replaceAll('GitHub', forge)
     return { result, kind, message,
       editor, draft: result === 'pending' ? form : null }
   }
@@ -512,9 +516,9 @@ export async function updateIssueMetadata(state: HarnessState, query: URLSearchP
         return finish(result, result === 'limit' ? { ...form, options, search: '', more: false, matches: options.length } : null)
       }
       if (repository.tracker === 'linear') {
-        if (kind === 'labels' && hostedOptions) {
-          const adapter = await linearIssueLabelWriter(repository, reference.number, signal)
-          return adapter ? await changeTriage('labels', hostedOptions, adapter.authority, adapter) : finish('unavailable')
+        if (kind !== 'state' && hostedOptions) {
+          const adapter = await (kind === 'labels' ? linearIssueLabelWriter : linearIssueAssigneeWriter)(repository, reference.number, signal)
+          return adapter ? await changeTriage(kind, hostedOptions, adapter.authority, adapter) : finish('unavailable')
         }
         const authority = await linearIssueStatusWriter(repository, reference.number, signal)
         if (!authority) return finish('unavailable')

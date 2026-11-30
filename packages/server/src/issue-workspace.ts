@@ -18,7 +18,7 @@ import type { IssueRepository } from './issue-repositories'
 import { issueReferenceForSelection, mergeIssueRepositories, trustedIssueProjects, trustedIssueRepositories } from './issue-repositories'
 import { issueCreationMarker } from './issue-creation-marker'
 import { issueActivityCursor, readIssueActivity } from './issue-activity'
-import { hostedStatusEditor, issueMetadataKind, readAzureTriageEditor, readForgejoTriageEditor, readGitLabTriageEditor, readIssueMetadata, readLinearLabelEditor } from './issue-metadata'
+import { hostedStatusEditor, issueMetadataKind, readAzureTriageEditor, readForgejoTriageEditor, readGitLabTriageEditor, readIssueMetadata, readLinearTriageEditor } from './issue-metadata'
 import { createIssueTextDraft, issueTextField, issueTextLimits } from './issue-text'
 import { newThreadLink, parsePullRequest } from './prompt-links'
 import { readFilterViewer, readRepositoryFilterChoices } from './pull-request-list-filters'
@@ -304,7 +304,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     ? selection?.tracker === 'gitlab' ? readGitLabTriageEditor(selection, number, signal, editMetadata).catch(() => null)
       : selection?.tracker === 'forgejo' ? readForgejoTriageEditor(selection, number, signal, editMetadata).catch(() => null)
         : selection?.tracker === 'azure-devops' ? readAzureTriageEditor(selection, number, signal, editMetadata).catch(() => null)
-          : selection?.tracker === 'linear' && editMetadata === 'labels' ? readLinearLabelEditor(selection, number, signal).catch(() => null) : null
+          : selection?.tracker === 'linear' ? readLinearTriageEditor(selection, number, signal, editMetadata).catch(() => null) : null
     : null
   const targets = [...includedRepositories].flatMap(([key, repo]) =>
     !hidden.has(key) && (!repository || key === repository.key) ? [repo] : [])
@@ -480,7 +480,7 @@ export async function issueWorkspace(state: HarnessState, query: URLSearchParams
     linkedThreads, threadChoices, pullRequests: [...pullRequests.values(), ...(selected?.relatedRequests ?? [])],
     relatedRequestsIncomplete: selected?.tracker === 'forgejo' && selected.relatedRequestsIncomplete,
     canEditHostedLabels: (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear') && selected.canEditLabels,
-    canEditAzureAssignees: selected?.tracker === 'azure-devops' && selected.canEditAssignees,
+    canEditHostedAssignees: (selected?.tracker === 'azure-devops' || selected?.tracker === 'linear') && selected.canEditAssignees,
     canEditMetadata: Boolean(selected && (metadata?.canEdit || hostedAuthority?.canTriage)),
     metadataEditor: selected && !statusEdit ? metadataEditor : null,
     metadataDraft: selected && !statusEdit ? metadataSubmission?.draft : null,
