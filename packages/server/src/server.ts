@@ -1952,11 +1952,13 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   }
 
   function advanceFollowUps(sessionId: number): void {
-    if (runtime.hasBackgroundSubagents(sessionId)) return
     if (closing || turnExecutions.has(sessionId)) return
     const session = engine.current.sessions.get(sessionId)
-    if (!session || session.state !== 'idle' || session.followUps.held || !session.followUps.entries.length
+    const next = session?.followUps.entries[0]
+    if (!session || session.state !== 'idle' || session.followUps.held || !next
       || session.followUps.entries.some(entry => entry.steering)) return
+    if (runtime.hasBackgroundSubagents(sessionId) && (!runtime.canReuseBackgroundQuery(sessionId) || next.freshContext
+      || (next.modelSelection && (next.modelSelection.model !== session.model || next.modelSelection.effort !== session.reasoningEffort)))) return
     void engine.dispatchInternal({
       id: `queue_advance_${crypto.randomUUID()}`, at: Date.now(),
       command: { type: 'thread.queue.advance', sessionId },

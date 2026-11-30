@@ -1,3 +1,4 @@
+import type { Query } from '@anthropic-ai/claude-agent-sdk'
 import type { ApprovalSelection, Command, HostSettings, InputAnswer, WorktreeSelection } from '@harness/contract'
 import type { Driver, DriverConfig, ProviderEvent, ProviderInstance, StartTurnInput } from '@harness/drivers'
 import type { HarnessServer, ServeOptions } from '../src/server'
@@ -10,6 +11,7 @@ import { Database } from 'bun:sqlite'
 import { decode, defaultHostSettings, encode } from '@harness/contract'
 import { ChatGptCredentialStore, CodexDriver, PREVIEW_THREAD_ENV } from '@harness/drivers'
 import { derivedId, reduce } from '@harness/engine'
+import { ClaudeInstance } from '../../drivers/src/claude'
 import { addSavedProvider, removeSavedProvider } from '../src/provider-instances'
 import { ProviderRuntime } from '../src/runtime'
 import { serve as serveHarness } from '../src/server'
@@ -403,6 +405,69 @@ it('persists late child activity after the root result and rejects it after the 
   }
   finally {
     process.chdir(previousCwd)
+    client.close()
+  }
+}, 120_000)
+
+it('drains a compatible queued prompt without closing the SDK stream of its background child', async () => {
+  const databasePath = join(dir, 'test.sqlite')
+  const releaseRoot = Promise.withResolvers<void>()
+  const task = { type: 'system', session_id: 'retained-claude', task_id: 'child', tool_use_id: 'launch' }
+  let queries = 0
+  const driver: Driver = {
+    kind: 'claude',
+    async probe() { return { status: 'ready' } },
+    async create(config) {
+      return new ClaudeInstance(config, ({ prompt }) => {
+        queries++
+        return {
+          async *[Symbol.asyncIterator]() {
+            const prompts = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]()
+            const result = { type: 'result', subtype: 'success', session_id: task.session_id,
+              usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0 }
+            expect(await prompts.next()).toMatchObject({ value: { message: { content: 'Launch worker' } } })
+            yield { ...task, subtype: 'task_started', task_type: 'local_agent', description: 'Read notes' }
+            await releaseRoot.promise
+            yield { ...result, result: 'Worker launched' }
+            expect(await prompts.next()).toMatchObject({ value: { message: { content: 'Queued follow-up' } } })
+            yield { type: 'assistant', session_id: task.session_id, parent_tool_use_id: 'launch',
+              message: { content: [{ type: 'text', text: 'Child reply after the follow-up' }] } }
+            yield { ...task, subtype: 'task_notification', status: 'completed', summary: 'Done' }
+            yield { ...result, result: 'Follow-up reply' }
+          },
+          close() {},
+        } as unknown as Query
+      })
+    },
+  }
+  harness = await serve({ port: 0, databasePath, resolveDriver: () => driver })
+  const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+  try {
+    const { sessionId } = await bootstrap(client)
+    client.send({ t: 'dispatch', envelope: { id: 'retained-launch', at: 5, command: {
+      type: 'session.turn.start', sessionId, text: 'Launch worker',
+    } } })
+    const child = await client.waitFor('subagent.updated', 25_000)
+    client.send({ t: 'dispatch', envelope: { id: 'retained-follow-up', at: 6, command: {
+      type: 'session.queue.add', sessionId, text: 'Queued follow-up',
+    } } })
+    await client.waitFor('queue.added', 25_000)
+    releaseRoot.resolve()
+    const next = await client.waitFor('turn.completed', 25_000, p => p.turnId !== child.turnId)
+    expect(next.finalResponse).toBe('Follow-up reply')
+    expect(queries).toBe(1)
+    expect(await client.waitFor('subagent.delta', 25_000)).toMatchObject({ turnId: child.turnId, text: 'Child reply after the follow-up\n\n' })
+    const session = harness.engine.current.sessions.get(sessionId)
+    expect(session?.turns.map(turn => [turn.prompt, turn.response, turn.status])).toEqual([
+      ['Launch worker', 'Worker launched', 'complete'],
+      ['Queued follow-up', 'Follow-up reply', 'complete'],
+    ])
+    expect(session?.turns[0]?.subagents?.[0]?.status).toBe('completed')
+    expect(session?.turns[1]?.subagents).toBeUndefined()
+    expect(session?.followUps.entries).toEqual([])
+  }
+  finally {
+    releaseRoot.resolve()
     client.close()
   }
 }, 120_000)

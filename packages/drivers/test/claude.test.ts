@@ -402,6 +402,111 @@ it('adopts a top-level task notification continuation from the same Claude query
   }
 }, 15_000)
 
+it('keeps existing child and tool updates attached to their launch while receiving a new prompt', async () => {
+  let queries = 0
+  const task = { type: 'system', task_id: 'worker', session_id: 'sess_abc', tool_use_id: 'launch-worker' }
+  const instance = new ClaudeInstance({ workspacePath: tmpdir() }, ({ prompt }) => {
+    queries++
+    return {
+      async *[Symbol.asyncIterator]() {
+        const prompts = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]()
+        expect(await prompts.next()).toMatchObject({ value: { message: { content: 'Start a worker' } } })
+        yield { ...task, subtype: 'task_started', task_type: 'local_agent', description: 'Check notes' }
+        yield streamDelta('Started')
+        yield successResult(0.10)
+        expect(await prompts.next()).toMatchObject({ value: { message: { content: 'Ask a follow-up' } } })
+        yield streamDelta('Second reply')
+        yield { ...assistantWithToolUse('notes', 'Read', {}), parent_tool_use_id: 'launch-worker' }
+        yield { ...toolResult('notes', false), parent_tool_use_id: 'launch-worker' }
+        yield { type: 'assistant', session_id: 'sess_abc', parent_tool_use_id: 'launch-worker',
+          message: { content: [{ type: 'text', text: 'Worker report' }] } }
+        yield { ...task, subtype: 'task_notification', status: 'completed', summary: 'Notes checked' }
+        yield successResult(0.15)
+      },
+      close() {},
+    } as unknown as Query
+  })
+  const oldEvents: ProviderEvent[] = []
+  const oldReply = []
+  for await (const event of instance.startTurn({
+    text: 'Start a worker',
+    async onBackgroundSubagent(id, event, retainedQuery) {
+      expect(id).toBe(task.session_id)
+      expect(retainedQuery).toBe(true)
+      oldEvents.push(event)
+      return true
+    },
+  })) oldReply.push(event)
+  expect(instance.canReuseBackgroundQuery()).toBe(true)
+  const newReply = []
+  for await (const event of instance.startTurn({
+    text: 'Ask a follow-up', providerSessionId: task.session_id,
+    async onBackgroundSubagent() { throw new Error('The follow-up does not own the worker.') },
+  })) newReply.push(event)
+  expect(queries).toBe(1)
+  expect(oldReply.at(-1)).toMatchObject({ type: 'turn-complete', costMicros: 100_000 })
+  expect(newReply).toMatchObject([
+    { type: 'session-bound', providerSessionId: task.session_id },
+    { type: 'assistant-delta', text: 'Second reply' },
+    { type: 'turn-complete', costMicros: 50_000 },
+  ])
+  expect(oldEvents).toMatchObject([
+    { type: 'tool-call-begin', callId: 'notes' },
+    { type: 'tool-call-end', callId: 'notes' },
+    { type: 'subagent-delta', text: 'Worker report\n\n' },
+    { type: 'subagent-update', update: { status: 'completed' } },
+  ])
+}, 15_000)
+
+it('separates a native wake that reaches the retained query ahead of the next user reply', async () => {
+  const adopted = Promise.withResolvers<ProviderEvent[]>()
+  const task = { type: 'system', task_id: 'late-worker', session_id: 'sess_abc', tool_use_id: 'launch-late' }
+  const instance = new ClaudeInstance({ workspacePath: tmpdir() }, ({ prompt }) => ({
+    async *[Symbol.asyncIterator]() {
+      const prompts = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]()
+      await prompts.next()
+      yield { ...task, subtype: 'task_started', task_type: 'local_agent', spawn_depth: 1, description: 'Check notes' }
+      yield successResult(0.1)
+      expect(await prompts.next()).toMatchObject({ value: { message: { content: 'Next request' } } })
+      yield { ...task, subtype: 'task_notification', status: 'completed', summary: 'Checked' }
+      yield { type: 'system', subtype: 'init', session_id: task.session_id }
+      yield streamDelta('Native wake')
+      yield { ...successResult(0.12), origin: { kind: 'task-notification' }, result: 'Native wake' }
+      yield { type: 'system', subtype: 'init', session_id: task.session_id }
+      yield streamDelta('User reply')
+      yield successResult(0.16)
+    },
+    close() {},
+  }) as unknown as Query)
+  try {
+    for await (const _event of instance.startTurn({
+      text: 'Launch child',
+      async onBackgroundSubagent() { return true },
+      async onNativeSubagentContinuation(id, taskId, events, retainedQuery) {
+        expect([id, taskId, retainedQuery]).toEqual([task.session_id, task.task_id, true])
+        const output = []
+        for await (const event of events) output.push(event)
+        adopted.resolve(output)
+        return true
+      },
+    })) { /* Drain the launch turn. */ }
+    const output = []
+    for await (const event of instance.startTurn({
+      text: 'Next request', providerSessionId: task.session_id,
+      async onBackgroundSubagent() { return true },
+    })) output.push(event)
+    expect(output.slice(1)).toMatchObject([
+      { type: 'assistant-delta', text: 'User reply' },
+      { type: 'turn-complete', costMicros: 40_000 },
+    ])
+    expect(await adopted.promise).toMatchObject([
+      { type: 'assistant-delta', text: 'Native wake' },
+      { type: 'turn-complete', costMicros: 20_000 },
+    ])
+  }
+  finally { await instance.stop() }
+}, 15_000)
+
 describe('Claude driver — translating the SDK stream', () => {
   it('turns a text delta into an assistant delta', () => {
     expect(translate(streamDelta('Hello'))).toEqual([{ type: 'assistant-delta', text: 'Hello' }])

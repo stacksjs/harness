@@ -419,7 +419,11 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
     const session = state.sessions.get(command.sessionId)
     const turn = session?.turns.at(-1)
     const source = session?.turns.find(candidate => candidate.id === command.turnId)
-    if (!session || (turn?.id !== command.turnId && turn?.nativeContinuation?.sourceTurnId !== command.turnId) || source?.status !== 'complete'
+    const sameQuery = command.retainedQuery === true && turn && session?.driverKind === 'claude'
+      && !turn.freshContext && !turn.compaction && !turn.switchedProvider && !turn.modelChanged && !turn.replacesTurnId && !turn.restartedFromTurnId
+      && (!turn.boundProviderSessionId || turn.boundProviderSessionId === command.backgroundProviderSessionId)
+    if (!session || (turn?.id !== command.turnId && turn?.nativeContinuation?.sourceTurnId !== command.turnId && !sameQuery)
+      || source?.status !== 'complete'
       || source.boundProviderSessionId !== command.backgroundProviderSessionId
       || session.providerSessionId !== command.backgroundProviderSessionId
       || !state.workspaces.get(session.workspaceId)?.trusted) return []
@@ -1524,7 +1528,9 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
         || session.handoff?.pending || session.conversationRewind || !state.workspaces.get(session.workspaceId)?.trusted
         || !providerSessionId || session.providerSessionId !== providerSessionId || latest?.status !== 'complete'
         || latest.boundProviderSessionId !== providerSessionId
-        || (latest.id !== sourceTurnId && latest.nativeContinuation?.sourceTurnId !== sourceTurnId)) return []
+        || (latest.id !== sourceTurnId && latest.nativeContinuation?.sourceTurnId !== sourceTurnId
+          && (!command.retainedQuery || latest.freshContext || latest.compaction || latest.switchedProvider
+            || latest.modelChanged || latest.replacesTurnId || latest.restartedFromTurnId))) return []
       const task = session.turns.find(turn => turn.id === sourceTurnId)?.subagents
         ?.find(agent => agent.taskId === taskId && agent.providerSessionId === providerSessionId)
       if (task?.status !== 'completed' || session.turns.some(turn => turn.nativeContinuation?.sourceTurnId === sourceTurnId

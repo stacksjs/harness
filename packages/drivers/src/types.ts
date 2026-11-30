@@ -136,9 +136,10 @@ export interface StartTurnInput {
   /** Keep a native slash command at the start if structured history is unavailable. */
   deferInlineHistory?: true
   /** Deliver late child activity while the original native conversation is still owned by this turn. */
-  onBackgroundSubagent?: (providerSessionId: string, event: BackgroundSubagentEvent) => Promise<boolean>
+  onBackgroundSubagent?: (providerSessionId: string, event: BackgroundSubagentEvent, retainedQuery?: true) => Promise<boolean>
   /** Adopt a task-notification continuation already started by the native conversation. */
-  onNativeSubagentContinuation?: (providerSessionId: string, taskId: string, events: AsyncIterable<ProviderEvent>) => Promise<boolean>
+  onNativeSubagentContinuation?: (providerSessionId: string, taskId: string, events: AsyncIterable<ProviderEvent>, retainedQuery?: true) => Promise<boolean>
+  waitForHostSettlement?: () => Promise<boolean>
   onBackgroundSubagentsSettled?: () => void
   /** Provider's own session id, when resuming rather than starting fresh. */
   providerSessionId?: string
@@ -193,6 +194,8 @@ export interface ProviderInstance {
   stopSubagent?: (launch: NativeSubagentLaunch) => Promise<boolean>
   /** A native connection is still processing child tasks after its root result. */
   hasBackgroundSubagents?: () => boolean
+  /** A compatible prompt can enter the retained native input stream. */
+  canReuseBackgroundQuery?: () => boolean
   /** Accepts structured history and can fall back to the attributed prompt. */
   acceptsHistoricalContext?: boolean
   /** Stream one turn. Ends when the provider says the turn is over. */

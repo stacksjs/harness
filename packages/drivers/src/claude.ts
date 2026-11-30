@@ -15,7 +15,7 @@
 import type { AccountInfo, CanUseTool, ElicitationRequest, ElicitationResult, Options, PermissionResult, PermissionUpdate, Query, query as sdkQuery, resolveSettings as sdkResolveSettings, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ApprovalSelection, InputAnswer, PermissionMode, ToolApprovalChoice } from '@harness/contract'
 import { offeredToolApproval } from '@harness/contract'
-import type { ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, ForkInput, ForkResult, NativeSubagentLaunch, ProbeResult, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
+import type { BackgroundSubagentEvent, ConversationRewindInput, ConversationRewindResult, Driver, DriverConfig, ForkInput, ForkResult, NativeSubagentLaunch, ProbeResult, ProviderEvent, ProviderInstance, StartTurnInput } from './types'
 import { lstat, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -132,6 +132,7 @@ export class ClaudeInstance implements ProviderInstance {
   private historyAbort?: AbortController
   private activeQueue: EventQueue | null = null
   private closeBackground?: () => void
+  private backgroundPrompt?: { available: () => boolean, offer: (input: StartTurnInput, queue: EventQueue) => boolean }
   private subagentControls?: Pick<Required<ProviderInstance>, 'subagentStopState' | 'stopSubagent'>
   private pending = new Map<string, PendingPermission>()
   private readonly mcpConsents = new Map<string, { queue: EventQueue, acceptance: ElicitationResult, resolve: (result: ElicitationResult) => void }>()
@@ -339,6 +340,10 @@ export class ClaudeInstance implements ProviderInstance {
     return this.closeBackground !== undefined
   }
 
+  canReuseBackgroundQuery(): boolean {
+    return this.backgroundPrompt?.available() === true
+  }
+
   subagentStopState(launch: NativeSubagentLaunch) {
     return this.subagentControls?.subagentStopState(launch)
   }
@@ -348,8 +353,9 @@ export class ClaudeInstance implements ProviderInstance {
   }
 
   private beginTurn(input: StartTurnInput, compacting: boolean): AsyncIterable<ProviderEvent> {
-    this.closeBackground?.()
     const queue = new EventQueue()
+    if (!compacting && this.backgroundPrompt?.offer(input, queue)) return queue
+    this.closeBackground?.()
     this.activeQueue = queue
     void this.run(input, queue, compacting)
     return queue
@@ -358,19 +364,25 @@ export class ClaudeInstance implements ProviderInstance {
   private async run(input: StartTurnInput, queue: EventQueue, compacting: boolean): Promise<void> {
     let run: Query | undefined
     const background = !compacting ? input.onBackgroundSubagent : undefined
-    const adopt = background && input.onNativeSubagentContinuation
     const rootCalls = new Set<string>()
     const rootTasks = new Set<string>()
-    const wakeSources = new Set<string>()
+    const taskOwners = new Map<string, StartTurnInput>()
+    const parentOwners = new Map<string, StartTurnInput>()
+    const wakeSources = new Map<string, StartTurnInput>()
+    let following: { input: StartTurnInput, queue: EventQueue, rootSeen: boolean, buffered?: Array<{ message: SDKMessage, event: ProviderEvent }> } | undefined
+    let deferredWake: { taskId: string, owner: StartTurnInput, events: ProviderEvent[] } | undefined
     let wake: EventQueue | undefined
     let wakeTimer: ReturnType<typeof setTimeout> | undefined
     let wakePrepared = false
     let wakeProviderTurnId: string | undefined
     let lastCostMicros = 0
-    const keepInputOpen = background ? Promise.withResolvers<void>() : undefined
+    let nextPrompt = Promise.withResolvers<SDKUserMessage | null>()
+    const interactiveQueue = () => wake ?? (following?.buffered ? queue : following?.queue ?? queue)
+    const promptMessage = (text: string): SDKUserMessage => ({
+      type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null,
+    })
     const pendingTasks = new Map<string, string | undefined>()
     const stopRequests = new Map<string, Promise<boolean>>()
-    const parentCalls = new Set<string>()
     const childCalls = new Map<string, string>()
     let rootFinished = false
     let closed = false
@@ -378,14 +390,16 @@ export class ClaudeInstance implements ProviderInstance {
       if (closed) return
       closed = true
       clearTimeout(wakeTimer)
-      wake?.finish({ type: 'error', message: 'Claude Code ended before reporting its continuation result.' })
-      if (this.activeQueue === wake) this.activeQueue = null
-      if (wake) this.releasePending(wake)
-      keepInputOpen?.resolve()
+      const active = wake ?? following?.queue
+      active?.finish({ type: 'error', message: 'Claude Code ended before reporting its continuation result.' })
+      if (this.activeQueue === active) this.activeQueue = null
+      if (active) this.releasePending(active)
+      nextPrompt.resolve(null)
       if (run && this.running === run) this.subagentControls = undefined
       run?.close()
       if (this.closeBackground === close) {
         this.closeBackground = undefined
+        this.backgroundPrompt = undefined
         input.onBackgroundSubagentsSettled?.()
       }
     }
@@ -394,11 +408,40 @@ export class ClaudeInstance implements ProviderInstance {
     let compacted = false
     let providerTurnId: string | undefined
     let occupancy: { model: string, usedTokens: number, promptCacheExpiresAt?: number } | undefined
+    let requestedAt = Date.now()
+    function readOccupancy(message: Extract<SDKMessage, { type: 'assistant' }>): void {
+      const usage = message.message.usage
+      if (!usage) return
+      const iterations = (usage as typeof usage & { iterations?: Array<typeof usage & { type: string }> }).iterations
+      const sample = iterations?.findLast(iteration => iteration.type === 'message') ?? usage
+      const { input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens } = sample
+      const inputTokens = (input_tokens ?? 0) + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0)
+      const usedTokens = inputTokens + (output_tokens ?? 0)
+      if (!Number.isSafeInteger(usedTokens) || inputTokens <= 0) return
+      // Only a reported cache write identifies the TTL.
+      const cache = usage.cache_creation
+      const ttlMinutes = (cache?.ephemeral_1h_input_tokens ?? 0) > 0 ? 60
+        : (cache?.ephemeral_5m_input_tokens ?? 0) > 0 ? 5 : 0
+      occupancy = {
+        model: message.message.model, usedTokens,
+        ...(ttlMinutes ? { promptCacheExpiresAt: requestedAt + ttlMinutes * 60_000 } : {}),
+      }
+    }
+
+    function contextAtResult(message: SDKMessage) {
+      if (!occupancy || message.type !== 'result') return undefined
+      const maxTokens = message.modelUsage?.[occupancy.model]?.contextWindow
+      return {
+        usedTokens: occupancy.usedTokens,
+        ...(occupancy.promptCacheExpiresAt === undefined ? {} : { promptCacheExpiresAt: occupancy.promptCacheExpiresAt }),
+        ...(maxTokens && Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
+      }
+    }
 
     try {
       const sdk = !this.queryFactory || input.readHandoffHistory ? await import('@anthropic-ai/claude-agent-sdk') : undefined
       const query = this.queryFactory ?? sdk!.query
-      const options = this.options(() => wake ?? queue, input.providerSessionId)
+      const options = this.options(interactiveQueue, input.providerSessionId)
       if (input.restartContinuation) {
         const available = input.providerSessionId && (input.forkAcrossWorktrees || await this.history({
           type: 'available', providerSessionId: input.providerSessionId, dir: this.config.workspacePath,
@@ -442,7 +485,7 @@ export class ClaudeInstance implements ProviderInstance {
         )
         options.mcpServers = { ...servers, [name]: sdk.createSdkMcpServer({ name, tools: [read] }) }
         options.canUseTool = (toolName, args, permissions) =>
-          this.canUseTool(wake ?? queue, toolName, args, permissions, toolName === historyToolName ? handoffHistoryTool.label : toolName)
+          this.canUseTool(interactiveQueue(), toolName, args, permissions, toolName === historyToolName ? handoffHistoryTool.label : toolName)
       }
       if (input.forkAcrossWorktrees && input.providerSessionId) {
         // A UUID only reopens sessions recorded for this checkout. Claude
@@ -456,10 +499,15 @@ export class ClaudeInstance implements ProviderInstance {
         options.resumeSessionAt = input.resumeSessionAt
       }
       if (queue.closed) return
-      const requestedAt = Date.now()
-      const prompt = readHistory || keepInputOpen ? (async function* (): AsyncGenerator<SDKUserMessage> {
-        yield { type: 'user', message: { role: 'user', content: input.text }, parent_tool_use_id: null }
-        if (keepInputOpen) await keepInputOpen.promise
+      requestedAt = Date.now()
+      const prompt = readHistory || background ? (async function* (): AsyncGenerator<SDKUserMessage> {
+        yield promptMessage(input.text)
+        while (background && !closed) {
+          const message = await nextPrompt.promise
+          nextPrompt = Promise.withResolvers<SDKUserMessage | null>()
+          if (!message || closed) return
+          yield message
+        }
       })() : input.text
       run = query({ prompt, options })
       this.running = run
@@ -488,80 +536,172 @@ export class ClaudeInstance implements ProviderInstance {
           },
         }
       }
+      const trackChild = (owner: StartTurnInput, message: SDKMessage, event: ProviderEvent): void => {
+        if (event.type === 'subagent-update') {
+          const { taskId, parentCallId } = event.update
+          if (event.update.kind === 'started') {
+            if (pendingTasks.get(taskId) !== parentCallId) stopRequests.delete(taskId)
+            pendingTasks.set(taskId, parentCallId)
+            taskOwners.set(taskId, owner)
+            if (owner.onNativeSubagentContinuation && message.type === 'system' && message.subtype === 'task_started') {
+              const depth = (message as typeof message & { spawn_depth?: number }).spawn_depth
+              if (depth === 1 || (depth === undefined && parentCallId && rootCalls.has(parentCallId))) rootTasks.add(taskId)
+            }
+          }
+          if (pendingTasks.has(taskId) && parentCallId) {
+            if (!pendingTasks.get(taskId)) pendingTasks.set(taskId, parentCallId)
+            parentOwners.set(parentCallId, taskOwners.get(taskId) ?? owner)
+          }
+          if (message.type === 'system' && message.subtype === 'task_notification') {
+            pendingTasks.delete(taskId)
+            stopRequests.delete(taskId)
+          }
+        }
+        else if (event.type === 'tool-call-begin') {
+          if (event.parentCallId) childCalls.set(event.callId, event.parentCallId)
+          else if (owner.onNativeSubagentContinuation && ['Agent', 'Task', 'SendMessage'].includes(event.toolName)) rootCalls.add(event.callId)
+        }
+      }
+      const available = () => !closed && this.running === run && !wake && !following && !deferredWake && pendingTasks.size > 0 && wakeSources.size === 0
+      const retainedPrompt = {
+        available,
+        offer: (next: StartTurnInput, queue: EventQueue): boolean => {
+          if (!available() || !bound || next.providerSessionId !== bound || !next.onBackgroundSubagent
+            || next.historicalContext || next.readHandoffHistory || next.resumeSessionAt || next.restartContinuation
+            || next.forkAcrossWorktrees || next.requireInlineImages
+            || next.modelSelection?.model !== input.modelSelection?.model || next.modelSelection?.effort !== input.modelSelection?.effort) return false
+          following = { input: next, queue, rootSeen: false }
+          occupancy = undefined
+          requestedAt = Date.now()
+          this.activeQueue = queue
+          queue.push({ type: 'session-bound', providerSessionId: bound })
+          nextPrompt.resolve(promptMessage(next.text))
+          return true
+        },
+      }
       messages: for await (const message of run as AsyncIterable<SDKMessage>) {
         if (closed) return
         if (rootFinished) {
           if (!background || !bound) return
           if (!('session_id' in message)) continue
           if (message.session_id !== bound) return
-          if (!wake && wakeSources.size === 1 && message.type === 'system' && message.subtype === 'init') wakePrepared = true
-          if (adopt && !wake && wakePrepared && wakeSources.size === 1
+          if (!wake && !following && wakeSources.size === 1 && message.type === 'system' && message.subtype === 'init') wakePrepared = true
+          if (!wake && !following && wakePrepared && wakeSources.size === 1
             && ((message.type === 'stream_event' && message.parent_tool_use_id === null && message.event.type === 'message_start')
               || (message.type === 'assistant' && message.parent_tool_use_id === null))) {
             clearTimeout(wakeTimer)
             wakeTimer = undefined
             wakePrepared = false
-            const source = wakeSources.values().next().value!
+            const [taskId, owner] = wakeSources.entries().next().value!
             wakeSources.clear()
             const continuation = new EventQueue()
             wake = continuation
-            if (!await adopt(bound, source, continuation) || closed) return
+            occupancy = undefined
+            requestedAt = Date.now()
+            if (!await owner.onNativeSubagentContinuation?.(bound, taskId, continuation, true) || closed) return
             this.activeQueue = continuation
           }
-          if (wake && message.type === 'assistant' && message.parent_tool_use_id === null && message.uuid && !message.error)
-            wakeProviderTurnId = message.uuid
+          const active = wake ?? following?.queue
+          if (following && !following.rootSeen && (message.type === 'assistant' || message.type === 'stream_event')
+            && message.parent_tool_use_id === null) {
+            following.rootSeen = true
+            if (wakeSources.size) following.buffered = []
+          }
+          if (active && message.type === 'assistant' && message.parent_tool_use_id === null && !message.error) {
+            if (message.uuid) wakeProviderTurnId = message.uuid
+            readOccupancy(message)
+          }
+          const report = async (owner: StartTurnInput, event: BackgroundSubagentEvent) => {
+            if (following?.input === owner) {
+              following.queue.push(event)
+              return true
+            }
+            return await owner.onBackgroundSubagent?.(bound!, event, true) === true
+          }
           for (const event of translate(message)) {
             if (event.type === 'subagent-update' && pendingTasks.has(event.update.taskId)) {
-              if (event.update.parentCallId) parentCalls.add(event.update.parentCallId)
-              if (!await background(bound, event)) return
-              if (message.type === 'system' && message.subtype === 'task_notification') {
-                pendingTasks.delete(event.update.taskId)
-                stopRequests.delete(event.update.taskId)
-                if (adopt && !wake && rootTasks.delete(event.update.taskId) && message.status === 'completed') {
-                  wakeSources.add(event.update.taskId)
-                  wakeTimer ??= setTimeout(() => {
-                    wakeSources.clear()
-                    wakePrepared = false
-                    wakeTimer = undefined
-                    if (!pendingTasks.size && !wake) close()
-                  }, 120_000)
-                  wakeTimer.unref()
-                }
+              const owner = taskOwners.get(event.update.taskId) ?? input
+              trackChild(owner, message, event)
+              if (!await report(owner, event)) return
+              if (message.type === 'system' && message.subtype === 'task_notification') taskOwners.delete(event.update.taskId)
+              if (message.type === 'system' && message.subtype === 'task_notification'
+                && owner.onNativeSubagentContinuation && rootTasks.delete(event.update.taskId) && message.status === 'completed') {
+                wakeSources.set(event.update.taskId, owner)
+                wakeTimer ??= setTimeout(() => {
+                  wakeSources.clear()
+                  wakePrepared = false
+                  wakeTimer = undefined
+                  if (!pendingTasks.size && !wake && !following) close()
+                  else input.onBackgroundSubagentsSettled?.()
+                }, 120_000)
+                wakeTimer.unref()
               }
+              continue
             }
-            else if (event.type === 'subagent-delta' && parentCalls.has(event.parentCallId)) {
-              if (!await background(bound, event)) return
-            }
-            else if (event.type === 'tool-call-begin' && event.parentCallId && parentCalls.has(event.parentCallId)) {
-              childCalls.set(event.callId, event.parentCallId)
-              if (!await background(bound, event)) return
-            }
-            else if (event.type === 'tool-call-end') {
-              const parent = childCalls.get(event.callId)
-              if (parent && parentCalls.has(parent)) {
-                if (!await background(bound, event)) return
+            if (event.type === 'subagent-delta' || event.type === 'tool-call-begin' || event.type === 'tool-call-end') {
+              const parent = event.type === 'tool-call-end' ? childCalls.get(event.callId) : event.parentCallId
+              const owner = parent && parentOwners.get(parent)
+              if (owner) {
+                if (event.type === 'tool-call-end') childCalls.delete(event.callId)
+                trackChild(owner, message, event)
+                if (!await report(owner, event)) return
                 continue
               }
-              wake?.push(event)
             }
-            else if (wake) {
-              if (event.type === 'turn-complete') {
-                const costMicros = Math.max(0, event.costMicros - lastCostMicros)
-                lastCostMicros = event.costMicros
-                wake.finish({ ...event, costMicros, ...(wakeProviderTurnId ? { providerTurnId: wakeProviderTurnId } : {}) })
-                if (this.activeQueue === wake) this.activeQueue = null
-                this.releasePending(wake)
-                wake = undefined
+            if (!active) continue
+            if (following && !following.buffered) trackChild(following.input, message, event)
+            if (event.type === 'turn-complete') {
+              const costMicros = Math.max(0, event.costMicros - lastCostMicros)
+              lastCostMicros = event.costMicros
+              const contextUsage = contextAtResult(message)
+              const result = { ...event, costMicros, ...(wakeProviderTurnId ? { providerTurnId: wakeProviderTurnId } : {}), ...(contextUsage ? { contextUsage } : {}) }
+              occupancy = undefined
+              const origin = (message as SDKMessage & { origin?: { kind?: string } }).origin?.kind
+              if (following && origin === 'task-notification') {
+                if (following.buffered && wakeSources.size === 1) {
+                  const [taskId, owner] = wakeSources.entries().next().value!
+                  deferredWake = { taskId, owner, events: [...following.buffered.map(frame => frame.event), result] }
+                }
+                else if (!following.buffered) {
+                  // A result tagged as a native wake cannot finish the user's turn.
+                  active.finish({ type: 'error', message: 'Claude reported a background result while the new prompt was starting.' })
+                  return
+                }
+                wakeSources.clear()
+                following.rootSeen = false
+                following.buffered = undefined
                 wakeProviderTurnId = undefined
+                continue
               }
-              else if (event.type === 'error') {
-                wake.finish(event)
-                return
+              if (following?.buffered) {
+                for (const buffered of following.buffered) {
+                  trackChild(following.input, buffered.message, buffered.event)
+                  active.push(buffered.event)
+                }
               }
-              else wake.push(event)
+              active.finish(result)
+              if (this.activeQueue === active) this.activeQueue = null
+              this.releasePending(active)
+              const settled = following?.input.waitForHostSettlement
+              wake = undefined
+              following = undefined
+              wakeProviderTurnId = undefined
+              if (settled && !await settled()) return
+              if (deferredWake) {
+                const { taskId, owner, events } = deferredWake
+                const replay = (async function* () { yield* events })()
+                if (!await owner.onNativeSubagentContinuation?.(bound, taskId, replay, true)) return
+                deferredWake = undefined
+              }
             }
+            else if (event.type === 'error') {
+              active.finish(event)
+              return
+            }
+            else if (following?.buffered) following.buffered.push({ message, event })
+            else active.push(event)
           }
-          if (pendingTasks.size === 0 && !wake && wakeSources.size !== 1) return
+          if (!pendingTasks.size && !wake && !following && wakeSources.size !== 1) return
           continue
         }
         if ((input.requireResume || input.resumeSessionAt) && 'session_id' in message && message.session_id !== bound) {
@@ -580,58 +720,11 @@ export class ClaudeInstance implements ProviderInstance {
         if (!compacting && message.type === 'assistant' && message.session_id === bound
           && message.parent_tool_use_id === null && message.uuid && !message.error)
           providerTurnId = message.uuid
-        if (!compacting && message.type === 'assistant' && message.parent_tool_use_id === null && message.message.usage) {
-          const usage = message.message.usage
-          const iterations = (usage as typeof usage & { iterations?: Array<typeof usage & { type: string }> }).iterations
-          const sample = iterations?.findLast(iteration => iteration.type === 'message') ?? usage
-          const { input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens } = sample
-          const inputTokens = (input_tokens ?? 0) + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0)
-          const usedTokens = inputTokens + (output_tokens ?? 0)
-          if (Number.isSafeInteger(usedTokens) && inputTokens > 0) {
-            // Cache hits alone do not identify the TTL. Only schedule from a reported cache write.
-            const cacheCreation = usage.cache_creation
-            const ttlMinutes = (cacheCreation?.ephemeral_1h_input_tokens ?? 0) > 0 ? 60
-              : (cacheCreation?.ephemeral_5m_input_tokens ?? 0) > 0 ? 5 : 0
-            occupancy = {
-              model: message.message.model,
-              usedTokens,
-              ...(ttlMinutes ? { promptCacheExpiresAt: requestedAt + ttlMinutes * 60_000 } : {}),
-            }
-          }
-        }
+        if (!compacting && message.type === 'assistant' && message.parent_tool_use_id === null) readOccupancy(message)
         for (const event of translate(message)) {
-          if (background && 'session_id' in message && message.session_id === bound) {
-            if (event.type === 'subagent-update') {
-              const { taskId, parentCallId } = event.update
-              if (event.update.kind === 'started') {
-                if (pendingTasks.get(taskId) !== parentCallId) stopRequests.delete(taskId)
-                pendingTasks.set(taskId, parentCallId)
-                if (adopt && message.type === 'system' && message.subtype === 'task_started') {
-                  const depth = (message as typeof message & { spawn_depth?: number }).spawn_depth
-                  if (depth === 1 || (depth === undefined && parentCallId && rootCalls.has(parentCallId))) rootTasks.add(taskId)
-                }
-              }
-              if (pendingTasks.has(taskId) && parentCallId) {
-                if (!pendingTasks.get(taskId)) pendingTasks.set(taskId, parentCallId)
-                parentCalls.add(parentCallId)
-              }
-              if (message.type === 'system' && message.subtype === 'task_notification') {
-                pendingTasks.delete(taskId)
-                stopRequests.delete(taskId)
-              }
-            }
-            else if (event.type === 'tool-call-begin') {
-              if (event.parentCallId) childCalls.set(event.callId, event.parentCallId)
-              else if (adopt && ['Agent', 'Task', 'SendMessage'].includes(event.toolName)) rootCalls.add(event.callId)
-            }
-          }
+          if (background && 'session_id' in message && message.session_id === bound) trackChild(input, message, event)
           if (event.type === 'turn-complete') {
-            const maxTokens = occupancy && message.type === 'result' ? message.modelUsage?.[occupancy.model]?.contextWindow : undefined
-            const contextUsage = occupancy ? {
-              usedTokens: occupancy.usedTokens,
-              ...(occupancy.promptCacheExpiresAt === undefined ? {} : { promptCacheExpiresAt: occupancy.promptCacheExpiresAt }),
-              ...(maxTokens && Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
-            } : undefined
+            const contextUsage = contextAtResult(message)
             queue.finish(!compacting ? { ...event, ...(providerTurnId ? { providerTurnId } : {}), ...(contextUsage ? { contextUsage } : {}) } : compacted
               ? { ...event, contextCompacted: true }
               : { type: 'error', message: 'Claude Code finished without confirming context compaction.' })
@@ -640,6 +733,7 @@ export class ClaudeInstance implements ProviderInstance {
               rootFinished = true
               this.releasePending(queue)
               this.closeBackground = close
+              this.backgroundPrompt = retainedPrompt
               continue messages
             }
             return

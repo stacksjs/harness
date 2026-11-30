@@ -108,6 +108,10 @@ export class ProviderRuntime {
     return false
   }
 
+  canReuseBackgroundQuery(sessionId: number): boolean {
+    return this.sessions.get(sessionId)?.instance.canReuseBackgroundQuery?.() === true
+  }
+
   async stopBackgroundSubagents(sessionId: number): Promise<void> {
     if (!this.hasBackgroundSubagents(sessionId)) return
     const turn = this.options.engine.current.sessions.get(sessionId)?.turns.at(-1)
@@ -153,8 +157,8 @@ export class ProviderRuntime {
     return { id: commandId('prov'), at: this.now(), command }
   }
 
-  private recordSubagentActivity(sessionId: number, turnId: number, event: BackgroundSubagentEvent, backgroundProviderSessionId?: string): Promise<void> {
-    const source = { sessionId, turnId, ...(backgroundProviderSessionId ? { backgroundProviderSessionId } : {}) }
+  private recordSubagentActivity(sessionId: number, turnId: number, event: BackgroundSubagentEvent, backgroundProviderSessionId?: string, retainedQuery?: true): Promise<void> {
+    const source = { sessionId, turnId, ...(backgroundProviderSessionId ? { backgroundProviderSessionId } : {}), ...(retainedQuery ? { retainedQuery } : {}) }
     switch (event.type) {
       case 'subagent-update': return this.emit({ ...source, type: 'thread.subagent.update', update: event.update })
       case 'subagent-delta': return this.emit({ ...source, type: 'thread.subagent.delta', parentCallId: event.parentCallId, text: event.text })
@@ -561,7 +565,7 @@ export class ProviderRuntime {
             && current.handoff === savedHandoff && latest?.id === turnId && latest.status === 'running'
         })
         : undefined
-      const ownsBackground = async (nativeId: string): Promise<boolean> => {
+      const ownsBackground = async (nativeId: string, retainedQuery?: true): Promise<boolean> => {
         if (!await rootSettled.promise || this.sessions.get(sessionId) !== running || running.abandoned || running.interrupted) return false
         const state = this.options.engine.current
         const current = state.sessions.get(sessionId)
@@ -572,7 +576,9 @@ export class ProviderRuntime {
           && current.driverKind === driverKind && current.providerInstanceId === providerInstanceId
           && running.permissionMode === effectivePermissionMode(driverKind, current.permissionMode, this.options.permissionCeiling)
           && current.providerSessionId === nativeId && source?.status === 'complete' && source.boundProviderSessionId === nativeId
-          && (latest?.id === turnId || latest?.nativeContinuation?.sourceTurnId === turnId)
+          && (latest?.id === turnId || latest?.nativeContinuation?.sourceTurnId === turnId
+            || (retainedQuery === true && latest !== undefined && !latest.freshContext && !latest.compaction && !latest.switchedProvider
+              && !latest.modelChanged && !latest.replacesTurnId && !latest.restartedFromTurnId && (!latest.boundProviderSessionId || latest.boundProviderSessionId === nativeId)))
       }
       const events = continuation ? continuation.events : compaction ? running.instance.compact?.(session.providerSessionId, session.driverKind === 'pi'
         ? compactCommand(text, 'pi') : claudeResume) : running.instance.startTurn({
@@ -584,16 +590,17 @@ export class ProviderRuntime {
         ...(readHandoffHistory ? { readHandoffHistory } : {}),
         ...(driverKind === 'claude' ? {
           onBackgroundSubagentsSettled: () => this.options.onBackgroundSubagentsSettled?.(sessionId),
-          onBackgroundSubagent: async (nativeId: string, event: BackgroundSubagentEvent) => {
+          waitForHostSettlement: () => rootSettled.promise,
+          onBackgroundSubagent: async (nativeId: string, event: BackgroundSubagentEvent, retainedQuery?: true) => {
             // The SDK may report child activity while the root result is still committing.
-            if (!await ownsBackground(nativeId)) return false
-            await this.recordSubagentActivity(sessionId, turnId, event, nativeId)
+            if (!await ownsBackground(nativeId, retainedQuery)) return false
+            await this.recordSubagentActivity(sessionId, turnId, event, nativeId, retainedQuery)
             return true
           },
-          onNativeSubagentContinuation: async (nativeId: string, taskId: string, events: AsyncIterable<ProviderEvent>) => {
-            if (!await ownsBackground(nativeId)) return false
+          onNativeSubagentContinuation: async (nativeId: string, taskId: string, events: AsyncIterable<ProviderEvent>, retainedQuery?: true) => {
+            if (!await ownsBackground(nativeId, retainedQuery)) return false
             const result = await this.options.engine.dispatchInternal(this.envelope({
-              type: 'thread.subagent.continue', sessionId, sourceTurnId: turnId, taskId, providerSessionId: nativeId,
+              type: 'thread.subagent.continue', sessionId, sourceTurnId: turnId, taskId, providerSessionId: nativeId, ...(retainedQuery ? { retainedQuery } : {}),
             }))
             const started = result.events.find(event => event.payload.type === 'turn.started')?.payload
             if (started?.type !== 'turn.started') return false

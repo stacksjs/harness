@@ -17,7 +17,7 @@ export function subagentTranscript(session: SessionState, turnId: number, taskId
     if (turn.boundProviderSessionId !== agent.providerSessionId) return []
     const tools = turn.toolCalls.filter(call => call.parentCallId && calls.has(call.parentCallId)).map((call) => {
       const ownsBackground = observingBackground && turn.status === 'complete'
-        && (turn === latestTurn || latestTurn?.nativeContinuation?.sourceTurnId === turn.id)
+        && session.providerSessionId === agent.providerSessionId
       const running = childCanRun && call.parentCallId === agent.parentCallId
         && ((turn === latestTurn && turn.status === 'running') || ownsBackground)
       return {

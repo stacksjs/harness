@@ -47,21 +47,22 @@ const driver: Driver = {
           yield { type: 'subagent-delta', parentCallId: task.parentCallId, text: 'Worker found two headings.\n\n```txt\n# Notes\n```' }
           workerRunning = true
           workerDelivery = releaseWorker.promise.then(async () => {
-            await onBackgroundSubagent?.(providerSessionId, { type: 'tool-call-end', callId: 'read-notes', ok: true })
+            assert.ok(await onBackgroundSubagent?.(providerSessionId, { type: 'tool-call-end', callId: 'read-notes', ok: true }, true))
             await onBackgroundSubagent?.(providerSessionId, {
               type: 'subagent-delta', parentCallId: task.parentCallId, text: '\nThe second heading was confirmed after the parent finished.',
-            })
+            }, true)
             await onBackgroundSubagent?.(providerSessionId, {
               type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Checked both headings.' },
-            })
+            }, true)
             const response = (async function* () {
               yield { type: 'assistant-delta', text: 'The parent received the notes.' } as const
               yield { type: 'turn-complete', tokensIn: 3, tokensOut: 2, costMicros: 9, providerTurnId: 'wake-message' } as const
             })()
-            assert.ok(await onNativeSubagentContinuation?.(providerSessionId, task.taskId, response))
+            assert.ok(await onNativeSubagentContinuation?.(providerSessionId, task.taskId, response, true))
           }).finally(() => { workerRunning = false })
         }
-        yield { type: 'assistant-delta', text: 'The parent has finished.' }
+        yield { type: 'assistant-delta', text: text === 'Send a follow-up while the worker runs.'
+          ? 'The follow-up reached the parent.' : 'The parent has finished.' }
         yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
       },
       hasBackgroundSubagents: () => workerRunning,
@@ -199,6 +200,11 @@ try {
   await parentObserver.goto(url)
   await parentObserver.locator('[data-composer][data-session-online="true"]').waitFor()
   await parentObserver.locator('[data-response]').getByText('The parent has finished.').waitFor()
+  await parentObserver.locator('[data-prompt]').fill('Send a follow-up while the worker runs.')
+  await parentObserver.getByRole('button', { name: 'Send', exact: true }).click()
+  await parentObserver.locator('[data-response]').getByText('The follow-up reached the parent.').waitFor()
+  await page.locator('[data-subagent-status]').getByText('Last reported running', { exact: true }).waitFor()
+  await activity.getByText('Running', { exact: true }).waitFor()
 
   await wrap.focus()
   offline = true
@@ -234,10 +240,11 @@ try {
   const turns = host.engine.current.sessions.get(sessionId)?.turns
   assert.deepEqual(turns?.map(turn => [turn.role, turn.status, turn.prompt]), [
     ['user', 'complete', 'Have a worker check the notes.'],
+    ['user', 'complete', 'Send a follow-up while the worker runs.'],
     ['assistant', 'complete', ''],
   ])
-  assert.deepEqual(turns?.[1]?.nativeContinuation, { sourceTurnId: originTurn, taskId: task.taskId })
-  assert.equal(turns?.[1]?.cost, 9)
+  assert.deepEqual(turns?.[2]?.nativeContinuation, { sourceTurnId: originTurn, taskId: task.taskId })
+  assert.equal(turns?.[2]?.cost, 9)
   await capture('parent-continuation', continuationResponse)
   await parentObserver.locator('[data-native-continuation]').waitFor()
   await parentObserver.locator('[data-response]').getByText('The parent received the notes.').waitFor()

@@ -207,16 +207,16 @@ export type InternalCommand =
   | { type: 'thread.steer.ready', sessionId: number, turnId: number, canReplaceWithImage?: true }
   | { type: 'thread.steer.settle', sessionId: number, id: string, requestId: string, outcome: SteeringOutcome }
   | { type: 'thread.queue.advance', sessionId: number }
-  | { type: 'thread.subagent.continue', sessionId: number, sourceTurnId: number, taskId: string, providerSessionId: string }
+  | { type: 'thread.subagent.continue', sessionId: number, sourceTurnId: number, taskId: string, providerSessionId: string, retainedQuery?: true }
   | { type: 'thread.compact.idle', sessionId: number, afterTurnId: number }
   | { type: 'thread.queue.hold', sessionId: number }
   | { type: 'thread.scratch.create', profileId?: number, driverKind: DriverKind, permissionMode?: PermissionMode, providerInstanceId?: number, path: string, model?: string, modelName?: string, codexTurnOptions?: CodexTurnOptions, reasoningEffort?: string, kiroAgent?: string }
   | { type: 'thread.message.assistant.delta', sessionId: number, turnId: number, text: string }
   | { type: 'thread.message.assistant.complete', sessionId: number, turnId: number }
-  | { type: 'thread.subagent.update', sessionId: number, turnId: number, update: SubagentUpdate, backgroundProviderSessionId?: string }
-  | { type: 'thread.subagent.delta', sessionId: number, turnId: number, parentCallId: string, text: string, backgroundProviderSessionId?: string }
-  | { type: 'thread.tool.call.begin', sessionId: number, turnId: number, callId: string, toolName: string, args: unknown, parentCallId?: string, backgroundProviderSessionId?: string }
-  | { type: 'thread.tool.call.end', sessionId: number, turnId: number, callId: string, ok: boolean, backgroundProviderSessionId?: string }
+  | { type: 'thread.subagent.update', sessionId: number, turnId: number, update: SubagentUpdate, backgroundProviderSessionId?: string, retainedQuery?: true }
+  | { type: 'thread.subagent.delta', sessionId: number, turnId: number, parentCallId: string, text: string, backgroundProviderSessionId?: string, retainedQuery?: true }
+  | { type: 'thread.tool.call.begin', sessionId: number, turnId: number, callId: string, toolName: string, args: unknown, parentCallId?: string, backgroundProviderSessionId?: string, retainedQuery?: true }
+  | { type: 'thread.tool.call.end', sessionId: number, turnId: number, callId: string, ok: boolean, backgroundProviderSessionId?: string, retainedQuery?: true }
   | { type: 'thread.approval.request', sessionId: number, turnId?: number, requestId: string, toolName: string, args: unknown, detail?: string, choices?: ToolApprovalChoice[], connector?: ConnectorApproval, supportsFeedback?: true }
   | { type: 'thread.approval.cancel', sessionId: number, approvalId: number }
   | { type: 'thread.input.request', sessionId: number, turnId: number, questions: InputQuestion[] }
