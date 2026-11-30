@@ -23,7 +23,7 @@ import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindP
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
 import type { EnvironmentRouteFailure } from './direct-environment'
-import { directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId } from './direct-environment'
+import { desktopEnvironmentSwitchPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId } from './direct-environment'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -104,6 +104,7 @@ export interface ServeOptions {
   hostname?: string
   /** Executable explicitly selected by the local Craft desktop launcher. */
   craftExecutable?: string
+  switchDesktopEnvironment?: (origin: string) => Promise<void>
   databasePath?: string
   /** Host-owned storage for projectless sessions. */
   scratchDirectory?: string
@@ -2703,6 +2704,27 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     async fetch(request, srv) {
       const url = new URL(request.url)
 
+      if (url.pathname === desktopEnvironmentSwitchPath) {
+        const reply = (message: string, status: number) => Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } })
+        if (!options.switchDesktopEnvironment) return reply('The desktop launcher is unavailable.', 404)
+        if (request.method !== 'POST') return reply('Use POST.', 405)
+        if (request.headers.get('origin') !== url.origin || !canManageDevices(request, url, srv.requestIP(request)?.address ?? ''))
+          return reply('Switch the environment on the local desktop.', 403)
+        const body: unknown = await request.json().catch(() => null)
+        const origin = typeof body === 'object' && body !== null && 'origin' in body ? directOrigin(body.origin) : undefined
+        if (!origin) return reply('Enter an HTTP or HTTPS host address.', 400)
+        const target = new URL(origin)
+        if (isLoopbackHost(target.hostname) && target.port === url.port)
+          return reply('Enter the address of another Harness host.', 400)
+        try {
+          await options.switchDesktopEnvironment(origin)
+          return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
+        }
+        catch (error) {
+          return reply(error instanceof Error ? error.message : 'Could not switch environments.', 409)
+        }
+      }
+
       // Delivery carries its own workflow-only credential. Keep its path out of pairing redirects.
       if (url.pathname.startsWith(workflowHookPrefix)) {
         const loopback = isLoopbackHost(url.hostname) && isLoopbackHost(srv.requestIP(request)?.address ?? '')
@@ -3809,6 +3831,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           remoteEnabled: access !== null,
           canManageDevices: canManageDevices(request, url, srv?.requestIP(request)?.address ?? ''),
           environmentLabel: hostEnvironmentLabel,
+          desktopEnvironmentSwitch: Boolean(options.switchDesktopEnvironment) && canManageDevices(request, url, srv.requestIP(request)?.address ?? ''),
           canLaunchWorkspaceEditor,
           canChangePermissions: canUseHostPrivileges(request, url),
           sleepInhibitorAvailable: Boolean(launchSleepInhibitor),

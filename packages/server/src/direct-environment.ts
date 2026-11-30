@@ -2,6 +2,7 @@ export const environmentsPath = '/settings/environments'
 export const environmentReturnPath = environmentsPath + '/connected'
 export const environmentOpenPath = '/environment/open'
 export const environmentProbePath = '/environment/ready'
+export const desktopEnvironmentSwitchPath = '/desktop/environment'
 export const environmentVerifyPath = environmentOpenPath + '/verified'
 
 export type EnvironmentRouteFailure = 'sign-in-refused' | 'different-environment' | 'identity-unavailable'

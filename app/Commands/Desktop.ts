@@ -2,11 +2,13 @@ import type { CLI } from '@stacksjs/types'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { rm } from 'node:fs/promises'
+import { homedir, release } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { directOrigin } from '@harness/server/direct-environment'
 import { ExitCode } from '@stacksjs/types'
+import { readDesktopOrigin, saveDesktopOrigin } from '../Support/desktop-startup'
 import { lanAddress } from '../Support/network'
 
 /**
@@ -34,24 +36,48 @@ function resolveCraft(explicit?: string): string | null {
   return candidates.find(c => existsSync(c)) ?? Bun.which('craft')
 }
 
-function launchWindow(craftBin: string, args: string[]): void {
+function openWindow(craftBin: string, args: string[]) {
   const child = spawn(craftBin, args, {
     stdio: 'inherit',
-    // Launch the GUI in its own process group to keep the parent's toolchain alive.
+    // Keep the window in its own process group.
     detached: true,
   })
-
-  child.on('error', (error) => {
-    console.error(`Could not start Craft: ${error.message}`)
-    process.exit(ExitCode.FatalError)
-  })
-  const close = () => {
-    child.kill()
-    process.exit(0)
+  let interrupted = false
+  const close = () => { child.kill() }
+  const interrupt = () => {
+    interrupted = true
+    close()
   }
-  child.on('exit', (code, signal) => process.exit(code ?? (signal ? ExitCode.FatalError : 0)))
-  process.on('SIGINT', close)
-  process.on('SIGTERM', close)
+  process.once('SIGINT', interrupt)
+  process.once('SIGTERM', interrupt)
+  const exited = new Promise<number>((resolve, reject) => {
+    child.once('error', reject)
+    child.once('exit', (code, signal) => resolve(interrupted ? 0 : (code ?? (signal ? ExitCode.FatalError : 0))))
+  }).finally(() => {
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
+  })
+  return { exited, close, wasInterrupted: () => interrupted }
+}
+
+function openRemoteWindow(craftBin: string, origin: string, dimensions: string[]) {
+  const storeKey = createHash('sha256').update(origin).digest('hex').slice(0, 32)
+  return openWindow(craftBin, [
+    '--external-webview', `harness-remote-${storeKey}`,
+    '--url', origin,
+    '--title', `Harness • ${new URL(origin).host}`,
+    '--app-name', 'Harness Remote',
+    '--frame-autosave', 'harness-remote',
+    ...dimensions,
+  ])
+}
+
+function checkRemoteWindow(craftBin: string): void {
+  if (process.platform !== 'darwin' || Number.parseInt(release(), 10) < 23) throw new Error('Isolated Craft desktop connections require macOS 14 or later.')
+  // Older Craft binaries ignore unknown switches.
+  const help = spawnSync(craftBin, ['--help'], { encoding: 'utf8', timeout: 5000 })
+  if (help.status !== 0 || !/^\s*--external-webview <NAME>/mu.test(help.stdout))
+    throw new Error('Set CRAFT_BIN to a Craft build that supports --external-webview.')
 }
 
 export default function (cli: CLI) {
@@ -64,15 +90,23 @@ export default function (cli: CLI) {
     .option('--tray', 'Show a system tray icon', { default: false })
     .option('--remote', 'Also accept paired devices, so a phone can drive this window', { default: false })
     .option('--connect <origin>', 'Open an existing host in an isolated desktop window')
-    .action(async (options: { port?: number | string, craft?: string, width?: number, height?: number, tray?: boolean, remote?: boolean, connect?: string }) => {
+    .option('--local', 'Clear the saved remote address and start the local environment', { default: false })
+    .action(async (options: { port?: number | string, craft?: string, width?: number, height?: number, tray?: boolean, remote?: boolean, connect?: string, local?: boolean }) => {
       const remote = options.remote === true
-      const origin = directOrigin(options.connect)
-      if (options.connect !== undefined && !origin) {
+      const address = directOrigin(options.connect)
+      const preferencePath = process.env.HARNESS_DESKTOP_STARTUP_FILE || join(process.cwd(), 'storage/private/desktop-startup')
+      if (options.local && options.connect !== undefined) {
+        console.error('Choose either --local or --connect.')
+        process.exit(ExitCode.FatalError)
+      }
+      if (options.connect !== undefined && !address) {
         console.error('Enter an HTTP or HTTPS address such as https://harness.example.com. Enter the pairing code in the window.')
         process.exit(ExitCode.FatalError)
       }
+      if (options.local) await rm(preferencePath, { force: true })
+      const origin = address ?? await readDesktopOrigin(preferencePath)
       if (origin && (remote || options.tray)) {
-        console.error('Use --connect without --remote or --tray.')
+        console.error('Use --local to start a host with --remote or --tray.')
         process.exit(ExitCode.FatalError)
       }
       const craftBin = resolveCraft(options.craft || undefined)
@@ -85,35 +119,34 @@ export default function (cli: CLI) {
 
       const dimensions = ['--width', String(options.width ?? 1280), '--height', String(options.height ?? 820)]
       if (origin) {
-        if (process.platform !== 'darwin') {
-          console.error('Isolated Craft desktop connections require macOS 14 or later.')
-          process.exit(ExitCode.FatalError)
-        }
-        // Older Craft binaries ignore unknown switches. Verify the isolation flag
-        // exists before supplying a remote URL to a native process.
-        const help = spawnSync(craftBin, ['--help'], { encoding: 'utf8', timeout: 5000 })
-        if (help.status !== 0 || !/^\s*--external-webview <NAME>/mu.test(help.stdout)) {
-          console.error('Set CRAFT_BIN to a Craft build that supports --external-webview.')
-          process.exit(ExitCode.FatalError)
-        }
-        const storeKey = createHash('sha256').update(origin).digest('hex').slice(0, 32)
-        launchWindow(craftBin, [
-          '--external-webview', `harness-remote-${storeKey}`,
-          '--url', origin,
-          '--title', `Harness • ${new URL(origin).host}`,
-          '--app-name', 'Harness Remote',
-          '--frame-autosave', 'harness-remote',
-          ...dimensions,
-        ])
-        return
+        checkRemoteWindow(craftBin)
+        process.exit(await openRemoteWindow(craftBin, origin, dimensions).exited)
       }
 
       const port = Number(options.port ?? 3789)
       const { serve } = await import('@harness/server')
-      const { engine, access, markWindowSpawned } = await serve({
+      let window: ReturnType<typeof openWindow> | undefined
+      let destination: string | undefined
+      let restarting = false
+      let restartTimer: ReturnType<typeof setTimeout> | undefined
+      const { engine, access, markWindowSpawned, stop } = await serve({
         port,
         remote,
         craftExecutable: craftBin,
+        switchDesktopEnvironment: process.platform === 'darwin' ? async (target) => {
+          if (restarting || !window) throw new Error('The desktop window is restarting.')
+          restarting = true
+          try {
+            checkRemoteWindow(craftBin)
+            await saveDesktopOrigin(preferencePath, target)
+            destination = target
+            restartTimer = setTimeout(() => window?.close(), 250)
+          }
+          catch (error) {
+            restarting = false
+            throw error
+          }
+        } : undefined,
         // Bound to every interface only when there is something to let in.
         ...(remote ? { hostname: '0.0.0.0' } : {}),
       })
@@ -130,7 +163,7 @@ export default function (cli: CLI) {
       // the window and its page — not this command's own startup, which the
       // user pays once and which tells us nothing about page weight.
       markWindowSpawned()
-      launchWindow(craftBin, [
+      window = openWindow(craftBin, [
         // The window authenticates through a one-time token in the URL; the
         // server swaps it for a cookie and redirects, so it does not linger.
         '--url', access ? `http://127.0.0.1:${port}/?token=${access.localToken}` : `http://127.0.0.1:${port}/`,
@@ -155,5 +188,15 @@ export default function (cli: CLI) {
         // drives it.
         ...(options.tray ? ['--system-tray'] : []),
       ])
+      let code: number
+      try {
+        code = await window.exited
+      }
+      finally {
+        clearTimeout(restartTimer)
+        stop()
+      }
+      if (destination && !window.wasInterrupted()) code = await openRemoteWindow(craftBin, destination, dimensions).exited
+      process.exit(code)
     })
 }

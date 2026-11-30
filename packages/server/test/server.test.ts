@@ -3111,6 +3111,43 @@ describe('environment identity and device administration', () => {
     expect(readFileSync(identityPath, 'utf8')).toBe('invalid fixture identity')
   })
 
+  it('only switches the desktop environment from the same-origin local owner', async () => {
+    const databasePath = join(dir, 'desktop-switch.sqlite')
+    prepareDatabase(databasePath)
+    const destinations: string[] = []
+    const remote = await serve({
+      port: 0,
+      remote: true,
+      databasePath,
+      localTokenPath: join(dir, 'desktop-switch-token'),
+      switchDesktopEnvironment: async (target) => { destinations.push(target) },
+    })
+    try {
+      const base = `http://127.0.0.1:${remote.server.port}`
+      const paired = await fetch(base + '/pair', {
+        method: 'POST',
+        redirect: 'manual',
+        body: new URLSearchParams({ code: remote.access!.openPairing().code }),
+      })
+      const pairedCookie = paired.headers.get('set-cookie')!.split(';')[0]!
+      const send = (origin: string, credentials: Record<string, string>, from = base) => fetch(base + '/desktop/environment', {
+        method: 'POST',
+        headers: { ...credentials, origin: from, 'content-type': 'application/json' },
+        body: JSON.stringify({ origin }),
+      })
+      const owner = { authorization: `Bearer ${remote.access!.localToken}` }
+      expect((await send('https://other.example', { cookie: pairedCookie })).status).toBe(403)
+      expect((await send('https://other.example', owner, 'https://foreign.example')).status).toBe(403)
+      expect((await send('https://other.example', owner, '')).status).toBe(403)
+      expect((await send('https://other.example/#code=secret', owner)).status).toBe(400)
+      expect((await send(`http://localhost:${remote.server.port}`, owner)).status).toBe(400)
+      expect(destinations).toEqual([])
+      expect((await send('https://other.example/', owner)).status).toBe(204)
+      expect(destinations).toEqual(['https://other.example'])
+    }
+    finally { remote.stop() }
+  })
+
   it('mints a one-time direct pairing link bound to the issuing environment', async () => {
     const databasePath = join(dir, 'pairing-link.sqlite')
     prepareDatabase(databasePath)

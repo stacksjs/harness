@@ -65,6 +65,7 @@ export interface ViewProps {
   remoteEnabled: boolean
   canManageDevices: boolean
   environmentLabel: string
+  desktopEnvironmentSwitch: boolean
   canLaunchWorkspaceEditor: boolean
   canChangePermissions: boolean
   sleepInhibitorAvailable: boolean
@@ -164,6 +165,7 @@ export function viewProps(state: HarnessState, options: {
   remoteEnabled?: boolean
   canManageDevices?: boolean
   environmentLabel?: string
+  desktopEnvironmentSwitch?: boolean
   canLaunchWorkspaceEditor?: boolean
   canChangePermissions?: boolean
   sleepInhibitorAvailable?: boolean
@@ -250,6 +252,7 @@ export function viewProps(state: HarnessState, options: {
     remoteEnabled: options.remoteEnabled === true,
     canManageDevices: options.canManageDevices === true,
     environmentLabel: options.environmentLabel ?? 'Harness host',
+    desktopEnvironmentSwitch: options.desktopEnvironmentSwitch === true,
     canLaunchWorkspaceEditor: options.canLaunchWorkspaceEditor === true,
     canChangePermissions: options.canChangePermissions === true,
     sleepInhibitorAvailable: options.sleepInhibitorAvailable === true,

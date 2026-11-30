@@ -51,6 +51,7 @@ export const terminalHostIsMac = $props.terminalHostIsMac === true
 // costs the page its live updates but not its rendered transcript.
 export const codecUrl = $props.codecUrl || ''
 export const nativeProbeUrl = $props.nativeProbeUrl || ''
+export const desktopEnvironmentSwitch = Boolean($props.desktopEnvironmentSwitch)
 // The sequence this render already contains. The socket resumes from here so a
 // load replays only what is missing.
 export const sinceSeq = $props.sinceSeq || 0
@@ -205,6 +206,7 @@ defineClientPayload({
   initialSettingsSection,
   settingsSections,
   keybindings,
+  desktopEnvironmentSwitch,
   hostSettings,
   canChangePermissions,
   sleepInhibitorAvailable,
@@ -1720,7 +1722,17 @@ defineClientPayload({
           <p class="font-medium text-[13px]">Current environment</p>
           <p class="break-words text-neutral-600 text-xs dark:text-neutral-300">{{ environmentLabel }}</p>
         </div>
-        <p :hidden="environmentBrowserReady()" class="text-sm">Open Harness in a browser to manage saved environments.</p>
+        @if(desktopEnvironmentSwitch)
+          <form hidden :hidden="!desktopEnvironmentReady()" @submit="restartWithRemoteEnvironment" class="grid gap-2 mb-6">
+            <label for="desktop-environment-address" class="font-medium text-[13px]">Remote host address</label>
+            <p id="desktop-environment-help" class="text-neutral-600 text-xs dark:text-neutral-300">Restart with the remote host. This closes the local server and disconnects any devices using it.</p>
+            <input id="desktop-environment-address" name="origin" type="url" inputmode="url" placeholder="https://harness.example.net" aria-describedby="desktop-environment-help" autocomplete="off" autocapitalize="none" spellcheck="false" required :disabled="desktopEnvironmentPending()" class="px-3 py-2 min-w-0 text-[13px] bg-neutral-50 dark:bg-neutral-950 border border-black/15 rounded-md dark:border-white/20">
+            <button type="submit" :disabled="desktopEnvironmentPending()" class="justify-self-start px-3 min-h-11 text-[12px] border border-black/15 rounded-md dark:border-white/20">Restart with remote host</button>
+            <p role="status" hidden :hidden="!desktopEnvironmentPending()" class="text-xs">Switching environments…</p>
+            <p role="alert" hidden :hidden="!desktopEnvironmentError()" :text="desktopEnvironmentError()" class="text-red-700 text-xs dark:text-red-300"></p>
+          </form>
+        @endif
+        <p :hidden="environmentBrowserReady() || desktopEnvironmentReady()" class="text-sm">Open Harness in a browser to manage saved environments.</p>
         <div hidden :hidden="!environmentBrowserReady()">
           <form @submit="addSavedEnvironment" class="grid gap-2 mb-4">
             <label for="environment-pairing-link" class="font-medium text-[13px]">Pairing link</label>
@@ -4287,6 +4299,9 @@ defineClientPayload({
   // like everything else.
   const profileModalOpen = state(false)
   const environmentBrowserReady = state(false)
+  const desktopEnvironmentReady = state(false)
+  const desktopEnvironmentPending = state(false)
+  const desktopEnvironmentError = state('')
   const savedEnvironmentRows = state([])
   const environmentDirectoryError = state('')
   const environmentDirectoryNotice = state('')
@@ -4295,7 +4310,11 @@ defineClientPayload({
   onDestroy(() => environmentConnection?.abort())
 
   function loadSavedEnvironments(view) {
-    if (!view || 'craft' in view) return
+    if (!view) return
+    if ('craft' in view) {
+      desktopEnvironmentReady.set(desktopEnvironmentSwitch)
+      return
+    }
     environmentBrowserReady.set(true)
     try {
       const label = composerDraftTools.completeEnvironmentPairing(view)
@@ -4313,6 +4332,21 @@ defineClientPayload({
       }
     }
     catch (error) { environmentDirectoryError.set(error.message || 'Browser storage is unavailable.') }
+  }
+
+  async function restartWithRemoteEnvironment(event) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const view = form.ownerDocument.defaultView
+    if (!view || !composerDraftTools || desktopEnvironmentPending()) return
+    const address = String(new FormData(form).get('origin') ?? '')
+    desktopEnvironmentError.set('')
+    desktopEnvironmentPending.set(true)
+    try { await composerDraftTools.switchDesktopEnvironment(view, address) }
+    catch (error) {
+      desktopEnvironmentError.set(error.message || 'Could not switch environments.')
+      desktopEnvironmentPending.set(false)
+    }
   }
 
   function addSavedEnvironment(event) {
