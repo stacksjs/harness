@@ -63,10 +63,12 @@ export function linearIssueTeam(workspace: unknown, team: unknown) {
   return { workspace: workspace.toLowerCase(), team: team.toUpperCase(), repository: workspace.toLowerCase() + '/' + team.toLowerCase() }
 }
 
+const invalidAzureDevOpsProjectCharacters = /^[@-]|^\.+$|[\p{Cc}\p{Cs}\\/:*?"<>;#$%,+=\[\]{}|]/u
+
 export function azureDevOpsIssueProject(organization: unknown, project: unknown) {
   if (typeof organization !== 'string' || !/^[a-z\d][a-z\d-]{0,49}$/iu.test(organization)
     || typeof project !== 'string' || !project || project !== project.trim() || project.length > 64
-    || /^[@-]|^\.+$|[\p{Cc}\p{Cs}\\/:*?"<>;#$%,+=\[\]{}|]/u.test(project)) return null
+    || invalidAzureDevOpsProjectCharacters.test(project)) return null
   return { organization: organization.toLowerCase(), project, repository: organization.toLowerCase() + '/' + project.toLowerCase() }
 }
 

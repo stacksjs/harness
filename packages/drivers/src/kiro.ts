@@ -177,9 +177,11 @@ function readJson(text: string): Record<string, unknown> | undefined {
   }
 }
 
-async function accountStatus(executable: string, config: DriverConfig, environment: NodeJS.ProcessEnv): Promise<
-  { status: 'ready', authentication: 'api-key' | 'native-login' } | { status: 'unauthenticated' | 'failed', message: string }
-> {
+type KiroAccountStatus =
+  | { status: 'ready', authentication: 'api-key' | 'native-login' }
+  | { status: 'unauthenticated' | 'failed', message: string }
+
+async function accountStatus(executable: string, config: DriverConfig, environment: NodeJS.ProcessEnv): Promise<KiroAccountStatus> {
   // T3 Code's Kiro status adapter reads only the first JSON line. Identity
   // Center writes a Profile block afterward. See T3CODE-LICENSE.md.
   const auth = await runQuiet(executable, ['whoami', '--format', 'json'], undefined, environment)

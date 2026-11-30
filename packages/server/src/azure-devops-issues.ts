@@ -167,7 +167,7 @@ export async function listAzureDevOpsIssues(repository: AzureDevOpsIssueReposito
       if ((scope.state === 'all' || scope.state === issue.state)
         && scope.labels.every(label => issue.labels.some(tag => tag.name.toLowerCase() === label.toLowerCase()))) rows.push(issue)
     }
-    partial ||= found !== batch.length
+    if (found !== batch.length) partial = true
   }
   return { rows, partial }
 }
