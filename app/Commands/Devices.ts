@@ -1,9 +1,11 @@
 import type { CLI } from '@stacksjs/types'
 import process from 'node:process'
+import { environmentDescriptorPath } from '@harness/contract'
 import { readLocalToken } from '@harness/server'
 import { toTerminal } from 'ts-qr-codes'
 import { dispatch } from '../Support/dispatch'
 import { boot, commandId } from '../Support/engine'
+import { ensureTailscaleHttps, tailscalePort } from '../Support/tailscale'
 
 /**
  * Pair a device, and take that pairing back.
@@ -16,15 +18,28 @@ import { boot, commandId } from '../Support/engine'
  * — which is exactly the situation a lost phone creates.
  */
 
-async function mintCode(url: string, address?: string): Promise<void> {
+async function mintCode(url: string, address?: string, httpsPort?: number): Promise<void> {
   const token = await readLocalToken()
   if (!token) {
     console.error('No local token found. Is the server running with `--remote`?')
     process.exit(1)
   }
 
+  if (httpsPort !== undefined) {
+    const local = URL.parse(url)
+    if (!local || local.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(local.hostname)
+      || local.username || local.password || local.pathname !== '/' || local.search || local.hash)
+      throw new Error('Use the local HTTP Harness address with --tailscale.')
+    const check = await fetch(local.origin + environmentDescriptorPath, {
+      headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(4000),
+    }).catch(() => null)
+    if (!check?.ok) throw new Error('The local Harness owner could not authenticate.')
+    address = await ensureTailscaleHttps(Number(local.port || 80), httpsPort)
+  }
+
   const response = await fetch(`${url}/pair/new`, {
     method: 'POST',
+    redirect: 'error',
     headers: { authorization: `Bearer ${token}`, ...(address && { 'content-type': 'application/json' }) },
     body: address ? JSON.stringify({ address }) : undefined,
   }).catch(() => null)
@@ -61,8 +76,18 @@ export default function (cli: CLI) {
     .command('harness:pair', 'Create a one-time pairing invitation for another device')
     .option('--url <url>', 'Local Harness server URL', { default: 'http://127.0.0.1:3789' })
     .option('--address <address>', 'Reachable address to include in the link and QR code')
-    .action(async (options: { url: string, address?: string }) => {
-      await mintCode(options.url.replace(/\/$/, ''), options.address)
+    .option('--tailscale', 'Publish a private Tailscale HTTPS route for the running host')
+    .option('--tailscale-serve-port <port>', 'Tailscale HTTPS port', { default: 443 })
+    .action(async (options: { url: string, address?: string, tailscale?: boolean, tailscaleServePort?: string | number }) => {
+      try {
+        if (options.tailscale && options.address) throw new Error('Choose either --tailscale or --address.')
+        const httpsPort = options.tailscale ? tailscalePort(options.tailscaleServePort) : undefined
+        await mintCode(options.url.replace(/\/$/u, ''), options.address, httpsPort)
+      }
+      catch (error) {
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exit(1)
+      }
     })
 
   cli

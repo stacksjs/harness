@@ -23,7 +23,7 @@ import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindP
 import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
 import type { EnvironmentRouteFailure } from './direct-environment'
-import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId } from './direct-environment'
+import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId, tailnetHttpsOrigin } from './direct-environment'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
@@ -2704,6 +2704,19 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
     async fetch(request, srv) {
       const url = new URL(request.url)
+      // Serve preserves Host and sets both forwarding headers over loopback.
+      // Reconstruct HTTPS only for a paired host's tailnet authority.
+      if (access && url.protocol === 'http:' && request.headers.get('x-forwarded-proto') === 'https'
+        && isLoopbackHost(srv?.requestIP(request)?.address ?? '')) {
+        const authority = request.headers.get('x-forwarded-host')
+        if (authority && authority.toLowerCase() === request.headers.get('host')?.toLowerCase()) {
+          const publicOrigin = tailnetHttpsOrigin(authority)
+          if (publicOrigin) {
+            url.host = new URL(publicOrigin).host
+            url.protocol = 'https:'
+          }
+        }
+      }
 
       if (url.pathname === desktopEnvironmentSwitchPath || url.pathname === desktopSshSwitchPath) {
         const ssh = url.pathname === desktopSshSwitchPath

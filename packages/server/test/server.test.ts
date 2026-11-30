@@ -3111,6 +3111,33 @@ describe('environment identity and device administration', () => {
     expect(readFileSync(identityPath, 'utf8')).toBe('invalid fixture identity')
   })
 
+  it('treats a Tailscale Serve proxy as HTTPS while keeping paired access scoped', async () => {
+    const databasePath = join(dir, 'tailnet.sqlite')
+    prepareDatabase(databasePath)
+    const remote = await serve({ port: 0, remote: true, databasePath, localTokenPath: join(dir, 'tailnet-token') })
+    try {
+      const base = `http://127.0.0.1:${remote.server.port}`
+      const authority = 'workstation.example.ts.net:8443'
+      const forwarded = { host: authority, 'x-forwarded-host': authority, 'x-forwarded-proto': 'https' }
+      const redeem = (headers: Record<string, string>) => fetch(base + '/pair', {
+        method: 'POST', redirect: 'manual', headers,
+        body: new URLSearchParams({ code: remote.access!.openPairing().code, name: 'Tailnet phone' }),
+      })
+      expect((await fetch(base + environmentDescriptorPath, { headers: forwarded })).status).toBe(401)
+      const paired = await redeem(forwarded)
+      expect(paired.status).toBe(303)
+      const session = paired.headers.get('set-cookie')!
+      expect(session).toContain('; Secure')
+      const headers = { ...forwarded, origin: `https://${authority}`, cookie: session.split(';')[0]! }
+      expect((await fetch(base + environmentDescriptorPath, { headers })).status).toBe(200)
+      expect((await fetch(base + '/pair/new', { method: 'POST', headers })).status).toBe(403)
+      const mismatched = await redeem({ ...forwarded, 'x-forwarded-host': 'other.example.ts.net:8443' })
+      expect(mismatched.status).toBe(303)
+      expect(mismatched.headers.get('set-cookie')).not.toContain('; Secure')
+    }
+    finally { remote.stop() }
+  })
+
   it('only switches the desktop environment from the same-origin local owner', async () => {
     const databasePath = join(dir, 'desktop-switch.sqlite')
     prepareDatabase(databasePath)

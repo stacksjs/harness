@@ -19,3 +19,8 @@ export function directOrigin(value: unknown): string | undefined {
   if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.pathname !== '/') return undefined
   return url.origin
 }
+
+export function tailnetHttpsOrigin(authority: string): string | undefined {
+  if (!/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(?::[0-9]{1,5})?$/iu.test(authority)) return
+  return directOrigin(`https://${authority}`)
+}

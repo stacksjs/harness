@@ -2,6 +2,7 @@ import type { CLI } from '@stacksjs/types'
 import process from 'node:process'
 import { localTokenPath, serve } from '@harness/server'
 import { lanAddress } from '../Support/network'
+import { ensureTailscaleHttps, tailscalePort } from '../Support/tailscale'
 
 /**
  * Boot the harness server.
@@ -44,16 +45,16 @@ export default function (cli: CLI) {
     .option('-p, --port [port]', 'Port to listen on', { default: 3789 })
     .option('--host [host]', 'Hostname to bind', { default: '127.0.0.1' })
     .option('--remote', 'Accept paired devices (phones, other machines)', { default: false })
+    .option('--tailscale-serve', 'Accept paired devices over private Tailscale HTTPS')
+    .option('--tailscale-serve-port <port>', 'Tailscale HTTPS port', { default: 443 })
     .option('--tunnel', 'Also reachable from outside this network, through a relay', { default: false })
     .option('--relay [url]', 'Relay to tunnel through', { default: '' })
-    .action(async (options: { port?: number | string, host?: string, remote?: boolean, tunnel?: boolean, relay?: string }) => {
+    .action(async (options: { port?: number | string, host?: string, remote?: boolean, tailscaleServe?: boolean, tailscaleServePort?: string | number, tunnel?: boolean, relay?: string }) => {
       const port = Number(options.port ?? 3789)
-      const remote = options.remote === true
-      // Binding loopback with --remote would authenticate connections that
-      // cannot arrive, so opening the door means opening it.
-      const hostname = options.host ?? (remote ? '0.0.0.0' : '127.0.0.1')
+      const hostname = options.host ?? (options.remote ? '0.0.0.0' : '127.0.0.1')
+      const remote = options.remote === true || options.tailscaleServe === true
 
-      const { engine, access, tunnelUrl } = await serve({
+      const { engine, access, tunnelUrl, server } = await serve({
         port,
         hostname,
         remote,
@@ -63,10 +64,21 @@ export default function (cli: CLI) {
         return process.exit(1)
       })
 
-      const shown = remote ? (lanAddress() ?? hostname) : hostname
-      console.log(`harness listening on http://${shown}:${port}`)
-      console.log(`  ws        ws://${shown}:${port}/ws`)
-      console.log(`  health    http://${shown}:${port}/health`)
+      const localPort = server.port ?? port
+      let tailnet: string | undefined
+      if (options.tailscaleServe) {
+        try {
+          tailnet = await ensureTailscaleHttps(localPort, tailscalePort(options.tailscaleServePort))
+        }
+        catch (error) {
+          console.error(`Tailscale HTTPS unavailable. ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+
+      const shown = options.remote ? (lanAddress() ?? hostname) : hostname
+      console.log(`harness listening on http://${shown}:${localPort}`)
+      console.log(`  ws        ws://${shown}:${localPort}/ws`)
+      console.log(`  health    http://${shown}:${localPort}/health`)
       console.log(`  hydrated  ${engine.current.profiles.size} profile(s), ${engine.current.sessions.size} session(s)`)
 
       if (access) {
@@ -75,7 +87,8 @@ export default function (cli: CLI) {
         console.log(`  Remote access is ON. Every connection needs a token — including this machine's.`)
         console.log(`  Local clients read one from ${localTokenPath()}`)
         console.log('')
-        console.log(`  Pair a phone:  open http://${shown}:${port}/ and enter`)
+        if (tailnet) console.log(`  Tailscale HTTPS: ${tailnet}`)
+        console.log(`  Pair a phone:  open ${tailnet ?? `http://${shown}:${localPort}`}/ and enter`)
         console.log('')
         console.log(`      ${code}`)
         console.log('')
