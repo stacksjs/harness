@@ -304,12 +304,12 @@ export function normalizePreviewElement(value: unknown): (PreviewCaptureRectangl
   return { x, y, width: Math.min(width, 1 - x), height: Math.min(height, 1 - y), label: tag + selector }
 }
 
-export async function captureBrowserPreview(
+export async function captureBrowserPreviewImage(
   pane: HTMLElement,
   tabId: number,
   capture: (rect: PreviewCaptureRectangle) => Promise<string>,
   requireUnobstructed = false,
-): Promise<File> {
+): Promise<string> {
   const frame = pane.querySelector<HTMLIFrameElement>(`iframe[data-preview-frame="${tabId}"]`)
   const viewport = pane.ownerDocument.defaultView
   const region = frame && !frame.hidden && viewport
@@ -317,8 +317,11 @@ export async function captureBrowserPreview(
     : null
   if (!region || !frame || !viewport) throw new Error('Open a visible preview before taking a capture.')
   const assertVisible = () => {
+    const current = previewCaptureRectangle(frame.getBoundingClientRect(), viewport.innerWidth, viewport.innerHeight)
+    const moved = !current || current.x !== region.x || current.y !== region.y
+      || current.width !== region.width || current.height !== region.height
     const points = [[0.02, 0.02], [0.98, 0.02], [0.5, 0.5], [0.02, 0.98], [0.98, 0.98]] as const
-    const covered = points.some(([x, y]) => pane.ownerDocument.elementFromPoint(
+    const covered = moved || frame.hidden || pane.ownerDocument.querySelector('dialog[open]') || points.some(([x, y]) => pane.ownerDocument.elementFromPoint(
       (region.x + region.width * x) * viewport.innerWidth,
       (region.y + region.height * y) * viewport.innerHeight,
     ) !== frame)
@@ -327,8 +330,18 @@ export async function captureBrowserPreview(
   if (requireUnobstructed) assertVisible()
   const png = await capture(region)
   if (requireUnobstructed) assertVisible()
-  if (typeof png !== 'string' || !png.startsWith('data:image/png;base64,'))
+  if (typeof png !== 'string' || !/^data:image\/png;base64,[\da-z+/]+={0,2}$/iu.test(png))
     throw new Error('Craft did not return a preview image.')
+  return png
+}
+
+export async function captureBrowserPreview(
+  pane: HTMLElement,
+  tabId: number,
+  capture: (rect: PreviewCaptureRectangle) => Promise<string>,
+  requireUnobstructed = false,
+): Promise<File> {
+  const png = await captureBrowserPreviewImage(pane, tabId, capture, requireUnobstructed)
   const blob = await (await fetch(png)).blob()
   return new File([blob], 'browser-preview.png', { type: 'image/png' })
 }

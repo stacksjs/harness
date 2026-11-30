@@ -5,7 +5,7 @@
       <span class="size-4 i-hugeicons-move-01" aria-hidden="true"></span>
     </button>
     <span class="flex-1 min-w-0 truncate text-xs" :text="activePreviewTab() ? previewTabLabel(activePreviewTab()) : 'Browser'"></span>
-    <button type="button" class="harness-icon-button" hidden :hidden="!previewWindowAvailable() || !activePreviewUrl()" :disabled="previewWindowPending()" :aria-pressed="previewWindowOpen()" :aria-label="previewWindowOpen() ? 'Close separate preview window' : 'Open separate preview window'" :title="previewWindowOpen() ? 'Close separate preview window' : 'Open a fresh copy in a separate window'" @click="togglePreviewWindow">
+    <button type="button" class="harness-icon-button" hidden :hidden="!previewWindowAvailable() || !activePreviewUrl()" :disabled="previewWindowPending()" :aria-pressed="previewWindowOpen()" :aria-label="previewWindowOpen() ? 'Close separate preview window' : 'Open separate preview window'" :title="previewWindowOpen() ? 'Close separate preview window' : 'Show live preview in a separate window'" @click="togglePreviewWindow">
       <span class="size-4 i-hugeicons-link-square-02" aria-hidden="true"></span>
     </button>
     <button type="button" class="px-2 min-h-9 text-xs" @click="dockBrowserPreview()">Open in panel</button>
@@ -47,7 +47,7 @@
     <button type="button" ref="previewFloatToggleBox" class="harness-icon-button" hidden :hidden="!wideWorkspace() || !browserPreviewEmbedded() || !activePreviewUrl()" aria-label="Float browser preview" title="Float browser preview" @click="floatBrowserPreview">
       <span class="size-4 i-hugeicons-panel-top" aria-hidden="true"></span>
     </button>
-    <button type="button" class="harness-icon-button" hidden :hidden="!previewWindowAvailable() || !activePreviewUrl()" :disabled="previewWindowPending()" :aria-pressed="previewWindowOpen()" :aria-label="previewWindowOpen() ? 'Close separate preview window' : 'Open separate preview window'" :title="previewWindowOpen() ? 'Close separate preview window' : 'Open a fresh copy in a separate window'" @click="togglePreviewWindow">
+    <button type="button" class="harness-icon-button" hidden :hidden="!previewWindowAvailable() || !activePreviewUrl()" :disabled="previewWindowPending()" :aria-pressed="previewWindowOpen()" :aria-label="previewWindowOpen() ? 'Close separate preview window' : 'Open separate preview window'" :title="previewWindowOpen() ? 'Close separate preview window' : 'Show live preview in a separate window'" @click="togglePreviewWindow">
       <span class="size-4 i-hugeicons-link-square-02" aria-hidden="true"></span>
     </button>
     <button type="button" class="harness-icon-button" aria-label="Close browser pane" title="Close browser" @click="closeBrowserPreview()">

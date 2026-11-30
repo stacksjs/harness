@@ -3251,7 +3251,8 @@ defineClientPayload({
   const browserPreviewTools = state(null)
   const previewWindowOpen = state(false)
   const previewWindowPending = state(false)
-  const previewWindowAvailable = derived(() => Boolean(browserPreviewTools()?.canOpenPreviewWindow(desktop()?.window)))
+  const previewWindowAvailable = derived(() => browserPreviewEmbedded() && browserPreviewCaptureAvailable()
+    && Boolean(browserPreviewTools()?.canOpenPreviewWindow(desktop()?.window)))
   let previewWindow = null
   const browserPreviewEmbedded = state(false)
   const browserPreviewCaptureAvailable = state(false)
@@ -4206,9 +4207,12 @@ defineClientPayload({
       return
     }
     const tools = browserPreviewTools()
-    const bridge = desktop()?.window
+    const platform = desktop()
+    const bridge = platform?.window
+    const pane = browserPreviewPane.current
+    const tab = activePreviewTab()
     const url = activePreviewUrl()
-    if (!url || !tools?.canOpenPreviewWindow(bridge)) return
+    if (!pane || !tab || !url || !previewWindowAvailable() || !tools?.canOpenPreviewWindow(bridge)) return
     const request = new AbortController()
     previewWindow = request
     previewWindowPending.set(true)
@@ -4220,7 +4224,9 @@ defineClientPayload({
       previewWindowPending.set(false)
     }
     try {
-      await tools.openPreviewWindow(bridge, url, previewOwnerOrigin(), request.signal, clear)
+      await tools.openPreviewWindow(bridge, url, previewOwnerOrigin(),
+        () => tools.captureBrowserPreviewImage(pane, tab.id, rect => platform.screenCapture.captureWebView(rect), true),
+        request.signal, clear)
       if (previewWindow === request) previewWindowOpen.set(true)
     }
     catch {

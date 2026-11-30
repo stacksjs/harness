@@ -61,8 +61,13 @@ describe('workspace browser addresses', () => {
       getBoundingClientRect: () => ({ left: 20, top: 20, right: 280, bottom: 200 }),
     }
     let covered = true
+    let modal = false
     const pane = {
-      ownerDocument: { defaultView: { innerWidth: 300, innerHeight: 240 }, elementFromPoint: () => covered ? null : frame },
+      ownerDocument: {
+        defaultView: { innerWidth: 300, innerHeight: 240 },
+        elementFromPoint: () => covered ? null : frame,
+        querySelector: () => modal ? {} : null,
+      },
       querySelector: () => frame,
     } as unknown as HTMLElement
     let called = false
@@ -74,6 +79,11 @@ describe('workspace browser addresses', () => {
     covered = false
     await expect(captureBrowserPreview(pane, 1, async () => {
       covered = true
+      return 'data:image/png;base64,'
+    }, true)).rejects.toThrow('Recording stopped because the preview was covered.')
+    covered = false
+    await expect(captureBrowserPreview(pane, 1, async () => {
+      modal = true
       return 'data:image/png;base64,'
     }, true)).rejects.toThrow('Recording stopped because the preview was covered.')
   })
