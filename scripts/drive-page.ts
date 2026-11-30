@@ -360,6 +360,35 @@ function importProjectFixture(workspace: string, name: string) {
   execFileSync('git', ['pull', '-q', '--no-rebase', '--ff-only', 'fixture-upstream', 'review/fixture'], { cwd: join(workspace, 'api') })
 }
 
+function writePreviewFixture(scriptPath: string, portPath: string, title: string): void {
+  writeFileSync(scriptPath, `
+import { renameSync } from 'node:fs'
+const site = Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  fetch: () => new Response(${JSON.stringify('<h1>' + title + '</h1>')}, { headers: { 'content-type': 'text/html' } }),
+})
+const path = ${JSON.stringify(portPath)}
+const temporary = path + '.pending'
+await Bun.write(temporary, String(site.port))
+renameSync(temporary, path)
+`)
+}
+
+async function previewFixtureAddress(portPath: string, owner: string): Promise<string> {
+  // The child publishes only after writing the complete port, even if Bun
+  // yields between creating and writing the temporary file.
+  const deadline = performance.now() + 15_000
+  while (!existsSync(portPath)) {
+    if (performance.now() >= deadline) throw new Error(owner + ' preview fixture did not publish a port.')
+    await Bun.sleep(50)
+  }
+  const value = readFileSync(portPath, 'utf8').trim()
+  if (!/^\d{1,5}$/u.test(value) || Number(value) < 1 || Number(value) > 65535)
+    throw new Error(owner + ' preview fixture published an invalid port.')
+  return `http://127.0.0.1:${value}/`
+}
+
 const providerPreviewScript = join(driveRoot, 'provider-preview.ts')
 const providerPreviewPort = join(driveRoot, 'provider-preview-port')
 let providerPreviewProcess: Bun.Subprocess | undefined
@@ -4731,7 +4760,7 @@ try {
 
   const ownedPreviewScript = join(driveRoot, 'terminal-preview.ts')
   const ownedPreviewPort = join(driveRoot, 'terminal-preview-port')
-  writeFileSync(ownedPreviewScript, `const site = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('<h1>Terminal development server</h1>', { headers: { 'content-type': 'text/html' } }) })\nawait Bun.write(${JSON.stringify(ownedPreviewPort)}, String(site.port))\n`)
+  writePreviewFixture(ownedPreviewScript, ownedPreviewPort, 'Terminal development server')
   await headerTerminal.click()
   await waitForTerminalLine('Harness test terminal')
   await terminalHost.focus()
@@ -4880,8 +4909,7 @@ try {
   await terminalHost.focus()
   await page.keyboard.type(`"${process.execPath}" --config=/dev/null "${ownedPreviewScript}"`)
   await page.keyboard.press('Enter')
-  for (let attempt = 0; attempt < 100 && !existsSync(ownedPreviewPort); attempt++) await Bun.sleep(50)
-  const ownedAddress = `http://127.0.0.1:${readFileSync(ownedPreviewPort, 'utf8')}/`
+  const ownedAddress = await previewFixtureAddress(ownedPreviewPort, 'Terminal')
   await previewTrigger.click()
   const newPreview = browserPane.getByRole('button', { name: 'New browser tab' })
   await newPreview.click()
@@ -4911,7 +4939,7 @@ try {
   await browserPane.getByRole('button', { name: 'Close browser pane' }).click()
   await headerTerminal.click()
 
-  writeFileSync(providerPreviewScript, `const site = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('<h1>Provider development server</h1>', { headers: { 'content-type': 'text/html' } }) })\nawait Bun.write(${JSON.stringify(providerPreviewPort)}, String(site.port))\n`)
+  writePreviewFixture(providerPreviewScript, providerPreviewPort, 'Provider development server')
   const providerThread = 'provider-preview-thread'
   const providerSession = derivedId(providerThread)
   await harness.engine.dispatch({
@@ -4926,8 +4954,7 @@ try {
   await providerComposer.press('Enter')
   await page.getByText('Started the development server.', { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
-  for (let attempt = 0; attempt < 100 && !existsSync(providerPreviewPort); attempt++) await Bun.sleep(50)
-  const providerAddress = `http://127.0.0.1:${readFileSync(providerPreviewPort, 'utf8')}/`
+  const providerAddress = await previewFixtureAddress(providerPreviewPort, 'Provider')
   await previewTrigger.click()
   const providerCard = browserPane.locator(`[data-preview-server="${providerAddress}"]`)
   await providerCard.waitFor()
