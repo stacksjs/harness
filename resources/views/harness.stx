@@ -10429,6 +10429,9 @@ defineClientPayload({
           watchThreadAttention(threadNotificationMode() !== 'off' || inAppThreadNotices())
           connection.send({ t: 'read-settings', ...(projectSettingsId ? { workspaceId: projectSettingsId } : {}) })
           void followUpActions()?.flush()
+          // Attachments that were waiting for the host go up with it, so a
+          // message queued offline keeps the files it was composed with.
+          void composerFileActions()?.retryPending()
           void refreshProjectSetup()
           void refreshProjectSettlement()
           if (termOpen()) requestAnimationFrame(showTerminalProcess)
