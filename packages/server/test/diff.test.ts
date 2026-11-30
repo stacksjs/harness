@@ -7,7 +7,7 @@ import { expandWorkspaceDiffGap, parseWorkspacePatch, revealWorkspaceDiffContext
 import { capture } from '../src/checkpoint'
 import { MAX_PATCH_BYTES, parseNumstat, parseStatus, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision } from '../src/diff'
 import type { ReviewConversation } from '../src/pull-request-conversations'
-import { placeReviewConversations, reviewLineAnchor, reviewLineSelection } from '../src/pull-request-conversations'
+import { assignReviewSplitRows, placeReviewConversations, reviewLineAnchor, reviewLineSelection } from '../src/pull-request-conversations'
 
 it('attaches review conversations to the matching side and preserves unanchored history', () => {
   const patch = [
@@ -63,6 +63,10 @@ it('marks whitespace-only replacement pairs while preserving review anchors and 
   const withRange = placeReviewConversations(patch, [{ ...comment, startLine: 2, startSide: 'after' }])
   expect(withRange.flatMap(section => section.rows).some(row => row.whitespaceOnly)).toBe(false)
   expect(sections.map(section => section.patch).join('\n')).toBe(patch)
+  assignReviewSplitRows(sections)
+  expect(rows.find(row => row.before === 3)?.splitRow).toBe(rows.find(row => row.after === 3)?.splitRow)
+  expect(sections[0]?.conversations[0]?.splitRow).toBe(rows.find(row => row.after === 3)!.splitRow! + 1)
+  expect(rows.find(row => row.kind === 'note')?.splitRow).toBe(rows.find(row => row.after === 6)!.splitRow! + 1)
   expect(reviewLineSelection(sections, 'fixture', 'fixture-R4', 'fixture-L1')).toEqual({
     first: 1, last: 7, line: 'fixture-R4', start: 'fixture-L1',
   })

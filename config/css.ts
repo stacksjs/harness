@@ -1209,7 +1209,49 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-pr-whitespace-notice] { display: none; margin-block: 6px; font-size: 12px; }
 [data-pr-files][data-ignore-whitespace="true"] [data-pr-line-row][data-pr-whitespace-only]:not([data-selected]):not(:has(:target)) { display: none; }
 [data-pr-files][data-ignore-whitespace="true"] [data-pr-file-patch]:has([data-pr-whitespace-only]:not([data-selected])) > [data-pr-whitespace-notice] { display: block; }
-[data-pr-whitespace-toggle][aria-pressed="true"] { background: var(--workspace-hover); }
+[data-pr-diff-toggle][aria-pressed="true"] { background: var(--workspace-hover); }
+[data-pr-diff-options] { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+[data-pr-layout-field] { position: relative; display: inline-flex; align-items: center; }
+[data-pr-layout-field] span { position: absolute; inset-inline-end: 7px; pointer-events: none; }
+[data-pr-layout-control] {
+  appearance: none; min-height: 32px; padding-inline: 8px 24px; background: var(--workspace-surface); color: inherit;
+  border: 1px solid var(--workspace-line); border-radius: 6px; font-size: 12px;
+}
+.dark [data-pr-layout-control] { color-scheme: dark; }
+@media (max-width: 759px) { [data-pr-layout-control] { min-height: 44px; } }
+[data-pr-file-diff-scroll] { max-width: 100%; overflow: auto; }
+[data-pr-context-copy], [data-pr-split-headings] { display: none; }
+[data-pr-files][data-diff-wrap="false"] [data-pr-patch]:not(pre) { min-width: max-content; overflow: visible; }
+[data-pr-files][data-diff-wrap="false"] :is([data-pr-line-text], [data-pr-context-copy], pre[data-pr-patch]) { white-space: pre; }
+[data-pr-files][data-diff-layout="split"] [data-pr-file-diff-grid] {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0;
+  background: var(--workspace-bg);
+}
+[data-pr-files][data-diff-layout="split"][data-diff-wrap="false"] [data-pr-file-diff-grid] {
+  grid-template-columns: repeat(2, minmax(max-content, 1fr)); width: max-content; min-width: 100%;
+}
+[data-pr-files][data-diff-layout="split"] [data-pr-split-headings] {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-columns: subgrid;
+  grid-column: 1 / -1; grid-row: 1; background: var(--workspace-navigation);
+}
+[data-pr-split-headings] span { padding: 4px 8px; font-size: 11px; }
+[data-pr-files][data-diff-layout="split"] div[data-pr-patch] { display: contents; }
+[data-pr-files][data-diff-layout="split"] [data-pr-file-diff-grid] :is([data-pr-patch-meta], [data-pr-line-row], [data-pr-conversation], pre[data-pr-patch]) {
+  grid-column: 1 / -1; grid-row: var(--pr-split-row);
+}
+[data-pr-files][data-diff-layout="split"] [data-pr-file-diff-grid] [data-pr-line-row][data-kind="deletion"] { grid-column: 1 / 2; }
+[data-pr-files][data-diff-layout="split"] [data-pr-file-diff-grid] [data-pr-line-row][data-kind="addition"] { grid-column: 2 / 3; }
+[data-pr-files][data-diff-layout="split"] [data-pr-line-row]:is([data-kind="deletion"], [data-kind="addition"]) {
+  grid-template-columns: min(12%, 4ch) minmax(0, 1fr);
+}
+[data-pr-files][data-diff-layout="split"] [data-pr-empty-line] { display: none; }
+[data-pr-files][data-diff-layout="split"] [data-pr-line-row][data-kind="context"] {
+  grid-template-columns: min(6%, 4ch) minmax(0, 1fr) min(6%, 4ch) minmax(0, 1fr);
+}
+[data-pr-files][data-diff-layout="split"] [data-pr-line-row][data-kind="context"] [data-pr-line-text] { grid-column: 2; grid-row: 1; }
+[data-pr-files][data-diff-layout="split"] [data-pr-line-row][data-kind="context"] [data-pr-line="R"] { grid-column: 3; grid-row: 1; border-inline-start: 1px solid var(--workspace-line); }
+[data-pr-files][data-diff-layout="split"] [data-pr-context-copy] { display: block; grid-column: 4; grid-row: 1; }
+[data-pr-files][data-diff-layout="split"] [data-pr-line-row][data-kind="addition"] { border-inline-start: 1px solid var(--workspace-line); }
 [data-pr-line-row] > code { padding-inline: 6px; white-space: pre-wrap; }
 [data-pr-line-row][data-kind="addition"] { background: color-mix(in srgb, var(--workspace-added-text) 10%, var(--workspace-bg)); }
 [data-pr-line-row][data-kind="deletion"] { background: color-mix(in srgb, var(--workspace-removed-text) 10%, var(--workspace-bg)); }

@@ -1,4 +1,4 @@
-<details data-pr-conversation id="{{ thread.anchor }}" @if(!thread.isResolved || thread.anchor === conversationAnchor) open@endif>
+<details data-pr-conversation id="{{ thread.anchor }}" style="--pr-split-row: {{ thread.splitRow || 'auto' }}" @if(!thread.isResolved || thread.anchor === conversationAnchor) open@endif>
   <summary>
     <span :text="threadResolved('{{ thread.anchor }}') ? 'Resolved conversation' : 'Review conversation'">@if(thread.isResolved)Resolved conversation@else Review conversation@endif</span>
     @if(showPath)<code>{{ thread.path }}</code>@endif

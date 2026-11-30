@@ -2,6 +2,7 @@ import type { WorkspaceReviewMode } from './diff'
 import type { DiffHunk, DiffLine } from './diff-patch'
 import type { NativeClipboard } from './browser-clipboard'
 import { writeClipboardText } from './browser-clipboard'
+import { splitPatchRows } from './diff-patch'
 
 export { parseWorkspacePatch } from './diff-patch'
 
@@ -119,24 +120,16 @@ function* diffRows(hunks: DiffHunk[], split: boolean, context?: VisibleContext):
     const hunk = hunks[hunkIndex]
     if (!hunk) break
     yield { id: id++, key: `hunk-${hunkIndex}`, header: hunk.header, cells: [] }
-    let index = 0
-    while (index < hunk.lines.length) {
-      const line = hunk.lines[index++]!
-      if (split && (line.kind === 'deletion' || line.kind === 'addition')) {
-        const deletions = line.kind === 'deletion' ? [line] : []
-        const additions = line.kind === 'addition' ? [line] : []
-        while (index < hunk.lines.length) {
-          const next = hunk.lines[index]!
-          if (next.kind === 'deletion') deletions.push(next)
-          else if (next.kind === 'addition') additions.push(next)
-          else break
-          index++
-        }
-        const count = Math.max(deletions.length, additions.length)
-        for (let offset = 0; offset < count; offset++)
-          yield { id: id++, key: `edit-${deletions[offset]?.before ?? ''}-${additions[offset]?.after ?? ''}`, cells: [deletions[offset] ?? null, additions[offset] ?? null] }
+    if (!split) {
+      for (const line of hunk.lines)
+        yield { id: id++, key: `line-${line.before ?? ''}-${line.after ?? ''}`, cells: [line] }
+      continue
+    }
+    for (const [before, after] of splitPatchRows(hunk.lines)) {
+      if (before?.kind === 'context') {
+        yield { id: id++, key: `line-${before.before ?? ''}-${before.after ?? ''}`, cells: [before, before] }
       }
-      else yield { id: id++, key: `line-${line.before ?? ''}-${line.after ?? ''}`, cells: split ? [line, line] : [line] }
+      else yield { id: id++, key: `edit-${before?.before ?? ''}-${after?.after ?? ''}`, cells: [before, after] }
     }
   }
 }

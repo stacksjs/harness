@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import type { GitHubWorkspaceRepository as Repository } from './github-workspace-repositories'
 import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { parsePullRequest } from './prompt-links'
-import { placeReviewConversations, readReviewCommentPage, readReviewConversations, readReviewConversationState, reviewComment, reviewCommentCursor, ReviewConversationConflict, reviewConversationAnchor, reviewLineSelection, reviewThreadId, writeReviewConversation, writeReviewReply } from './pull-request-conversations'
+import { assignReviewSplitRows, placeReviewConversations, readReviewCommentPage, readReviewConversations, readReviewConversationState, reviewComment, reviewCommentCursor, ReviewConversationConflict, reviewConversationAnchor, reviewLineSelection, reviewThreadId, writeReviewConversation, writeReviewReply } from './pull-request-conversations'
 import { deleteWorkspacePullRequestBranch } from './pull-request-delete-branch'
 import { findPullRequestThread } from './pull-request-links'
 import { availableLifecycleActions, behindBase, branchUpdateMethods, deletableSourceBranch, isMergeAction, lifecycleAction, lifecycleActions, lifecycleRevision, lifecycleTargetReached, mergeMethod, mergeMethods, readPullRequestLifecycle, takesMergeMethod, writePullRequestLifecycle } from './pull-request-lifecycle'
@@ -351,6 +351,7 @@ async function readFiles(repository: Repository, pull: Pull, page: number, signa
   const lines = files.map(file => {
     const anchor = fileAnchor(file.path)
     const sections = placeReviewConversations(file.patch, assigned.get(file) ?? [])
+    assignReviewSplitRows(sections)
     const lineSelection = sameDiff ? reviewLineSelection(sections, anchor, requestedLine, requestedStart) : null
     const firstLine = sections.find(section => section.rows.some(row => row.before || row.after))?.rows.find(row => row.before || row.after)?.position
     return { ...file, anchor, firstLine, formPath: encodeURIComponent(file.path), viewed: review?.states.get(file.path), sections, lineSelection }

@@ -1,6 +1,6 @@
 import type { DiffLine } from './diff-patch'
 import { createHash } from 'node:crypto'
-import { parseFilePatch } from './diff-patch'
+import { parseFilePatch, splitPatchRows } from './diff-patch'
 import { repositoryGitHubRequest } from './repository-pull-request'
 
 type Page<T> = { nodes?: (T | null)[], pageInfo?: { endCursor?: string, hasNextPage?: boolean, startCursor?: string, hasPreviousPage?: boolean } }
@@ -121,7 +121,7 @@ function reviewConversation(node: ThreadNode | null, address: string) {
     ...reviewCommentPage(node.comments ?? {}, state.id, address) }
 }
 
-export type ReviewConversation = NonNullable<ReturnType<typeof reviewConversation>>
+export type ReviewConversation = NonNullable<ReturnType<typeof reviewConversation>> & { splitRow?: number }
 export type ReviewPatchRow = {
   kind: 'header' | 'context' | 'addition' | 'deletion' | 'note'
   text: string
@@ -130,8 +130,9 @@ export type ReviewPatchRow = {
   before?: number
   after?: number
   whitespaceOnly?: boolean
+  splitRow?: number
 }
-export type ReviewPatchSection = { patch: string, rows: ReviewPatchRow[], conversations: ReviewConversation[] }
+export type ReviewPatchSection = { patch: string, rows: ReviewPatchRow[], conversations: ReviewConversation[], splitRawRow?: number }
 const patchPrefixes = { context: ' ', addition: '+', deletion: '-' } as const
 
 export function reviewLineAnchor(file: string, side: 'before' | 'after', line: number): string {
@@ -250,6 +251,40 @@ export function placeReviewConversations(patch: string, conversations: ReviewCon
   }
   if (pending.size) sections.push({ patch: '', rows: [], conversations: [...pending] })
   return sections
+}
+
+export function assignReviewSplitRows(sections: ReviewPatchSection[]): void {
+  const lines: ReviewPatchRow[] = []
+  const notes = new Map<ReviewPatchRow, ReviewPatchRow>()
+  const conversations = new Map<ReviewPatchRow, ReviewPatchSection>()
+  for (const section of sections) {
+    let last: ReviewPatchRow | undefined
+    for (const row of section.rows) {
+      if (row.kind === 'note' && last) notes.set(last, row)
+      else { lines.push(row); last = row }
+    }
+    if (last && section.conversations.length) conversations.set(last, section)
+  }
+
+  // The first grid row names the two sides. Original patch positions stay intact.
+  let rowNumber = 2
+  for (const pair of splitPatchRows(lines)) {
+    for (const row of pair) if (row) row.splitRow = rowNumber
+    rowNumber++
+    for (const row of pair) {
+      if (!row) continue
+      const note = notes.get(row)
+      if (note) note.splitRow = rowNumber++
+      const section = conversations.get(row)
+      if (section) for (const thread of section.conversations) thread.splitRow = rowNumber++
+    }
+  }
+
+  for (const section of sections) {
+    if (section.rows.length) continue
+    if (section.patch) section.splitRawRow = rowNumber++
+    for (const thread of section.conversations) thread.splitRow = rowNumber++
+  }
 }
 
 export async function readReviewConversations(path: string, repository: string, number: number, head: string, address: string, signal: AbortSignal, credential: string) {
