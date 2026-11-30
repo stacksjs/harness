@@ -3331,10 +3331,11 @@ defineClientPayload({
   const desktopForwardPending = state(0)
   const desktopForwardMessage = state('')
   const desktopForwardPanel = derived(() => Boolean(desktopPreviewPorts()) && (desktopForwardPreference() ?? !activePreviewUrl()))
+  const desktopForwardOpensExternally = derived(() => previewOwnerOrigin().startsWith('https://'))
   effect(() => {
     const tools = browserPreviewTools()
     if (!tools || !sessionId || previewDiscoveryAllowed || !browserPreviewOpen()
-      || !previewOwnerOrigin().startsWith('http://127.0.0.1:')) return
+      || !tools.desktopPreviewAvailable(previewOwnerOrigin())) return
     const stop = tools.watchDesktopPreviewForwards(sessionId, snapshot => {
       if (!desktopForwardPending() && JSON.stringify(desktopPreviewPorts()) !== JSON.stringify(snapshot)) desktopPreviewPorts.set(snapshot)
     })
@@ -3352,7 +3353,7 @@ defineClientPayload({
       if (!result.ok) throw new Error(body?.error || 'Could not manage the preview forward.')
       desktopPreviewPorts.set({ ...snapshot, ports: snapshot.ports.map(entry => entry.port === port ? { ...entry, url: body?.url || null } : entry) })
       desktopForwardMessage.set(method === 'POST' ? 'Port forwarded.' : 'Forward stopped.')
-      void nextTick(() => row?.querySelector(method === 'POST' ? '[data-forward-open]' : '[data-forward-start]')?.focus())
+      void nextTick(() => row?.querySelector(method === 'POST' ? '[data-forward-open]:not([hidden])' : '[data-forward-start]')?.focus())
     }
     catch (error) { desktopForwardMessage.set(error.message || 'Could not manage the preview forward.') }
     finally { desktopForwardPending.set(0) }

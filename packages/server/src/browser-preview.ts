@@ -131,12 +131,32 @@ export interface DesktopPreviewForwards {
   ports: { port: number, label: string, url: string | null }[]
 }
 
+function nativeDesktopPreviewRelay() {
+  const host = globalThis as typeof globalThis & {
+    webkit?: { messageHandlers?: { craftExternalCookieRelay?: {
+      postMessage: (request: { method: string, sessionId: number, port?: number }) => Promise<{ status: number, body: string }>
+    } } }
+  }
+  return host.webkit?.messageHandlers?.craftExternalCookieRelay
+}
+
+export function desktopPreviewAvailable(origin: string): boolean {
+  return origin.startsWith('http://127.0.0.1:') || (origin.startsWith('https://') && Boolean(nativeDesktopPreviewRelay()))
+}
+
 export async function desktopPreviewRequest(
   sessionId: number,
   method: 'GET' | 'POST' | 'DELETE',
   port?: number,
   signal?: AbortSignal,
 ): Promise<Response> {
+  const relay = nativeDesktopPreviewRelay()
+  if (relay && globalThis.location?.protocol === 'https:') {
+    signal?.throwIfAborted()
+    const result = await relay.postMessage({ method, sessionId, ...(port === undefined ? {} : { port }) })
+    signal?.throwIfAborted()
+    return new Response(result.status === 204 ? null : result.body, { status: result.status })
+  }
   const query = new URLSearchParams({ session: String(sessionId) })
   if (port !== undefined) query.set('port', String(port))
   return await fetch('/__harness/preview-forwards?' + query, {
