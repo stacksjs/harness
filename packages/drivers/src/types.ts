@@ -38,6 +38,10 @@ export type ProviderEvent =
   | { type: 'turn-complete', finalResponse?: string, tokensIn: number, tokensOut: number, costMicros: number, providerTurnId?: string, contextCompacted?: true, contextCompaction?: ProviderCompaction, contextUsage?: ProviderContextUsage, handoffDeferred?: true }
   | { type: 'error', message: string }
 
+export type BackgroundSubagentEvent = Extract<ProviderEvent, {
+  type: 'subagent-update' | 'subagent-delta' | 'tool-call-begin' | 'tool-call-end'
+}>
+
 export interface ProviderModel {
   id: string
   name: string
@@ -131,6 +135,9 @@ export interface StartTurnInput {
   readHandoffHistory?: ReadHandoffHistory
   /** Keep a native slash command at the start if structured history is unavailable. */
   deferInlineHistory?: true
+  /** Deliver late child activity while the original native conversation is still owned by this turn. */
+  onBackgroundSubagent?: (providerSessionId: string, event: BackgroundSubagentEvent) => Promise<boolean>
+  onBackgroundSubagentsSettled?: () => void
   /** Provider's own session id, when resuming rather than starting fresh. */
   providerSessionId?: string
   /** A failed resume must settle before any prompt is sent to a different conversation. */
@@ -174,6 +181,8 @@ export type ConversationRewindResult =
   | { outcome: 'unchanged' | 'uncertain', message: string }
 
 export interface ProviderInstance {
+  /** A native connection is still processing child tasks after its root result. */
+  hasBackgroundSubagents?: () => boolean
   /** Accepts structured history and can fall back to the attributed prompt. */
   acceptsHistoricalContext?: boolean
   /** Stream one turn. Ends when the provider says the turn is over. */

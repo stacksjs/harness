@@ -12,6 +12,7 @@ export { PREVIEW_THREAD_ENV } from './preview-owner'
 export { ensurePrivateDirectory, readPrivateFile, replacePrivateFile } from './private-files'
 export { driverKinds, registry, resolveDriver } from './registry'
 export type {
+  BackgroundSubagentEvent,
   CommitMessageInput,
   Driver,
   DriverConfig,

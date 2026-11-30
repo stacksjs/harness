@@ -23,6 +23,7 @@ if (output) mkdirSync(output, { recursive: true })
   db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT)')
 }
 const releaseWorker = Promise.withResolvers<void>()
+let workerDelivery: Promise<void> | undefined
 const providerSessionId = 'native-subagent-fixture'
 const task = { taskId: 'check-notes', providerSessionId, parentCallId: 'launch-notes' }
 const driver: Driver = {
@@ -30,15 +31,21 @@ const driver: Driver = {
   async probe() { return { status: 'ready' } },
   async create() {
     return {
-      async *startTurn({ text }) {
+      async *startTurn({ text, onBackgroundSubagent }) {
         yield { type: 'session-bound', providerSessionId }
         if (text === 'Have a worker check the notes.') {
           yield { type: 'subagent-update', update: { ...task, kind: 'started', title: 'Check the workspace notes' } }
           yield { type: 'tool-call-begin', parentCallId: task.parentCallId, callId: 'read-notes', toolName: 'Read', args: {} }
           yield { type: 'subagent-delta', parentCallId: task.parentCallId, text: 'Worker found two headings.\n\n```txt\n# Notes\n```' }
           yield { type: 'tool-call-end', callId: 'read-notes', ok: true }
-          await releaseWorker.promise
-          yield { type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Checked both headings.' } }
+          workerDelivery = releaseWorker.promise.then(async () => {
+            await onBackgroundSubagent?.(providerSessionId, {
+              type: 'subagent-delta', parentCallId: task.parentCallId, text: '\nThe second heading was confirmed after the parent finished.',
+            })
+            await onBackgroundSubagent?.(providerSessionId, {
+              type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Checked both headings.' },
+            })
+          })
         }
         yield { type: 'assistant-delta', text: 'The parent has finished.' }
         yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
@@ -95,8 +102,9 @@ try {
 
   await page.locator('[data-prompt]').fill('Have a worker check the notes.')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
-  await agent.getByText('Running', { exact: true }).waitFor()
   await childTool.waitFor()
+  await page.locator('[data-response]').getByText('The parent has finished.').waitFor()
+  await agent.getByText('Last reported running', { exact: true }).waitFor()
   await agent.locator('summary').click()
   await reply.waitFor()
   assert.match(await reply.textContent() ?? '', /Worker found two headings/)
@@ -113,7 +121,7 @@ try {
   await page.locator('[data-subagent-answer]').getByText('Worker found two headings.').waitFor()
   const wrap = page.getByRole('button', { name: 'Wrap lines' })
   await wrap.click()
-  assert.equal(await wrap.getAttribute('aria-pressed'), 'false')
+  await wrap.and(page.locator('[aria-pressed="false"]')).waitFor()
   if (engine.name() === 'chromium') {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin })
     await page.getByRole('button', { name: 'Copy code', exact: true }).click()
@@ -124,12 +132,11 @@ try {
   await capture('child-running', childHeading)
 
   releaseWorker.resolve()
-  const deadline = Date.now() + 20_000
-  while (host.engine.current.sessions.get(sessionId)?.turns[0]?.status !== 'complete' && Date.now() < deadline)
-    await Bun.sleep(30)
-  assert.equal(host.engine.current.sessions.get(sessionId)?.turns[0]?.status, 'complete')
+  assert.ok(workerDelivery)
+  await workerDelivery
   await page.getByRole('link', { name: 'Refresh', exact: true }).click()
   await page.locator('[data-subagent-status]').getByText('Completed', { exact: true }).waitFor()
+  await page.locator('[data-subagent-answer]').getByText('The second heading was confirmed after the parent finished.', { exact: true }).waitFor()
   await capture('child-completed', childHeading)
   await page.getByRole('link', { name: 'Parent thread', exact: true }).click()
   await page.waitForURL(url + '#turn-' + originTurn)

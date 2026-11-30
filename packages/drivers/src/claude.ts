@@ -8,10 +8,8 @@
  * already have installed, so the driver's job is to drive Claude Code, not to
  * reimplement one.
  *
- * Everything here narrows the SDK's wide message union down to the seven
- * `ProviderEvent` shapes the engine understands. Anything the union carries
- * that does not map — hook progress, plugin installs, task notifications —
- * stops at this boundary on purpose.
+ * Maps the SDK's message union to provider events. Updates from a child
+ * that outlives the root turn are delivered through the host callback.
  */
 
 import type { AccountInfo, CanUseTool, ElicitationRequest, ElicitationResult, Options, PermissionResult, PermissionUpdate, Query, query as sdkQuery, resolveSettings as sdkResolveSettings, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
@@ -133,6 +131,7 @@ export class ClaudeInstance implements ProviderInstance {
   private running: Query | null = null
   private historyAbort?: AbortController
   private activeQueue: EventQueue | null = null
+  private closeBackground?: () => void
   private pending = new Map<string, PendingPermission>()
   private readonly mcpConsents = new Map<string, { queue: EventQueue, acceptance: ElicitationResult, resolve: (result: ElicitationResult) => void }>()
   private nextRequestId = 0
@@ -335,7 +334,12 @@ export class ClaudeInstance implements ProviderInstance {
     }
   }
 
+  hasBackgroundSubagents(): boolean {
+    return this.closeBackground !== undefined
+  }
+
   private beginTurn(input: StartTurnInput, compacting: boolean): AsyncIterable<ProviderEvent> {
+    this.closeBackground?.()
     const queue = new EventQueue()
     this.activeQueue = queue
     void this.run(input, queue, compacting)
@@ -344,6 +348,23 @@ export class ClaudeInstance implements ProviderInstance {
 
   private async run(input: StartTurnInput, queue: EventQueue, compacting: boolean): Promise<void> {
     let run: Query | undefined
+    const background = !compacting ? input.onBackgroundSubagent : undefined
+    const keepInputOpen = background ? Promise.withResolvers<void>() : undefined
+    const pendingTasks = new Set<string>()
+    const parentCalls = new Set<string>()
+    const childCalls = new Map<string, string>()
+    let rootFinished = false
+    let closed = false
+    const close = () => {
+      if (closed) return
+      closed = true
+      keepInputOpen?.resolve()
+      run?.close()
+      if (this.closeBackground === close) {
+        this.closeBackground = undefined
+        input.onBackgroundSubagentsSettled?.()
+      }
+    }
     let bound = input.providerSessionId ?? null
     let announcedBinding = false
     let compacted = false
@@ -412,12 +433,40 @@ export class ClaudeInstance implements ProviderInstance {
       }
       if (queue.closed) return
       const requestedAt = Date.now()
-      const prompt = readHistory ? (async function* (): AsyncGenerator<SDKUserMessage> {
+      const prompt = readHistory || keepInputOpen ? (async function* (): AsyncGenerator<SDKUserMessage> {
         yield { type: 'user', message: { role: 'user', content: input.text }, parent_tool_use_id: null }
+        if (keepInputOpen) await keepInputOpen.promise
       })() : input.text
       run = query({ prompt, options })
       this.running = run
-      for await (const message of run as AsyncIterable<SDKMessage>) {
+      messages: for await (const message of run as AsyncIterable<SDKMessage>) {
+        if (closed) return
+        if (rootFinished) {
+          if (!background || !bound) return
+          if (!('session_id' in message)) continue
+          if (message.session_id !== bound) return
+          for (const event of translate(message)) {
+            if (event.type === 'subagent-update' && pendingTasks.has(event.update.taskId)) {
+              if (event.update.parentCallId) parentCalls.add(event.update.parentCallId)
+              if (!await background(bound, event)) return
+              if (message.type === 'system' && message.subtype === 'task_notification')
+                pendingTasks.delete(event.update.taskId)
+            }
+            else if (event.type === 'subagent-delta' && parentCalls.has(event.parentCallId)) {
+              if (!await background(bound, event)) return
+            }
+            else if (event.type === 'tool-call-begin' && event.parentCallId && parentCalls.has(event.parentCallId)) {
+              childCalls.set(event.callId, event.parentCallId)
+              if (!await background(bound, event)) return
+            }
+            else if (event.type === 'tool-call-end') {
+              const parent = childCalls.get(event.callId)
+              if (parent && parentCalls.has(parent) && !await background(bound, event)) return
+            }
+          }
+          if (pendingTasks.size === 0) return
+          continue
+        }
         if ((input.requireResume || input.resumeSessionAt) && 'session_id' in message && message.session_id !== bound) {
           const message = input.resumeSessionAt ? 'Claude Code opened a different conversation. Check the selected account before retrying the saved rewind point.'
             : 'Claude Code opened a different conversation. Send again to continue in a fresh conversation.'
@@ -454,6 +503,14 @@ export class ClaudeInstance implements ProviderInstance {
           }
         }
         for (const event of translate(message)) {
+          if (background && 'session_id' in message && message.session_id === bound) {
+            if (event.type === 'subagent-update') {
+              if (event.update.kind === 'started') pendingTasks.add(event.update.taskId)
+              if (pendingTasks.has(event.update.taskId) && event.update.parentCallId) parentCalls.add(event.update.parentCallId)
+              if (message.type === 'system' && message.subtype === 'task_notification') pendingTasks.delete(event.update.taskId)
+            }
+            else if (event.type === 'tool-call-begin' && event.parentCallId) childCalls.set(event.callId, event.parentCallId)
+          }
           if (event.type === 'turn-complete') {
             const maxTokens = occupancy && message.type === 'result' ? message.modelUsage?.[occupancy.model]?.contextWindow : undefined
             const contextUsage = occupancy ? {
@@ -464,6 +521,12 @@ export class ClaudeInstance implements ProviderInstance {
             queue.finish(!compacting ? { ...event, ...(providerTurnId ? { providerTurnId } : {}), ...(contextUsage ? { contextUsage } : {}) } : compacted
               ? { ...event, contextCompacted: true }
               : { type: 'error', message: 'Claude Code finished without confirming context compaction.' })
+            if (background && bound && pendingTasks.size) {
+              rootFinished = true
+              this.releasePending(queue)
+              this.closeBackground = close
+              continue messages
+            }
             return
           }
           if (event.type === 'error') {
@@ -483,7 +546,7 @@ export class ClaudeInstance implements ProviderInstance {
     }
     finally {
       this.releasePending(queue)
-      run?.close()
+      close()
       if (this.running === run) this.running = null
       if (this.activeQueue === queue) this.activeQueue = null
     }
@@ -493,7 +556,7 @@ export class ClaudeInstance implements ProviderInstance {
     // Interrupting when nothing runs is a no-op, not an error: the user pressed
     // stop just as the turn finished.
     const queue = this.activeQueue
-    if (!queue) return
+    if (!queue || queue.closed) return
     const run = this.running
     queue.finish()
     this.releasePending(queue)
@@ -555,6 +618,10 @@ export class ClaudeInstance implements ProviderInstance {
 
   async stop(): Promise<void> {
     this.historyAbort?.abort(new Error('The conversation history request was stopped.'))
+    if (this.closeBackground) {
+      this.closeBackground()
+      return
+    }
     const run = this.running
     await this.interrupt()
     run?.close()

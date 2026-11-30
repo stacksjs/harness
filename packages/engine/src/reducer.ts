@@ -415,6 +415,14 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
   const terminalExcerpts = 'terminalExcerpts' in command ? command.terminalExcerpts : undefined
   if (terminalExcerpts !== undefined && !validTerminalExcerpts(terminalExcerpts))
     throw new InvalidCommand('Choose valid terminal excerpts within the message limit.')
+  if ('backgroundProviderSessionId' in command && command.backgroundProviderSessionId) {
+    const session = state.sessions.get(command.sessionId)
+    const turn = session?.turns.at(-1)
+    if (!session || turn?.id !== command.turnId || turn.status !== 'complete'
+      || turn.boundProviderSessionId !== command.backgroundProviderSessionId
+      || session.providerSessionId !== command.backgroundProviderSessionId
+      || !state.workspaces.get(session.workspaceId)?.trusted) return []
+  }
   const excerptPayload = terminalExcerpts?.length ? { terminalExcerpts } : {}
   const at = envelope.at
   const commandId = envelope.id
@@ -1511,7 +1519,7 @@ export function reduce(state: HarnessState, command: Command, envelope: CommandE
       const { update } = command
       const session = state.sessions.get(command.sessionId)
       const active = session?.turns.at(-1)
-      if (!session || active?.id !== command.turnId || active.status !== 'running'
+      if (!session || active?.id !== command.turnId || (active.status !== 'running' && !command.backgroundProviderSessionId)
         || !update.taskId || !update.providerSessionId || active.boundProviderSessionId !== update.providerSessionId) return []
 
       const matches = (task: Subagent) => task.taskId === update.taskId && task.providerSessionId === update.providerSessionId

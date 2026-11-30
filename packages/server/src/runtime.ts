@@ -12,7 +12,7 @@
  */
 
 import type { ApprovalSelection, CombinedWorktreeIntent, CommandEnvelope, ComposerAttachment, DriverKind, GitBranchAttempt, HarnessEvent, InputQuestion, InputResponse, PermissionMode, RepositoryCheckpoint, SteeringOutcome } from '@harness/contract'
-import type { ChatGptCredentialStore, Driver, ProviderEvent, ProviderInstance, StartTurnInput } from '@harness/drivers'
+import type { BackgroundSubagentEvent, ChatGptCredentialStore, Driver, ProviderEvent, ProviderInstance, StartTurnInput } from '@harness/drivers'
 import type { Engine, HarnessState, SessionState } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
@@ -61,6 +61,7 @@ export interface RuntimeOptions {
    * once the whole turn ends, which defeats streaming entirely.
    */
   onEvents?: (events: HarnessEvent[]) => void
+  onBackgroundSubagentsSettled?: (sessionId: number) => void
 }
 
 interface Running {
@@ -99,12 +100,31 @@ export class ProviderRuntime {
 
   constructor(private options: RuntimeOptions) {}
 
+  hasBackgroundSubagents(sessionId?: number): boolean {
+    if (sessionId !== undefined) return this.sessions.get(sessionId)?.instance.hasBackgroundSubagents?.() === true
+    for (const running of this.sessions.values()) {
+      if (running.instance.hasBackgroundSubagents?.()) return true
+    }
+    return false
+  }
+
   private get now(): () => number {
     return this.options.now ?? (() => Date.now())
   }
 
   private envelope(command: CommandEnvelope['command']): CommandEnvelope {
     return { id: commandId('prov'), at: this.now(), command }
+  }
+
+  private recordSubagentActivity(sessionId: number, turnId: number, event: BackgroundSubagentEvent, backgroundProviderSessionId?: string): Promise<void> {
+    const source = { sessionId, turnId, ...(backgroundProviderSessionId ? { backgroundProviderSessionId } : {}) }
+    switch (event.type) {
+      case 'subagent-update': return this.emit({ ...source, type: 'thread.subagent.update', update: event.update })
+      case 'subagent-delta': return this.emit({ ...source, type: 'thread.subagent.delta', parentCallId: event.parentCallId, text: event.text })
+      case 'tool-call-begin': return this.emit({ ...source, type: 'thread.tool.call.begin', callId: event.callId,
+        toolName: event.toolName, args: event.args, ...(event.parentCallId ? { parentCallId: event.parentCallId } : {}) })
+      case 'tool-call-end': return this.emit({ ...source, type: 'thread.tool.call.end', callId: event.callId, ok: event.ok })
+    }
   }
 
   private async record(command: CommandEnvelope['command']): Promise<void> {
@@ -436,6 +456,8 @@ export class ProviderRuntime {
     running.abandoned = false
     running.interrupted = false
 
+    const rootSettled = Promise.withResolvers<boolean>()
+
     // Snapshot before the agent touches anything, so this turn can be undone.
     //
     // Awaited rather than fired off: a checkpoint taken *after* the first edit
@@ -509,6 +531,23 @@ export class ProviderRuntime {
         ...(turn.replacesTurnId === undefined ? {} : { requireInlineImages: true }),
         ...(nativeHistory ? { historicalContext: nativeHistory, ...(slashCommand ? { deferInlineHistory: true as const } : {}) } : {}),
         ...(readHandoffHistory ? { readHandoffHistory } : {}),
+        ...(driverKind === 'claude' ? {
+          onBackgroundSubagentsSettled: () => this.options.onBackgroundSubagentsSettled?.(sessionId),
+          onBackgroundSubagent: async (nativeId: string, event: BackgroundSubagentEvent) => {
+            // The SDK may report child activity while the root result is still
+            // committing. Apply it after settlement, using the same event log.
+            if (!await rootSettled.promise || this.sessions.get(sessionId) !== running || running.abandoned) return false
+            const state = this.options.engine.current
+            const current = state.sessions.get(sessionId)
+            const workspace = state.workspaces.get(workspaceId)
+            const latest = current?.turns.at(-1)
+            if (workspace?.trusted !== true || workspace.profileId !== profileId || current?.workspaceId !== workspaceId
+              || current.driverKind !== driverKind || current.providerInstanceId !== providerInstanceId
+              || latest?.id !== turnId || latest.status !== 'complete' || latest.boundProviderSessionId !== nativeId) return false
+            await this.recordSubagentActivity(sessionId, turnId, event, nativeId)
+            return true
+          },
+        } : {}),
         codexSelection: turn.codexSelection,
         ...(turn.modelSelection ? { modelSelection: turn.modelSelection } : {}),
         // The projection stores '' for "not bound yet"; the driver wants
@@ -577,33 +616,10 @@ export class ProviderRuntime {
             break
 
           case 'subagent-update':
-            await this.emit({ type: 'thread.subagent.update', sessionId, turnId, update: event.update })
-            break
-
           case 'subagent-delta':
-            await this.emit({ type: 'thread.subagent.delta', sessionId, turnId, parentCallId: event.parentCallId, text: event.text })
-            break
-
           case 'tool-call-begin':
-            await this.emit({
-              type: 'thread.tool.call.begin',
-              sessionId,
-              turnId,
-              callId: event.callId,
-              toolName: event.toolName,
-              args: event.args,
-              ...(event.parentCallId ? { parentCallId: event.parentCallId } : {}),
-            })
-            break
-
           case 'tool-call-end':
-            await this.emit({
-              type: 'thread.tool.call.end',
-              sessionId,
-              turnId,
-              callId: event.callId,
-              ok: event.ok,
-            })
+            await this.recordSubagentActivity(sessionId, turnId, event)
             break
 
           case 'approval-request': {
@@ -682,6 +698,7 @@ export class ProviderRuntime {
               ...(contextUsage ? { contextUsage } : {}),
               ...(handoffDeferred ? { handoffDeferredThroughTurnId: returning?.throughTurnId ?? 0 } : {}),
             })
+            rootSettled.resolve(true)
             break
 
           case 'error':
@@ -705,6 +722,7 @@ export class ProviderRuntime {
       })
     }
     finally {
+      rootSettled.resolve(false)
       if (running.turnId === turnId) {
         running.inputs.clear()
         running.approvals.clear()

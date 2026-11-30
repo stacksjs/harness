@@ -448,6 +448,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     },
     autoApprove: options.autoApprove,
     permissionCeiling,
+    onBackgroundSubagentsSettled(sessionId) {
+      syncSleepInhibitor()
+      scheduleIdleCompaction(sessionId)
+    },
     // Push provider output the moment it lands, so a transcript streams rather
     // than appearing all at once when the turn ends.
     onEvents(events) {
@@ -1857,7 +1861,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const turnExecutions = new Map<number, Promise<void>>()
 
   function syncSleepInhibitor(): void {
-    updateSleepInhibitor(!closing && engine.current.settings.keepAwakeWhileAgentsWork, turnExecutions.size > 0)
+    updateSleepInhibitor(!closing && engine.current.settings.keepAwakeWhileAgentsWork,
+      turnExecutions.size > 0 || runtime.hasBackgroundSubagents())
   }
   const compactTimers = new Map<number, ReturnType<typeof setTimeout>>()
 
@@ -1868,7 +1873,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
   function scheduleIdleCompaction(sessionId: number): void {
     cancelIdleCompaction(sessionId)
-    if (closing) return
+    if (closing || runtime.hasBackgroundSubagents(sessionId)) return
     const session = engine.current.sessions.get(sessionId)
     if (!session || !engine.current.workspaces.get(session.workspaceId)?.trusted
       || effectiveClaudeCompaction(engine.current, session).idleCompaction !== 'beforeCacheExpires') return
@@ -1879,7 +1884,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     const startsAt = eligible.startsAt
     const timer = setTimeout(() => {
       compactTimers.delete(sessionId)
-      if (closing) return
+      if (closing || runtime.hasBackgroundSubagents(sessionId)) return
       const at = Date.now()
       if (at < startsAt) {
         scheduleIdleCompaction(sessionId)

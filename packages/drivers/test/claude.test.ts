@@ -263,6 +263,66 @@ it('verifies Claude rewind and restart continuation in the selected account', as
   finally { await rm(root, { recursive: true, force: true }) }
 }, 60_000)
 
+it('ends the foreground turn while Claude continues to report a tracked child', async () => {
+  const release = Promise.withResolvers<void>()
+  const childClosed = Promise.withResolvers<void>()
+  const task = { type: 'system', task_id: 'task-1', session_id: 'sess_abc', tool_use_id: 'launch-worker' }
+  const instance = new ClaudeInstance({ workspacePath: tmpdir() }, ({ prompt }) => {
+    expect(typeof prompt).not.toBe('string')
+    return {
+      async *[Symbol.asyncIterator]() {
+        const input = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]()
+        expect(await input.next()).toMatchObject({ value: { message: { content: 'Start a worker' } } })
+        const inputClosed = input.next()
+        yield { ...task, subtype: 'task_started', task_type: 'local_agent', description: 'Check notes' }
+        yield streamDelta('Root finished')
+        yield successResult(0)
+        await release.promise
+        yield { ...assistantWithToolUse('read-notes', 'Read', {}), parent_tool_use_id: 'launch-worker' }
+        yield { ...toolResult('read-notes', false), parent_tool_use_id: 'launch-worker' }
+        yield {
+          type: 'assistant', session_id: 'sess_abc', parent_tool_use_id: 'launch-worker',
+          message: { content: [{ type: 'text', text: 'Worker finished after the root' }] },
+        }
+        yield { ...task, subtype: 'task_notification', status: 'completed', summary: 'Notes checked' }
+        void inputClosed
+      },
+      close() { childClosed.resolve() },
+    } as unknown as Query
+  })
+  const late: Array<{ nativeId: string, event: unknown }> = []
+  let settled = 0
+  try {
+    const foreground = []
+    for await (const event of instance.startTurn({
+      text: 'Start a worker',
+      onBackgroundSubagentsSettled() { settled++ },
+      async onBackgroundSubagent(nativeId, event) {
+        late.push({ nativeId, event })
+        return true
+      },
+    })) foreground.push(event)
+    expect(foreground.map(event => event.type)).toEqual(['session-bound', 'subagent-update', 'assistant-delta', 'turn-complete'])
+    expect(late).toEqual([])
+    expect(instance.hasBackgroundSubagents()).toBe(true)
+    expect(settled).toBe(0)
+    release.resolve()
+    await childClosed.promise
+    expect(instance.hasBackgroundSubagents()).toBe(false)
+    expect(settled).toBe(1)
+    expect(late).toMatchObject([
+      { nativeId: 'sess_abc', event: { type: 'tool-call-begin', callId: 'read-notes', parentCallId: 'launch-worker' } },
+      { nativeId: 'sess_abc', event: { type: 'tool-call-end', callId: 'read-notes', ok: true } },
+      { nativeId: 'sess_abc', event: { type: 'subagent-delta', text: 'Worker finished after the root\n\n' } },
+      { nativeId: 'sess_abc', event: { type: 'subagent-update', update: { status: 'completed' } } },
+    ])
+  }
+  finally {
+    release.resolve()
+    await instance.stop()
+  }
+}, 30_000)
+
 describe('Claude driver — translating the SDK stream', () => {
   it('turns a text delta into an assistant delta', () => {
     expect(translate(streamDelta('Hello'))).toEqual([{ type: 'assistant-delta', text: 'Hello' }])

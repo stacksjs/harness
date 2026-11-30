@@ -297,6 +297,57 @@ it('replays Claude subagent status and keeps child replies out of the parent tra
   finally { process.chdir(previousCwd) }
 }, 120_000)
 
+it('persists late child activity after the root result and rejects it after the next turn', async () => {
+  const databasePath = join(dir, 'test.sqlite')
+  const task = { taskId: 'background-worker', providerSessionId: 'claude-background-fixture' }
+  let report: StartTurnInput['onBackgroundSubagent']
+  const driver: Driver = {
+    kind: 'claude',
+    async probe() { return { status: 'ready' } },
+    async create() {
+      return {
+        async *startTurn(input) {
+          yield { type: 'session-bound', providerSessionId: task.providerSessionId }
+          if (input.text === 'Launch worker') {
+            report = input.onBackgroundSubagent
+            yield { type: 'subagent-update', update: { ...task, kind: 'started', parentCallId: 'launch', title: 'Read notes' } }
+          }
+          yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+        },
+        async respondApproval() {},
+        async interrupt() {},
+        async stop() {},
+      }
+    },
+  }
+  harness = await serve({ port: 0, databasePath, resolveDriver: () => driver })
+  const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+  try {
+    const { sessionId } = await bootstrap(client)
+    const send = (id: string, text: string) => client.send({ t: 'dispatch', envelope: {
+      id, at: 5, command: { type: 'session.turn.start', sessionId, text },
+    } })
+    send('start-background', 'Launch worker')
+    const root = await client.waitFor('turn.completed', 25_000)
+    expect(root).toBeTruthy()
+    expect(report).toBeDefined()
+    expect(await report?.('wrong-native-session', { type: 'subagent-delta', parentCallId: 'launch', text: 'Foreign reply' })).toBe(false)
+    expect(await report?.(task.providerSessionId, { type: 'subagent-delta', parentCallId: 'launch', text: 'Late child reply' })).toBe(true)
+    expect(await report?.(task.providerSessionId, {
+      type: 'subagent-update', update: { ...task, kind: 'changed', status: 'completed', summary: 'Read after root' },
+    })).toBe(true)
+    expect(await client.waitFor('subagent.delta', 25_000)).toMatchObject({ turnId: root.turnId, text: 'Late child reply' })
+    expect(await client.waitFor('subagent.updated', 25_000, p => p.subagent.status === 'completed')).toMatchObject({ turnId: root.turnId })
+
+    send('another-foreground', 'New prompt')
+    expect(await client.waitFor('turn.completed', 25_000, p => p.turnId !== root.turnId)).toBeTruthy()
+    expect(await report?.(task.providerSessionId, { type: 'subagent-delta', parentCallId: 'launch', text: 'Stale child reply' })).toBe(false)
+    expect(harness.engine.current.sessions.get(sessionId)?.turns[0]?.subagentReplies)
+      .toEqual([{ parentCallId: 'launch', text: 'Late child reply' }])
+  }
+  finally { client.close() }
+}, 120_000)
+
 describe('thread permission policy', () => {
   it('snapshots project defaults, resumes with a changed mode and reapplies a lower host ceiling', async () => {
     const databasePath = join(dir, 'test.sqlite')
