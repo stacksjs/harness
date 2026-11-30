@@ -13,6 +13,7 @@
  * defaults to playwright's cached build; point PLAYWRIGHT_CHROMIUM elsewhere
  * if yours lives somewhere else.
  */
+import type { Locator } from 'playwright-core'
 import type { ConversationRewindInput, Driver, ForkInput, ProviderEvent, ProviderInstance, StartTurnInput } from '../packages/drivers/src/types'
 import { fixtureGitRepository, fixturePullRequest, serveFixtureGit } from '../packages/server/test/fixtures/git-http'
 import { fixtureGitHubCli } from '../packages/server/test/fixtures/github-cli'
@@ -5591,6 +5592,16 @@ const rewindDialog = page.getByRole('alertdialog', { name: 'Edit from here?' })
 const cancelEdit = rewindDialog.getByRole('button', { name: 'Cancel' })
 const confirmEdit = rewindDialog.getByRole('button', { name: 'Revert and keep changes' })
 const revertConversationFiles = rewindDialog.locator('[data-rewind-with-files]')
+
+async function confirmRewind(button: Locator): Promise<void> {
+  // The settled event reloads the same URL. Observe the new document before
+  // polling for the hydrated draft, especially in WebKit on a slow host.
+  await Promise.all([
+    page.waitForEvent('framenavigated', { predicate: frame => frame === page.mainFrame(), timeout: 60_000 }),
+    button.click(),
+  ])
+}
+
 await editEarlier.click()
 await cancelEdit.waitFor()
 check('project-folder conversations cannot restore files from this dialog', await revertConversationFiles.isDisabled())
@@ -5609,7 +5620,7 @@ check('Escape keeps every turn and returns focus to the selected prompt action',
   && !fixtureCodexRewinds.length && await editEarlier.evaluate(el => el === el.ownerDocument.activeElement))
 await editEarlier.click()
 const workingFileBeforeConversationRewind = readFileSync(join(apiCheckout, 'shared.txt'), 'utf8')
-await confirmEdit.click()
+await confirmRewind(confirmEdit)
 const restoredText = 'Rewind fixture: Keep this draft.\n\nRewind fixture: Edit the review notes.'
 await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>('[data-prompt]')?.value === text, restoredText)
 check('rewind removes the selected and later turns and retains workspace edits', await rewindMessage(1).isVisible()
@@ -5668,7 +5679,7 @@ for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180
 const deletedCheckout = worktrees.find(checkout => checkout.key === 'packages/web')
 if (!deletedCheckout || !deletedCheckout.path.startsWith(realpathSync(driveRoot) + sep)) throw new Error('Could not identify the fixture worktree')
 rmSync(deletedCheckout.path, { recursive: true })
-await revertConversationFiles.click()
+await confirmRewind(revertConversationFiles)
 await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-prompt]')?.value === 'Rewind worktree fixture: Rewrite these notes.')
 check('combined rewind recreates the missing checkout, restores both working trees, and keeps their branches and source files', worktrees.length === 2
   && worktrees.every((checkout, i) => readFileSync(join(checkout.path, 'shared.txt'), 'utf8') === 'Worktree fixture turn 1\n'
@@ -5726,7 +5737,7 @@ for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180
     && bounds.x >= 0 && bounds.x + bounds.width <= width + 1 && bounds.y >= 0 && bounds.y + bounds.height <= height + 1))
   await capture(`claude-rewind-confirm-${width}x${height}`)
 }
-await confirmEdit.click()
+await confirmRewind(confirmEdit)
 const pinnedDraft = 'Claude rewind fixture: Keep these notes.\n\nClaude rewind fixture: Revise this explanation.'
 await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>('[data-prompt]')?.value === text, pinnedDraft)
 check('Claude rewind returns the selected prompt and keeps only the earlier exchange', await rewindMessage(1).isVisible()
@@ -5741,7 +5752,7 @@ check('Claude sends the edited prompt with the retained native assistant cursor'
   && claudeRewindTurns.at(-1)?.providerSessionId === 'fixture-claude-rewind-1'
   && claudeRewindTurns.at(-1)?.resumeSessionAt === 'claude-assistant-1')
 await rewindMessage(1).locator('[data-edit-earlier-prompt]').click()
-await confirmEdit.click()
+await confirmRewind(confirmEdit)
 await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-prompt]')?.value === 'Claude rewind fixture: Keep this response.')
 await page.locator('[data-send]').click()
 await rewindMessage(5).locator('[data-edit-earlier-prompt]').waitFor()
@@ -5781,7 +5792,7 @@ for (const [width, height] of workspaceViewports) {
 }
 await page.keyboard.press('Escape')
 await originalRewind.click()
-await page.getByRole('button', { name: 'Revert and keep changes', exact: true }).click()
+await confirmRewind(confirmEdit)
 await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-prompt]')?.value === 'Claude rewind fixture: Before compaction.')
 check('rewinding across a compaction returns the original prompt and removes the later timeline',
   await compactRewindTurn(2).count() === 0 && await compactRewindTurn(3).count() === 0)
