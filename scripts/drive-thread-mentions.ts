@@ -280,6 +280,44 @@ try {
     await query.press('Escape')
     await search.waitFor({ state: 'hidden' })
   }
+  const rankingPath = join(root, 'Search ranking project')
+  mkdirSync(rankingPath)
+  const rankingProfile = await seed('ranking-profile', { type: 'profile.create', name: 'Search ranking fixture' })
+  const rankingWorkspace = await seed('ranking-workspace', { type: 'workspace.add', profileId: rankingProfile, path: rankingPath })
+  await seed('ranking-trust', { type: 'workspace.trust', workspaceId: rankingWorkspace, trusted: true })
+  const stronger = await seed('ranking-stronger', { type: 'session.create', workspaceId: rankingWorkspace, driverKind: 'codex' })
+  const weaker = await seed('ranking-weaker', { type: 'session.create', workspaceId: rankingWorkspace, driverKind: 'codex' })
+  await seed('ranking-stronger-title', { type: 'session.organize', sessionId: stronger, action: 'rename', title: 'Build notes' })
+  await seed('ranking-weaker-title', { type: 'session.organize', sessionId: weaker, action: 'rename', title: 'Build request' })
+  let wholeWordTurn = 0
+  for (const [id, key, text] of [
+    [stronger, 'rust-whole', 'Investigate Rust performance'],
+    [stronger, 'rust-later', 'We trust the measurements'],
+    [weaker, 'rust-substring', 'We trust the build'],
+  ] as const) {
+    await seed(key, { type: 'session.turn.start', sessionId: id, text })
+    const turnId = host.engine.current.sessions.get(id)!.turns.at(-1)!.id
+    if (key === 'rust-whole') wholeWordTurn = turnId
+    await host.runtime.runTurn(id, turnId, text)
+  }
+  assert.ok(wholeWordTurn)
+  await page.goto(base + '/s/' + weaker)
+  await page.waitForFunction(() => document.documentElement.dataset.harnessKeyboard === 'ready')
+  await page.keyboard.press('Control+k')
+  await query.fill('rust')
+  const rustResults = search.getByRole('group', { name: 'In messages' }).getByRole('option')
+  await rustResults.nth(1).waitFor()
+  assert.equal(await rustResults.count(), 2)
+  assert.ok((await rustResults.nth(0).innerText()).includes('Investigate Rust performance'))
+  assert.ok((await rustResults.nth(1).innerText()).includes('We trust the build'))
+  assert.deepEqual(await rustResults.locator('mark').allTextContents(), ['Rust', 'rust'])
+  for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [820, 1180], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height })
+    if (output) await page.screenshot({ path: join(output, `message-search-ranking-${width}x${height}.png`), animations: 'disabled' })
+  }
+  await query.press('Enter')
+  await page.waitForURL(base + '/s/' + stronger + '#turn-' + wholeWordTurn)
+  assert.equal(await page.locator('#turn-' + wholeWordTurn).getByText('Investigate Rust performance', { exact: true }).isVisible(), true)
   host.stop()
   host = await startHost()
   const restartedBase = 'http://127.0.0.1:' + host.server.port

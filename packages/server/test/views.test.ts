@@ -274,6 +274,50 @@ describe('thread search', () => {
     })
   })
 
+  it('ranks whole message words above prefixes and picks the strongest matching turn', () => {
+    const state = stateWith()
+    state.sessions.clear()
+    state.sessions.set(100, session({ navigation: { title: 'Compiler review' }, turns: [
+      turn({ id: 1, prompt: 'Investigate Rust performance' }),
+      turn({ id: 2, response: 'We trust the measurements, and the new compiler is rusty.' }),
+    ] }))
+    state.sessions.set(101, session({ id: 101, navigation: { title: 'Weekly notes' }, lastActivityAt: 100, turns: [
+      turn({ id: 3, response: 'We trust the build' }),
+    ] }))
+    state.sessions.set(102, session({ id: 102, navigation: { title: 'Platform updates' }, turns: [
+      turn({ id: 4, response: 'Rust is ready' }),
+      turn({ id: 5, response: 'Review the Rust release' }),
+    ] }))
+    state.sessions.set(103, session({ id: 103, navigation: { title: 'Signature check' }, turns: [
+      turn({ id: 6, response: 'Inspect drafts and hash 7cafe52bb8' }),
+    ] }))
+    expect(searchThreads(state, 1, 'rust', undefined, 1_000_000_000).map(({ id, turnId }) => [id, turnId]))
+      .toEqual([[102, 5], [100, 1], [101, 3]])
+    expect(searchThreads(state, 1, 'fts')).toEqual([])
+    expect(searchThreads(state, 1, 'cafe')).toEqual([])
+    expect(searchThreads(state, 1, '7cafe')[0]?.turnId).toBe(6)
+  })
+
+  it('prefers a phrase and favors the user’s message when matches have equal quality', () => {
+    const state = stateWith()
+    state.sessions.clear()
+    state.sessions.set(100, session({ navigation: { title: 'Build checklist' }, turns: [
+      turn({ id: 1, prompt: 'Inspect the signed manifest before rollout' }),
+      turn({ id: 2, response: 'The signed manifest is ready' }),
+    ] }))
+    state.sessions.set(101, session({ id: 101, navigation: { title: 'Environment review' }, turns: [
+      turn({ id: 3, response: 'The manifest was signed this morning' }),
+      turn({ id: 4, response: 'Check whether the manifest was signed yesterday' }),
+    ] }))
+    state.sessions.set(102, session({ id: 102, navigation: { title: 'Draft record' }, turns: [
+      turn({ id: 5, response: 'See [the report](https://fixture.invalid/signed-manifest)' }),
+    ] }))
+    const results = searchThreads(state, 1, 'signed manifest')
+    expect(results.map(({ id, turnId }) => [id, turnId])).toEqual([[100, 1], [101, 4]])
+    expect(results[0]?.detail?.label).toBe('You')
+    expect(searchThreads(state, 1, 'the report')[0]?.excerpt).toBe('See the report')
+  })
+
   it('matches search punctuation literally and requires longer words for message search', () => {
     const state = stateWith()
     state.sessions.set(100, session({ turns: [turn({ response: 'Literal [api] notes, 字形' })] }))

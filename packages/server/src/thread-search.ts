@@ -6,7 +6,7 @@ import { assistantPromptText, samePullRequestIdentity, threadDisplayTitle } from
 import { basename } from 'node:path'
 import { parsePullRequest } from './prompt-links'
 import { THREAD_SEARCH_PICK_WINDOW_MS, threadSearchDecay } from './thread-search-history'
-import { foldSearchQuery, matchSearchFields } from './thread-search-quality'
+import { foldSearchQuery, matchSearchFields, MESSAGE_PREFIX, prepareMessageMatcher } from './thread-search-quality'
 
 interface SearchPart { text: string, matched?: true }
 
@@ -110,22 +110,52 @@ function metadataParts(text: string, ranges: ReadonlyArray<{ start: number, end:
   return searchParts(text, ranges.map(({ start, end }) => [start, end]), removed)
 }
 
-function messageExcerpt(text: string, patterns: RegExp[]): string | undefined {
-  const folded = foldSearchText(text)
-  if (!patterns.every(pattern => pattern.test(folded))) return undefined
-
-  const first = patterns[0]!.exec(folded)!
-  let offset = first.index
-  let matchEnd = offset + first[0].length
-  if (folded.length !== text.length) {
-    const removed: Array<[number, number]> = []
-    foldSearchText(text, removed)
-    offset = originalSearchOffset(offset, removed)
-    matchEnd = originalSearchOffset(matchEnd, removed)
-  }
+function messageExcerpt(text: string, matchOffset: number, longestTerm: number): string {
+  const removed: Array<[number, number]> = []
+  foldSearchText(text, removed)
+  const offset = originalSearchOffset(matchOffset, removed)
+  const matchEnd = originalSearchOffset(matchOffset + longestTerm, removed)
   const start = Math.max(0, offset - 36)
   const end = Math.min(text.length, Math.max(offset + 100, matchEnd))
   return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ')}${end < text.length ? '…' : ''}`
+}
+
+interface ThreadMessageMatch {
+  text: string
+  turnId: number
+  label: 'You' | 'Agent'
+  quality: number
+  offset: number
+  hits: number
+}
+
+const markdownMessageLink = /!?\[([^\]\n]*)\]\([^)\s]*\)/g
+
+function bestThreadMessage(session: SessionState, match: NonNullable<ReturnType<typeof prepareMessageMatcher>>) {
+  let best: ThreadMessageMatch | undefined
+  for (let index = session.turns.length - 1; index >= 0; index--) {
+    const turn = session.turns[index]!
+    const prompt = assistantPromptText(turn.prompt)
+    const messages = [
+      { value: prompt, label: turn.role === 'user' ? 'You' : 'Agent' },
+      { value: turn.response, label: 'Agent' },
+    ] as const
+    for (const { value, label } of messages) {
+      if (!value) continue
+      const text = value.replace(markdownMessageLink, '$1')
+      const hit = match(foldSearchText(text))
+      if (!hit || (best && hit.quality < best.quality)) continue
+      if (!best || hit.quality > best.quality) {
+        best = { text, turnId: turn.id, label, ...hit, hits: 1 }
+      }
+      else {
+        const hits = best.hits + 1
+        if (label === 'You' && best.label === 'Agent') best = { text, turnId: turn.id, label, ...hit, hits }
+        else best.hits = hits
+      }
+    }
+  }
+  return best
 }
 
 export function threadTitle(session: SessionState): string {
@@ -212,7 +242,7 @@ export function searchThreads(
     && (!pullRepository || pull.repository.toLowerCase() === pullRepository)
   const patterns = terms.map(term => new RegExp(RegExp.escape(term), 'iu'))
   const metadataQuery = foldSearchQuery(terms.join(' '))
-  const matchMessages = terms.some(term => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2}|[\p{L}\p{N}]{3}/u.test(term))
+  const matchMessage = prepareMessageMatcher(terms)
   const pullRequests: ThreadSearchMatch[] = []
 
   const pickQuery = threadSearchPickQuery(subject)
@@ -298,21 +328,32 @@ export function searchThreads(
     }
   }
 
-  if (!matchMessages || (!palette && results.length >= RESULT_LIMIT)) return results
-  const resultLimit = palette ? results.length + PALETTE_MESSAGE_LIMIT : RESULT_LIMIT
+  if (!matchMessage || (!palette && results.length >= RESULT_LIMIT)) return results
+  const remaining = palette ? PALETTE_MESSAGE_LIMIT : RESULT_LIMIT - results.length
   const titleMatches = new Set(ranked.map(({ thread }) => thread.id))
-  for (const { session, thread } of metadata) {
+  const messageMatches = []
+  for (const { session, thread, rank } of metadata) {
     if (titleMatches.has(thread.id)) continue
-    for (let index = session.turns.length - 1; index >= 0; index--) {
-      const turn = session.turns[index]!
-      const prompt = messageExcerpt(assistantPromptText(turn.prompt), patterns)
-      const excerpt = prompt ?? messageExcerpt(turn.response, patterns)
-      if (excerpt === undefined) continue
-      const detail = searchDetail(excerpt, patterns, prompt !== undefined && turn.role === 'user' ? 'You' : 'Agent')
-      results.push({ ...thread, excerpt, detail, turnId: turn.id })
-      break
-    }
-    if (results.length >= resultLimit) break
+    const hit = bestThreadMessage(session, matchMessage)
+    if (!hit) continue
+    messageMatches.push({
+      thread,
+      hit,
+      pickedAt: Math.max(rank.exact, rank.prefix),
+      score: (1 + Math.log2(1 + hit.hits)) * rank.score,
+      activity: session.lastActivityAt ?? 0,
+    })
+  }
+  messageMatches.sort((left, right) =>
+    Number(right.hit.quality >= MESSAGE_PREFIX) - Number(left.hit.quality >= MESSAGE_PREFIX)
+    || right.pickedAt - left.pickedAt
+    || right.hit.quality - left.hit.quality
+    || right.score - left.score
+    || right.activity - left.activity)
+  const longestTerm = Math.max(...terms.map(term => term.length))
+  for (const { thread, hit } of messageMatches.slice(0, remaining)) {
+    const excerpt = messageExcerpt(hit.text, hit.offset, longestTerm)
+    results.push({ ...thread, excerpt, detail: searchDetail(excerpt, patterns, hit.label), turnId: hit.turnId })
   }
   return results
 }
