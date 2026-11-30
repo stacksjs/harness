@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewInkPath, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewElement, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewEmbeddedPoint, previewInkPath, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -76,6 +76,18 @@ describe('workspace browser addresses', () => {
       covered = true
       return 'data:image/png;base64,'
     }, true)).rejects.toThrow('Recording stopped because the preview was covered.')
+  })
+
+  it('maps a keyboard target through the displayed viewport and clips returned element bounds', () => {
+    const frame = {
+      ownerDocument: { defaultView: { innerWidth: 1000, innerHeight: 800 } },
+      getBoundingClientRect: () => ({ left: 500, top: 200, width: 400, height: 200 }),
+    } as unknown as HTMLElement
+    expect(previewEmbeddedPoint(frame, 0.5, 0.25)).toEqual({ x: 0.7, y: 0.3125 })
+    expect(normalizePreviewElement({ tag: 'button', id: 'example', x: 0.75, y: 0.5, width: 0.5, height: 0.25 }))
+      .toEqual({ label: 'button#example', x: 0.75, y: 0.5, width: 0.25, height: 0.25 })
+    expect(normalizePreviewElement({ tag: 'span', id: '<invalid>', x: 0, y: 0, width: 1, height: 1 })?.label).toBe('span')
+    expect(normalizePreviewElement({ tag: 'button', x: 0, y: Number.NaN, width: 1, height: 1 })).toBeNull()
   })
 
   it('lays out annotation paths relative to the captured pixels', () => {

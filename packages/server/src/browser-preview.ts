@@ -220,6 +220,25 @@ export function previewCaptureRectangle(rect: Pick<DOMRectReadOnly, 'left' | 'ri
   return { x: left / width, y: top / height, width: (right - left) / width, height: (bottom - top) / height }
 }
 
+export function previewEmbeddedPoint(element: HTMLElement, x: number, y: number): PreviewPoint | null {
+  const viewport = element.ownerDocument.defaultView
+  if (!viewport || !viewport.innerWidth || !viewport.innerHeight) return null
+  const box = element.getBoundingClientRect()
+  return { x: (box.left + x * box.width) / viewport.innerWidth, y: (box.top + y * box.height) / viewport.innerHeight }
+}
+
+export function normalizePreviewElement(value: unknown): (PreviewCaptureRectangle & { label: string }) | null {
+  if (!value || typeof value !== 'object') return null
+  const entry = value as Record<string, unknown>
+  const { x, y, width, height, tag, id } = entry
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number' || typeof height !== 'number'
+    || ![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || x >= 1 || y >= 1 || width <= 0 || height <= 0
+    || typeof tag !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/iu.test(tag)) return null
+
+  const selector = typeof id === 'string' && /^[a-z_][a-z0-9_-]{0,79}$/iu.test(id) ? `#${id}` : ''
+  return { x, y, width: Math.min(width, 1 - x), height: Math.min(height, 1 - y), label: tag + selector }
+}
+
 export async function captureBrowserPreview(
   pane: HTMLElement,
   tabId: number,

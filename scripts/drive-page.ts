@@ -4735,6 +4735,10 @@ try {
         document.documentElement.dataset.recordingFixtureFrames = String(frame)
         context.fillRect(0, 0, canvas.width, canvas.height)
         return canvas.toDataURL('image/png')
+      }, pickEmbeddedElement: async ({ x, y }: { x: number, y: number }) => {
+        if (document.elementFromPoint(x * innerWidth, y * innerHeight)?.tagName !== 'IFRAME')
+          throw new Error('The preview element overlay was still covering the frame.')
+        return { tag: 'button', id: 'fixture-action', x: 0.25, y: 0.25, width: 0.5, height: 0.25 }
       } } } })
     })
     await recordingPage.goto(new URL(ledgerPath, baseUrl).href)
@@ -4775,6 +4779,14 @@ try {
     check('a screenshot annotation adds its marked image and note to the draft',
       (await annotationUpload).ok() && (await recordingPage.getByRole('textbox', { name: 'Message', exact: true }).inputValue()).includes('Preview note: Review the annotated preview.'))
     await removeAnnotation.click()
+    await pane.getByRole('button', { name: 'Pick preview element', exact: true }).click()
+    await pane.getByRole('button', { name: 'Choose preview element', exact: true }).press('Enter')
+    await annotation.getByText('Selected button#fixture-action', { exact: true }).waitFor()
+    check('element selection highlights the native selection in captured-image coordinates',
+      (await annotation.getByRole('spinbutton', { name: 'Left', exact: true }).inputValue()) === '80'
+      && (await annotation.getByRole('spinbutton', { name: 'Width', exact: true }).inputValue()) === '160')
+    await capture('workspace-browser-element-pick', recordingPage)
+    await annotation.getByRole('button', { name: 'Cancel', exact: true }).click()
   }
   finally {
     await recordingPage.close()
