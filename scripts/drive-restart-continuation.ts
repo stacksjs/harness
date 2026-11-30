@@ -84,6 +84,18 @@ try {
     }
   }
 
+  const ordinaryId = derivedId('ordinary-thread')
+  await dispatch('ordinary-thread', { type: 'session.create', workspaceId, driverKind: 'claude' })
+  await page.goto(base() + '/s/' + ordinaryId, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-composer][data-session-online="true"]').waitFor()
+  await page.locator('[data-prompt]').fill('An ordinary prompt stays in one place.')
+  await page.locator('[data-send]').click()
+  const ordinaryTurn = page.locator('[data-turn]')
+  await ordinaryTurn.getByText('An ordinary prompt stays in one place.', { exact: true }).waitFor()
+  assert.equal(await ordinaryTurn.locator('[data-restart-continuation]').count(), 0)
+  await waitFor(() => host.engine.current.sessions.get(ordinaryId)?.turns.at(-1)?.status === 'complete', 'ordinary turn completed')
+  requests.length = 0
+
   const preference = page.getByRole('checkbox', { name: 'Continue threads after restarts', exact: true })
   const projectPreference = page.getByLabel('Continue threads after restarts', { exact: true }).and(page.locator('select'))
   await page.goto(settings('maintenance'), { waitUntil: 'domcontentloaded' })
@@ -129,7 +141,9 @@ try {
   assert.equal(host.engine.current.sessions.get(sessionId)?.followUps.held, true)
   const continuation = page.locator('[data-restart-continuation]:visible')
   await continuation.locator('summary').click()
-  await continuation.getByText('The Harness host restarted', { exact: false }).waitFor()
+  const recoveryPrompt = page.locator('[data-turn]').getByText('The Harness host restarted', { exact: false })
+  await recoveryPrompt.waitFor()
+  assert.equal(await recoveryPrompt.count(), 1)
   await continuation.locator('summary').click()
   assert.equal(await continuation.getAttribute('open'), null)
   await capture('transcript', continuation)
