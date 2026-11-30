@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Browser, BrowserContext, Page, Route } from 'playwright-core'
 import { isLoopbackHost } from './access'
 import type { PreviewBrowserInput, PreviewBrowserSize } from './preview-browser-input'
+import { openPreviewBrowserProxy } from './preview-browser-proxy'
 import { previewTunnelDestination } from './preview-tunnel'
 
 const defaultViewport = { width: 1024, height: 720 }
@@ -108,9 +109,8 @@ export class PreviewBrowser {
       headless: true,
       chromiumSandbox: true,
       timeout: 25_000,
-      // Requests for the permitted preview are fulfilled by the interception
-      // handler. Browser-originated DNS, speculative loads, and sockets must
-      // have no direct route, including Chromium's implicit loopback bypass.
+      // Deny direct traffic, including Chromium's implicit loopback bypass.
+      // Each preview context gets a proxy limited to its verified listener.
       args: ['--proxy-server=http://127.0.0.1:1', '--proxy-bypass-list=<-loopback>', '--disable-quic',
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
     })).then((browser) => {
@@ -135,13 +135,22 @@ export class PreviewBrowser {
     try {
       const browser = await this.browserInstance()
       if (this.previews.get(id) !== preview) throw new PreviewBrowserError(404, 'The preview session closed.')
+      const proxy = await openPreviewBrowserProxy(destination, preview.abort.signal)
       const context = await browser.newContext({
         acceptDownloads: false, serviceWorkers: 'block', viewport,
+        proxy: { server: proxy, bypass: '<-loopback>' },
       })
       preview.context = context
       if (this.previews.get(id) !== preview) throw new PreviewBrowserError(404, 'The preview session closed.')
       await context.route('**/*', route => servePreviewResource(route, destination.origin, preview.abort.signal))
-      await context.routeWebSocket('**/*', socket => socket.close({ code: 1008, reason: 'Preview sockets are unavailable.' }))
+      const socketOrigin = new URL(destination.origin)
+      socketOrigin.protocol = 'ws:'
+      await context.routeWebSocket('**/*', (socket) => {
+        const requested = URL.parse(socket.url())
+        if (!preview.abort.signal.aborted && requested?.origin === socketOrigin.origin && !requested.username && !requested.password)
+          socket.connectToServer()
+        else return socket.close({ code: 1008, reason: 'Use the preview’s development listener.' })
+      })
       const page = await context.newPage()
       preview.page = page
       page.on('popup', popup => void popup.close().catch(() => {}))

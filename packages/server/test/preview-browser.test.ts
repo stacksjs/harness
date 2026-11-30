@@ -107,3 +107,77 @@ test.skipIf(!executable)('captures changes from one isolated page and blocks req
     outside.stop(true)
   }
 }, 55_000)
+
+test.skipIf(!executable)('reloads the live preview through its WebSocket and closes all traffic with the preview', async () => {
+  let outsideRequests = 0
+  const outside = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
+    outsideRequests++
+    return new Response('Unrelated listener')
+  } })
+  const outsideSocket = new URL('/socket', outside.url)
+  outsideSocket.protocol = 'ws:'
+  const sockets = new Set<Bun.ServerWebSocket<undefined>>()
+  let documents = 0
+  let peerAttempts = 0
+  let echoed = 0
+  const site = Bun.serve<undefined>({
+    hostname: '127.0.0.1', port: 0,
+    fetch(request, server) {
+      const { pathname, searchParams } = new URL(request.url)
+      if (pathname === '/socket' && request.headers.get('cookie')?.includes('preview=fixture')
+        && server.upgrade(request, { data: undefined, headers: { 'sec-websocket-protocol': 'vite-hmr' } })) return
+      if (pathname === '/redirect-socket') return Response.redirect(outsideSocket.href)
+      if (pathname === '/reported') {
+        if (searchParams.has('blocked')) peerAttempts++
+        if (searchParams.has('echo')) echoed++
+        return new Response(null, { status: 204 })
+      }
+      if (pathname !== '/') return new Response(null, { status: 404 })
+      documents++
+      return new Response(`<!doctype html><body><h1>Revision ${documents}</h1><script>
+        const live = new WebSocket('/socket', 'vite-hmr');
+        live.onopen = () => live.send('ping');
+        live.onmessage = event => {
+          if (event.data === 'reload') location.reload();
+          if (event.data === 'pong' && live.protocol === 'vite-hmr') fetch('/reported?echo');
+        };
+        for (const address of [${JSON.stringify(outsideSocket.href)}, '/redirect-socket']) {
+          const denied = new WebSocket(address);
+          denied.onclose = () => fetch('/reported?blocked');
+        }
+      </script></body>`, { headers: { 'content-type': 'text/html', 'set-cookie': 'preview=fixture; Path=/; SameSite=Strict' } })
+    },
+    websocket: {
+      open(socket) { sockets.add(socket) },
+      message(socket, message) { if (message === 'ping') socket.send('pong') },
+      close(socket) { sockets.delete(socket) },
+    },
+  })
+  const browser = new PreviewBrowser(executable!)
+  const scope = { sessionId: 1, workspaceId: 2, deviceId: 'viewer' }
+  try {
+    const id = await browser.open(scope, site.url)
+    await browser.frame(id, scope)
+    let deadline = Date.now() + 7000
+    while ((echoed < 1 || peerAttempts < 2) && Date.now() < deadline) await Bun.sleep(50)
+    expect(echoed).toBe(1)
+    expect(peerAttempts).toBe(2)
+    expect(outsideRequests).toBe(0)
+    expect(documents).toBe(1)
+    for (const socket of sockets) socket.send('reload')
+    deadline = Date.now() + 7000
+    while (echoed < 2 && Date.now() < deadline) await Bun.sleep(50)
+    expect(documents).toBe(2)
+    expect(echoed).toBe(2)
+    expect(outsideRequests).toBe(0)
+    await browser.close(id, scope)
+    deadline = Date.now() + 5000
+    while (sockets.size && Date.now() < deadline) await Bun.sleep(50)
+    expect(sockets.size).toBe(0)
+  }
+  finally {
+    browser.stop()
+    site.stop(true)
+    outside.stop(true)
+  }
+}, 55_000)
