@@ -995,3 +995,8 @@ The following source entries identify an owning work package. A source-file assi
 | [Pinned end-to-end scenarios](https://github.com/pingdotgg/t3code/tree/431da7f4e55b82b386e68a9f32c543fac2efedf5/scripts/scenarios) | Upstream behavior examples with fixtures and observable outcomes | [P03](https://github.com/stacksjs/harness/issues/15) |
 
 The preliminary audit establishes ownership and Harness baseline evidence. The supplemental sweeps, reference reproductions, and live native verification remain open in the linked issues.
+
+
+### Connecting to a host from macOS
+
+Run `./buddy harness:desktop --connect https://harness.example.com` with a Craft build whose help lists `--external-webview`. This mode requires macOS 14 or later. Use the host address by itself, then enter the code from the host’s Access settings in the pairing window. Each address gets a separate persistent WebKit store, so you can close the window and reopen the same address without re-pairing while the authorization remains active. The window uses the host’s browser interface and its paired-device permissions. Browser interactions work inside Craft, and the remote site has no access to the local native bridge.
