@@ -7,6 +7,9 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
 export type SavedProviderLaunch = Pick<DriverConfig, 'binaryPath' | 'home' | 'codexSharedHome'> & { chatGptClientId?: string, kiroCredentialId?: string }
+
+/** Every refusal that comes from the account being off, rather than gone. */
+export const turnedOffAccount = 'This provider account is turned off. Turn it on in Providers settings, or choose another account.'
 export const kiroCredentialPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u
 
 export function chatGptCredentialDirectory(): string {
@@ -68,7 +71,7 @@ function launchConfig(row: ProviderRow, workspacePath?: string): SavedProviderLa
   }
 }
 
-function providerSettings(row: Pick<ProviderRow, 'config'>): { name?: unknown, chatGptClientId?: unknown, codexSharedHome?: unknown, kiroCredentialId?: unknown } {
+function providerSettings(row: Pick<ProviderRow, 'config'>): { name?: unknown, chatGptClientId?: unknown, codexSharedHome?: unknown, kiroCredentialId?: unknown, enabled?: unknown } {
   try {
     const parsed = JSON.parse(row.config ?? '{}')
     return parsed && typeof parsed === 'object' ? parsed : {}
@@ -82,6 +85,14 @@ function accountName(row: Pick<ListedProviderRow, 'config' | 'id'>): string {
   const { name } = providerSettings(row)
   if (typeof name === 'string' && name.trim()) return name.trim().slice(0, 80)
   return `Account ${row.id}`
+}
+
+// An account the host turned off keeps its launch settings and its
+// credentials; Harness just stops using it. The reference stores enablement as
+// an optional key, so a row written before this setting existed, or by the
+// host CLI, is on.
+function accountEnabled(row: Pick<ProviderRow, 'config'>): boolean {
+  return providerSettings(row).enabled !== false
 }
 
 export async function providerLaunchConfig(
@@ -124,7 +135,28 @@ export class SavedProviderInstances {
       `SELECT binary_path, resolved_home, config FROM provider_instances
        WHERE id = ? AND profile_id = ? AND driver_kind = ?`,
     ).get(instanceId, profileId, driver)
-    return row ? launchConfig(row, workspacePath) : null
+
+    // One chokepoint for every caller that is about to launch, probe or resume
+    // through this account, so turning it off cannot be worked around by a
+    // path that forgot to ask.
+    return row && accountEnabled(row) ? launchConfig(row, workspacePath) : null
+  }
+
+  /** The account is saved in this profile, but it was turned off in settings. */
+  turnedOff(instanceId: number | undefined, profileId: number, driver: DriverKind): boolean {
+    if (instanceId === undefined || !Number.isSafeInteger(instanceId) || instanceId <= 0) return false
+    const row = this.table()?.query<Pick<ProviderRow, 'config'>, [number, number, DriverKind]>(
+      'SELECT config FROM provider_instances WHERE id = ? AND profile_id = ? AND driver_kind = ?',
+    ).get(instanceId, profileId, driver)
+    return row ? !accountEnabled(row) : false
+  }
+
+  /** The account is saved in this profile, whether or not it can launch. */
+  has(instanceId: number | undefined, profileId: number, driver: DriverKind): boolean {
+    if (instanceId === undefined || !Number.isSafeInteger(instanceId) || instanceId <= 0) return false
+    return Boolean(this.table()?.query<{ id: number }, [number, number, DriverKind]>(
+      'SELECT id FROM provider_instances WHERE id = ? AND profile_id = ? AND driver_kind = ?',
+    ).get(instanceId, profileId, driver))
   }
 
   name(instanceId: number | undefined, profileId: number, driver: DriverKind): string | undefined {
@@ -135,7 +167,7 @@ export class SavedProviderInstances {
     return row ? accountName(row) : undefined
   }
 
-  list(profileId: number, workspacePath?: string): Array<{ id: number, kind: DriverKind, name: string, launch: SavedProviderLaunch }> {
+  list(profileId: number, workspacePath?: string): Array<{ id: number, kind: DriverKind, name: string, enabled: boolean, launch: SavedProviderLaunch }> {
     const rows = this.table()?.query<ListedProviderRow, [number]>(
       `SELECT id, driver_kind, config, binary_path, resolved_home FROM provider_instances
        WHERE profile_id = ? AND driver_kind IS NOT NULL ORDER BY id`,
@@ -143,7 +175,7 @@ export class SavedProviderInstances {
 
     return rows.flatMap((row) => {
       const launch = launchConfig(row, workspacePath)
-      return launch ? [{ id: row.id, kind: row.driver_kind, name: accountName(row), launch }] : []
+      return launch ? [{ id: row.id, kind: row.driver_kind, name: accountName(row), enabled: accountEnabled(row), launch }] : []
     })
   }
 
@@ -204,6 +236,31 @@ export function addSavedProvider(
     `).get(profileId, input.kind, JSON.stringify({ name, chatGptClientId: input.chatGptClientId, codexSharedHome, kiroCredentialId: input.kiroCredentialId }), binaryPath, home)
     if (!result) throw new Error('Could not save the provider account.')
     return result.id
+  }).immediate()
+}
+
+/**
+ * Turns a saved account on or off from Providers settings. Launch settings and
+ * stored credentials are kept, so turning it back on resumes the same account.
+ */
+export function setSavedProviderEnabled(databasePath: string, profileId: number, accountId: number, enabled: boolean): boolean {
+  using db = new Database(databasePath, { readwrite: true })
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000')
+  if (!hasProviderTable(db)) return false
+  return db.transaction(() => {
+    const row = db.query<Pick<ProviderRow, 'config'>, [number, number]>(
+      'SELECT config FROM provider_instances WHERE id = ? AND profile_id = ?',
+    ).get(accountId, profileId)
+    if (!row) return false
+
+    // Write the whole envelope back rather than patching the stored JSON, and
+    // leave the key out when the account is on, so a row keeps the shape the
+    // host CLI and older Harness versions wrote.
+    const settings = providerSettings(row)
+    delete settings.enabled
+    const config = JSON.stringify(enabled ? settings : { ...settings, enabled: false })
+    return db.query('UPDATE provider_instances SET config = ? WHERE id = ? AND profile_id = ?')
+      .run(config, accountId, profileId).changes === 1
   }).immediate()
 }
 

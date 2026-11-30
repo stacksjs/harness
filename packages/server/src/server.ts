@@ -61,7 +61,7 @@ import { generatedPullRequestText, openRepositoryPullRequest, parsePullRequestSu
 import { readRepositoryPullRequestChecks } from './repository-pull-request-checks'
 import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, syncRepository } from './repository-sync'
 import type { RepositorySyncAction } from './repository-sync'
-import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances } from './provider-instances'
+import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances, setSavedProviderEnabled, turnedOffAccount } from './provider-instances'
 import type { LaunchSleepInhibitor } from './keep-awake'
 import { hostSleepInhibitor, keepAwake } from './keep-awake'
 import { ProviderModelNames } from './provider-model-names'
@@ -313,8 +313,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
       if (command.type === 'profile.delete')
         deletionWorktrees.set(envelope, worktreesOfProfile(engine.current, command.profileId))
+      // Settings for a turned-off account stay editable, so `has` rather than
+      // `find`: this command changes how the account would run, not whether it
+      // runs now.
       if (command.type === 'profile.claude-compaction.update'
-        && !savedProviders.find(command.providerInstanceId, command.profileId, 'claude', tmpdir()))
+        && !savedProviders.has(command.providerInstanceId, command.profileId, 'claude'))
         throw new Error('This Claude account is unavailable in the selected profile.')
       if (command.type === 'session.input.respond') {
         const pending = engine.current.sessions.get(command.sessionId)?.pendingInputs.find(input => input.requestId === command.requestId)
@@ -328,7 +331,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (!driverKinds().includes(command.driverKind)) throw new Error('Choose an available agent to start this session.')
         if (command.providerInstanceId !== undefined && (command.profileId === undefined
           || !savedProviders.find(command.providerInstanceId, command.profileId, command.driverKind)))
-          throw new Error('Choose a saved account in this profile with paths that work without a project.')
+          throw new Error(command.profileId !== undefined && savedProviders.turnedOff(command.providerInstanceId, command.profileId, command.driverKind)
+            ? turnedOffAccount
+            : 'Choose a saved account in this profile with paths that work without a project.')
         const profileId = command.profileId ?? engine.current.profiles.keys().next().value ?? 0
         const launch = command.providerInstanceId === undefined ? {} : savedProviders.find(command.providerInstanceId, profileId, command.driverKind)
         const modelName = providerModelNames.name({ id: 0, profileId, path: tmpdir() }, command.driverKind, command.providerInstanceId, launch, command.model)
@@ -352,7 +357,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const workspaceId = command.type === 'session.create' ? command.workspaceId : engine.current.sessions.get(command.sessionId)?.workspaceId
         const workspace = workspaceId === undefined ? undefined : engine.current.workspaces.get(workspaceId)
         if (!workspace || !savedProviders.find(command.providerInstanceId, workspace.profileId, command.driverKind, workspace.path))
-          throw new Error('The selected provider account is unavailable for this project.')
+          throw new Error(workspace && savedProviders.turnedOff(command.providerInstanceId, workspace.profileId, command.driverKind)
+            ? turnedOffAccount
+            : 'The selected provider account is unavailable for this project.')
       }
       if (command.type === 'session.create') {
         const workspace = engine.current.workspaces.get(command.workspaceId)
@@ -378,7 +385,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         if (source?.providerInstanceId !== undefined) {
           const workspace = engine.current.workspaces.get(source.workspaceId)
           if (!workspace || !savedProviders.find(source.providerInstanceId, workspace.profileId, source.driverKind, workspace.path))
-            throw new Error('The provider account selected for this fork is unavailable.')
+            throw new Error(workspace && savedProviders.turnedOff(source.providerInstanceId, workspace.profileId, source.driverKind)
+              ? turnedOffAccount
+              : 'The provider account selected for this fork is unavailable.')
         }
       }
       if (command.type === 'workspace.promote') {
@@ -786,7 +795,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       const key = thread.provider + '\0' + checkout
       let accounts = historyAccounts.get(key)
       if (!accounts) {
-        const configured = [{ id: undefined, launch: undefined }, ...saved.filter(account => account.kind === thread.provider)]
+        // A turned-off account does not become the owner of a newly imported
+        // thread: the thread would be unable to run its first turn.
+        const configured = [{ id: undefined, launch: undefined }, ...saved.filter(account => account.enabled && account.kind === thread.provider)]
         accounts = await Promise.all(configured.map(async ({ id, launch }) => ({
           providerInstanceId: id, scope: await nativeHistoryScope(thread.provider, checkout, launch),
         })))
@@ -2593,7 +2604,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             if (!favorite || !driverKinds().includes(favorite.driverKind)) throw new Error('Choose an available provider.')
             if (favorite.providerInstanceId !== undefined) {
               const launch = savedProviders.find(favorite.providerInstanceId, command.profileId, favorite.driverKind, tmpdir())
-              if (!launch) throw new Error('This provider account is unavailable in the selected profile.')
+              if (!launch)
+                throw new Error(savedProviders.turnedOff(favorite.providerInstanceId, command.profileId, favorite.driverKind)
+                  ? turnedOffAccount
+                  : 'This provider account is unavailable in the selected profile.')
               if (launch.chatGptClientId && !socket.data.canUseHostPrivileges) throw new Error('This ChatGPT plan is available only on the Harness host.')
             }
           }
@@ -3150,6 +3164,34 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         return respondKiroAccounts(request, url, profileId, databasePath, savedProviders, kiroCredentials)
       }
 
+      // Turning a saved account on or off. A host-only write, like the Kiro
+      // keys above: a paired client reads the catalog and sees the state, but
+      // which accounts this host may launch stays with the host.
+      if (url.pathname === '/providers/enabled') {
+        const site = request.headers.get('sec-fetch-site')
+        const headers = { 'cache-control': 'private, no-store' }
+        if (site === 'cross-site' || site === 'same-site' || !canUseHostPrivileges(request, url)
+          || !isLoopbackHost(srv.requestIP(request)?.address ?? ''))
+          return new Response(null, { status: 403, headers })
+        if (request.method !== 'POST') return new Response(null, { status: 405, headers })
+        const profileId = Number(url.searchParams.get('profile'))
+        if (!engine.current.profiles.has(profileId))
+          return Response.json({ error: 'Choose a Harness profile.' }, { status: 404, headers })
+        const body = await readRepositoryInput(request, 1024)
+        const accountId = Number(body?.account)
+        const enabled = body?.enabled
+        if (!Number.isSafeInteger(accountId) || accountId <= 0 || typeof enabled !== 'boolean')
+          return Response.json({ error: 'Choose a saved provider account to turn on or off.' }, { status: 400, headers })
+        try {
+          if (!setSavedProviderEnabled(databasePath, profileId, accountId, enabled))
+            return Response.json({ error: 'That provider account is no longer saved in this profile.' }, { status: 404, headers })
+        }
+        catch {
+          return Response.json({ error: 'Could not save the provider account on this host.' }, { status: 500, headers })
+        }
+        return Response.json({ account: accountId, enabled }, { headers })
+      }
+
       if (url.pathname === '/drivers') {
         const workspaceId = Number(url.searchParams.get('workspace'))
         const workspace = engine.current.workspaces.get(workspaceId)
@@ -3175,9 +3217,17 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         })))
         const availableAccounts = accountProfileId === undefined ? [] : savedProviders.list(accountProfileId, accountProjectPath)
           .filter(({ launch }) => !launch.chatGptClientId || hostPrivileges)
-        const accounts = Promise.all(availableAccounts.map(async ({ id, kind, name, launch }) => {
+        const accounts = Promise.all(availableAccounts.map(async ({ id, kind, name, enabled, launch }) => {
           const account = { id, kind, name, ...(launch.chatGptClientId ? { auth: 'chatgpt' }
             : launch.kiroCredentialId ? { auth: 'kiro-key' } : {}) }
+
+          // A turned-off account is reported, not probed. Not spawning its CLI
+          // is most of the point of turning it off. Its key state still drives
+          // the settings buttons beside it.
+          if (!enabled) {
+            const key = launch.kiroCredentialId ? await kiroCredentials.read(launch.kiroCredentialId).catch(() => null) : null
+            return { ...account, ...(launch.kiroCredentialId ? { keyConfigured: Boolean(key) } : {}), status: 'disabled' }
+          }
           try {
             const config = await providerLaunchConfig(chatGptCredentials, launch)
             if (kind === 'kiro') {
