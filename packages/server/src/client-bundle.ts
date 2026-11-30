@@ -26,7 +26,7 @@ import { join } from 'node:path'
  */
 const ENTRY = `export { applyFollowUpEvent, approvalOutcomeLabel, assistantCitationHref, assistantCitationPreview, assistantPromptText, composeWithAssistantCitations, maxAssistantCitationComment, maxAssistantCitationText, mergeCitedPrompts, splitAssistantCitations, claudeCompactionReturnAt, handoffDivider, modelSelectionLabel, encode, decode, terminalExcerptLabel, threadDisplayTitle, validTerminalExcerpts } from '@harness/contract'
 export { clearAssistantSelection, revealAssistantCitation, watchAssistantSelection } from './packages/server/src/browser-assistant-citations'
-export { completeEnvironmentPairing, environmentRouteHref, firstAvailableEnvironmentRoute, forgetEnvironmentRoute, moveEnvironmentRoute, savedEnvironments, startEnvironmentPairing } from './packages/server/src/browser-environments'
+export { completeEnvironmentPairing, environmentRouteHref, forgetEnvironmentRoute, moveEnvironmentRoute, nextEnvironmentRoute, resumeEnvironmentRoute, savedEnvironments, startEnvironmentPairing } from './packages/server/src/browser-environments'
 export { createTerminalDock } from './packages/server/src/browser-terminal-dock'
 export { validateTerminalFont } from './packages/server/src/browser-terminal-font'
 export { addTranscriptFinalResponse, renderLinkedUserPrompt, updateTranscriptMarkdown } from './packages/server/src/transcript-markdown'

@@ -4233,8 +4233,17 @@ defineClientPayload({
       if (label) environmentDirectoryNotice.set('Saved ' + label + '.')
     }
     catch (error) { environmentDirectoryError.set(error.message) }
-    try { savedEnvironmentRows.set(composerDraftTools.savedEnvironments(view)) }
-    catch { environmentDirectoryError.set('Browser storage is unavailable.') }
+    try {
+      const entries = composerDraftTools.savedEnvironments(view)
+      savedEnvironmentRows.set(entries)
+      const rejected = composerDraftTools.resumeEnvironmentRoute(view)
+      if (rejected) {
+        const environment = entries.find(entry => entry.id === rejected.id)
+        if (environment) void connectSavedEnvironment(view, environment, rejected)
+        else environmentDirectoryError.set('This environment is no longer saved.')
+      }
+    }
+    catch (error) { environmentDirectoryError.set(error.message || 'Browser storage is unavailable.') }
   }
 
   function addSavedEnvironment(event) {
@@ -4256,28 +4265,45 @@ defineClientPayload({
     return composerDraftTools?.environmentRouteHref(id, route)
   }
 
-  async function openSavedEnvironment(environment, event) {
+  function openSavedEnvironment(environment, event) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     const view = event.currentTarget.ownerDocument.defaultView
     if (!view || !composerDraftTools) return
     event.preventDefault()
-    if (environmentConnection) return
+    void connectSavedEnvironment(view, environment)
+  }
 
+  async function connectSavedEnvironment(view, environment, rejected) {
+    if (environmentConnection) return
     const request = new AbortController()
     environmentConnection = request
     environmentConnecting.set(true)
     environmentDirectoryError.set('')
+    const failures = {
+      'sign-in-refused': 'Sign-in refused by ',
+      'different-environment': 'Different environment at ',
+      'identity-unavailable': 'Environment identity unavailable at ',
+    }
+    const notice = rejected ? failures[rejected.reason] + rejected.origin + '. ' : ''
     try {
-      const route = await composerDraftTools.firstAvailableEnvironmentRoute(view, environment.routes, request.signal,
-        address => environmentDirectoryNotice.set('Checking ' + address + '…'))
+      const address = await composerDraftTools.nextEnvironmentRoute(view, environment, request.signal,
+        origin => environmentDirectoryNotice.set(notice + 'Checking ' + origin + '…'), rejected?.tried)
       if (request.signal.aborted) return
-      if (route) {
-        environmentDirectoryNotice.set('Opening ' + route + '…')
-        view.location.assign(composerDraftTools.environmentRouteHref(environment.id, route))
+      if (address) {
+        environmentDirectoryNotice.set(notice + 'Opening ' + new URL(address).origin + '…')
+        view.location.assign(address)
       }
       else {
         environmentDirectoryNotice.set('')
-        environmentDirectoryError.set('No saved route answered. Open an address directly or try again.')
+        environmentDirectoryError.set(notice + (rejected
+          ? 'No other saved route answered. Review the addresses or pair this host again.'
+          : 'No saved route answered. Open an address directly or try again.'))
+      }
+    }
+    catch (error) {
+      if (!request.signal.aborted) {
+        environmentDirectoryNotice.set('')
+        environmentDirectoryError.set(error.message || 'Could not open this environment.')
       }
     }
     finally {

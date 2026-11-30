@@ -3297,6 +3297,14 @@ describe('environment identity and device administration', () => {
       const verified = await verify(initial.environmentId, pairedHeaders)
       expect(verified.status).toBe(303)
       expect(verified.headers.get('location')).toBe('/')
+      const resume = base + '/environment/open/verified?' + new URLSearchParams({ environment: initial.environmentId, resume: '1' })
+      const refused = await fetch(resume, { redirect: 'manual' })
+      expect(refused.status).toBe(401)
+      expect(refused.headers.get('location')).toBeNull()
+      expect(await refused.text()).toContain('Try other routes')
+      const accepted = await fetch(resume, { headers: pairedHeaders, redirect: 'manual' })
+      expect(accepted.status).toBe(200)
+      expect(await accepted.text()).toContain("location.replace('/')")
       expect((await mint(pairedHeaders)).status).toBe(403)
 
       const socket = base.replace('http:', 'ws:') + '/ws'

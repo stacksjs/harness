@@ -1,7 +1,9 @@
+import type { EnvironmentRouteFailure } from './direct-environment'
 import { directOrigin, environmentOpenPath, environmentProbePath, environmentsPath, isEnvironmentId } from './direct-environment'
 
 const directoryKey = 'harness.direct-environments.v1'
 const pendingKey = 'harness.environment-pairing.v1'
+const routeAttemptKey = 'harness.environment-attempt.v1'
 
 interface SavedEnvironment {
   id: string
@@ -25,6 +27,14 @@ export function savedEnvironments(view: Window): SavedEnvironment[] {
   })
 }
 
+function browserSessionNonce(view: Window): string {
+  const random = view.crypto.getRandomValues(new Uint8Array(16))
+  random[6] = (random[6]! & 0x0f) | 0x40
+  random[8] = (random[8]! & 0x3f) | 0x80
+  const hex = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
 export function startEnvironmentPairing(view: Window, input: string): void {
   if ('craft' in view) throw new Error('Open Settings in a browser to add an environment.')
   const url = URL.parse(input.trim())
@@ -42,11 +52,7 @@ export function startEnvironmentPairing(view: Window, input: string): void {
     throw new Error('This address is already saved for a different environment. Remove that route before adding it here.')
 
   // A saved entry is written only when the host returns the matching intent.
-  const random = view.crypto.getRandomValues(new Uint8Array(16))
-  random[6] = (random[6]! & 0x0f) | 0x40
-  random[8] = (random[8]! & 0x3f) | 0x80
-  const hex = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('')
-  const state = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+  const state = browserSessionNonce(view)
   view.sessionStorage.setItem(pendingKey, JSON.stringify({
     id, state, origin: url.origin, expiresAt: Date.now() + 5 * 60_000,
   }))
@@ -114,7 +120,7 @@ export function moveEnvironmentRoute(view: Window, id: string, origin: string, d
   return true
 }
 
-export async function firstAvailableEnvironmentRoute(
+async function firstAvailableEnvironmentRoute(
   view: Window,
   routes: readonly string[],
   signal: AbortSignal,
@@ -138,4 +144,61 @@ export async function firstAvailableEnvironmentRoute(
     catch { /* Network errors and timed-out routes leave the next route available. */ }
   }
   return undefined
+}
+
+export interface RejectedEnvironmentRoute {
+  id: string
+  origin: string
+  tried: string[]
+  reason: EnvironmentRouteFailure
+}
+
+export async function nextEnvironmentRoute(
+  view: Window,
+  environment: SavedEnvironment,
+  signal: AbortSignal,
+  onAttempt: (origin: string) => void,
+  previouslyTried: string[] = [],
+): Promise<string | undefined> {
+  const tried = [...previouslyTried]
+  const routes = environment.routes.filter(origin => !tried.includes(origin))
+  const origin = await firstAvailableEnvironmentRoute(view, routes, signal, (address) => {
+    tried.push(address)
+    onAttempt(address)
+  })
+  if (!origin || signal.aborted) return undefined
+
+  const state = browserSessionNonce(view)
+  // Only this tab can resume its connection attempt. Store neither the
+  // selected host's credentials nor any session or thread data here.
+  view.sessionStorage.setItem(routeAttemptKey, JSON.stringify({
+    id: environment.id, origin, tried, state, expiresAt: Date.now() + 5 * 60_000,
+  }))
+  const address = new URL(environmentRouteHref(environment.id, origin))
+  address.searchParams.set('resume', '1')
+  address.hash = new URLSearchParams({ routeAttempt: state, returnOrigin: view.location.origin }).toString()
+  return address.href
+}
+
+export function resumeEnvironmentRoute(view: Window): RejectedEnvironmentRoute | undefined {
+  if (view.location.pathname !== environmentsPath || !view.location.hash) return undefined
+  const fields = new URLSearchParams(view.location.hash.slice(1))
+  const state = fields.get('routeAttempt')
+  if (!state) return undefined
+  view.history.replaceState(view.history.state, '', view.location.pathname + view.location.search)
+
+  const attempt = read(view.sessionStorage, routeAttemptKey)
+  if (!attempt || typeof attempt !== 'object' || !('state' in attempt) || attempt.state !== state)
+    throw new Error('This route return has no matching connection attempt in this tab.')
+  view.sessionStorage.removeItem(routeAttemptKey)
+  if (!('expiresAt' in attempt) || typeof attempt.expiresAt !== 'number' || attempt.expiresAt <= Date.now())
+    throw new Error('The request to try another route has expired.')
+
+  const reason = fields.get('routeFailure')
+  const origin = 'origin' in attempt ? directOrigin(attempt.origin) : undefined
+  if (!origin || !('id' in attempt) || !isEnvironmentId(attempt.id) || !('tried' in attempt) || !Array.isArray(attempt.tried)
+    || (reason !== 'sign-in-refused' && reason !== 'different-environment' && reason !== 'identity-unavailable'))
+    throw new Error('The returned route information is invalid.')
+  const tried = attempt.tried.filter((route): route is string => typeof route === 'string' && directOrigin(route) === route)
+  return { id: attempt.id, origin, tried, reason }
 }
