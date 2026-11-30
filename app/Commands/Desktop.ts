@@ -45,8 +45,13 @@ function launchWindow(craftBin: string, args: string[]): void {
     console.error(`Could not start Craft: ${error.message}`)
     process.exit(ExitCode.FatalError)
   })
+  const close = () => {
+    child.kill()
+    process.exit(0)
+  }
   child.on('exit', (code, signal) => process.exit(code ?? (signal ? ExitCode.FatalError : 0)))
-  process.on('SIGINT', () => { child.kill(); process.exit(0) })
+  process.on('SIGINT', close)
+  process.on('SIGTERM', close)
 }
 
 export default function (cli: CLI) {
