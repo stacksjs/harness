@@ -217,12 +217,12 @@ export class PreviewBrowser {
   async interact(id: string, scope: PreviewScope, input: PreviewBrowserInput): Promise<void> {
     const entry = this.scoped(id, scope)
     if (!entry?.page) throw new PreviewBrowserError(404, 'The preview session closed.')
-    if (input.type !== 'viewport' && !entry.lastFrame) throw new PreviewBrowserError(409, 'Wait for the first preview frame before sending input.')
+    const changesPage = input.type === 'viewport' || input.type === 'navigate' || input.type === 'history' || input.type === 'reload'
+    if (!changesPage && !entry.lastFrame) throw new PreviewBrowserError(409, 'Wait for the first preview frame before sending input.')
     if (entry.inputPending) throw new PreviewBrowserError(409, 'The preview is still handling input.')
     entry.expiresAt = Date.now() + idleTimeout
     entry.inputPending = true
     const page = entry.page
-    const changesPage = input.type === 'viewport' || input.type === 'navigate' || input.type === 'history' || input.type === 'reload'
     const assertActive = () => {
       if (this.scoped(id, scope) !== entry) throw new PreviewBrowserError(404, 'The preview session closed.')
     }

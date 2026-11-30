@@ -193,8 +193,9 @@ test.skipIf(!executable)('keeps live reload and in-page navigation scoped to the
     await navigation('/details?page=2', true, false)
     const beforeReload = documents
     await browser.interact(id, scope, { type: 'reload' })
-    await navigation('/details?page=2', true, false)
     expect(documents).toBe(beforeReload + 1)
+    await browser.interact(id, scope, { type: 'history', direction: 'back' })
+    await navigation('/', false, true)
     expect(outsideRequests).toBe(0)
     await browser.close(id, scope)
     deadline = Date.now() + 5000
