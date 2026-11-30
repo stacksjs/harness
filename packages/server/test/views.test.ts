@@ -206,6 +206,43 @@ describe('thread search', () => {
     expect(searchThreads(state, 99, 'parser')).toEqual([])
   })
 
+  it('keeps an exact title and whole title words ahead of popular branch and project hits', () => {
+    const state = stateWith()
+    const now = Date.parse('2026-11-30T12:00:00Z')
+    state.sessions.clear()
+    state.workspaces.set(11, { id: 11, profileId: 1, path: '/fixture/Build', trusted: true })
+    state.sessions.set(100, session({ navigation: { title: 'Build' } }))
+    state.sessions.set(101, session({ id: 101, navigation: { title: 'Review the build' } }))
+    state.sessions.set(102, session({ id: 102, navigation: { title: 'Builder notes' } }))
+    state.sessions.set(103, session({ id: 103, navigation: { title: 'Feature log' }, branch: 'fix/build' }))
+    state.sessions.set(104, session({ id: 104, workspaceId: 11, navigation: { title: 'Weekly review' } }))
+    const history = new Map([
+      [103, { openedAt: now, score: 10, picks: [{ query: 'build', at: now }] }],
+      [104, { openedAt: now, score: 10, picks: [{ query: 'build', at: now }] }],
+      [102, { openedAt: now, score: 10, picks: [{ query: 'builder', at: now }] }],
+    ])
+    expect(searchThreads(state, 1, 'Build', history, now).map(result => result.id)).toEqual([100, 102, 101, 103, 104])
+    expect(searchThreads(state, 1, 'Build').map(result => result.id)).toEqual([100, 101, 102, 103, 104])
+  })
+
+  it('matches joined title words and only falls back to typos without a word-start hit', () => {
+    const state = stateWith()
+    state.sessions.clear()
+    state.sessions.set(100, session({ navigation: { title: 'VS Code setup' } }))
+    state.sessions.set(101, session({ id: 101, navigation: { title: 'Builder notes' } }))
+    expect(searchThreads(state, 1, 'vscode')[0]?.titleParts).toEqual([
+      { text: 'VS', matched: true }, { text: ' ' }, { text: 'Code', matched: true }, { text: ' setup' },
+    ])
+    expect(searchThreads(state, 1, 'buidl')[0]?.title).toBe('Builder notes')
+    state.sessions.set(102, session({ id: 102, navigation: { title: 'Buidl is an internal project' } }))
+    expect(searchThreads(state, 1, 'buidl').map(result => result.id)).toEqual([102])
+    state.sessions.set(103, session({ id: 103, navigation: { title: 'Release checklist' }, branch: 'fix/parser' }))
+    expect(searchThreads(state, 1, 'parsre')[0]?.detail).toEqual({
+      label: 'Branch',
+      parts: [{ text: 'fix/' }, { text: 'parser', matched: true }],
+    })
+  })
+
   it('matches search punctuation literally and requires longer words for message search', () => {
     const state = stateWith()
     state.sessions.set(100, session({ turns: [turn({ response: 'Literal [api] notes, 字形' })] }))
@@ -243,7 +280,9 @@ describe('thread search', () => {
     expect(searchThreads(state, 1, '部署 service Lyon')).toEqual([])
 
     state.sessions.set(101, session({ id: 101, navigation: { title: 'École John’s notes' } }))
-    expect(searchThreads(state, 1, "ecole John's")).toEqual([{ id: 101, title: 'École John’s notes', project: 'alpha' }])
+    expect(searchThreads(state, 1, "ecole John's")).toEqual([{ id: 101, title: 'École John’s notes', project: 'alpha', titleParts: [
+      { text: 'École', matched: true }, { text: ' ' }, { text: 'John’s', matched: true }, { text: ' notes' },
+    ] }])
     expect(searchThreadMentions(state, 1, "ecole John's")).toEqual([{ id: 101, title: 'École John’s notes', project: 'alpha' }])
   })
 

@@ -1037,7 +1037,9 @@ defineClientPayload({
       <ul id="thread-search-list" data-thread-search-list ref="threadSearchListBox" role="listbox" aria-label="Matching threads" :hidden="!threadSearchChoices().length" class="overflow-y-auto mt-2 min-h-0">
         <li :for="(result, index) in threadSearchChoices()" :key="result.id" :id="'thread-search-result-' + result.id" data-thread-search-option role="option" :aria-selected="threadSearchIndex() === index ? 'true' : 'false'" @click="chooseThreadSearchResult(result)" class="px-3 py-2 rounded-[6px] cursor-pointer">
           <div class="flex gap-2 items-center justify-between">
-            <span class="min-w-0 font-medium text-[13px] truncate" :text="result.title"></span>
+            <span class="min-w-0 font-medium text-[13px] truncate">
+              <span :if="!result.titleParts" :text="result.title"></span><template :for="(part, partIndex) in result.titleParts || []" :key="partIndex"><mark :if="part.matched" class="font-semibold text-neutral-950 dark:text-neutral-50 bg-transparent" :text="part.text"></mark><span :if="!part.matched" :text="part.text"></span></template>
+            </span>
             <span class="max-w-[40%] text-[11px] text-neutral-600 truncate dark:text-neutral-300" :text="result.project"></span>
           </div>
           <p :if="result.detail" class="mt-1 text-[12px] text-neutral-600 truncate dark:text-neutral-300">

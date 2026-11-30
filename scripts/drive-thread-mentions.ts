@@ -244,6 +244,27 @@ try {
     data: { profileId: profile, sessionId: pickedId, query: 'Crowded search' },
   })
   assert.equal(crossSite.status(), 403)
+
+  const qualityResultIds: string[] = []
+  for (const [key, title] of [['quarry-exact', 'Quarry'], ['quarry-word', 'Audit Quarry'], ['quarry-prefix', 'Quarrying notes']]) {
+    const sessionId = await seed(key, { type: 'session.create', workspaceId: workspace, driverKind: 'codex' })
+    await seed(key + '-title', { type: 'session.organize', sessionId, action: 'rename', title })
+    qualityResultIds.push('thread-search-result-' + sessionId)
+  }
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height })
+    await page.keyboard.press('Control+k')
+    await query.fill('Quarry')
+    const matches = search.getByRole('option')
+    await matches.nth(2).waitFor()
+    assert.deepEqual(await matches.locator('mark').allTextContents(), ['Quarry', 'Quarry', 'Quarry'])
+    assert.deepEqual(await matches.evaluateAll(items => items.map(item => item.id)), qualityResultIds)
+    if (output) await page.screenshot({ path: join(output, `thread-search-match-quality-${width}x${height}.png`), animations: 'disabled' })
+    await query.fill('quaryr')
+    await search.locator('#' + qualityResultIds[0]).waitFor()
+    await query.press('Escape')
+    await search.waitFor({ state: 'hidden' })
+  }
   host.stop()
   host = await startHost()
   const restartedBase = 'http://127.0.0.1:' + host.server.port

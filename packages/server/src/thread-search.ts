@@ -1,20 +1,25 @@
 import type { RepositoryPullRequest } from '@harness/contract'
 import type { HarnessState, SessionState } from '@harness/engine'
 import type { ThreadSearchUsage } from './thread-search-history'
+import type { WeightedSearchField } from './thread-search-quality'
 import { assistantPromptText, threadDisplayTitle } from '@harness/contract'
 import { basename } from 'node:path'
 import { parsePullRequest } from './prompt-links'
 import { THREAD_SEARCH_PICK_WINDOW_MS, threadSearchDecay } from './thread-search-history'
+import { foldSearchQuery, matchSearchFields } from './thread-search-quality'
+
+interface SearchPart { text: string, matched?: true }
 
 interface ThreadSearchDetail {
   label: 'You' | 'Agent' | 'Branch'
-  parts: Array<{ text: string, matched?: true }>
+  parts: SearchPart[]
 }
 
 interface ThreadSearchMatch {
   id: number
   title: string
   project: string
+  titleParts?: SearchPart[]
   pullRequest?: string
   excerpt?: string
   detail?: ThreadSearchDetail
@@ -63,26 +68,12 @@ function originalSearchOffset(offset: number, removed: ReadonlyArray<[number, nu
   return offset
 }
 
-function searchDetail(
-  text: string,
-  patterns: RegExp[],
-  label: ThreadSearchDetail['label'],
-): ThreadSearchDetail {
-  const removed: Array<[number, number]> = []
-  const folded = foldSearchText(text, removed)
-  const ranges: Array<[number, number]> = []
-  for (const pattern of patterns) {
-    for (const hit of folded.matchAll(new RegExp(pattern.source, 'giu'))) {
-      ranges.push([
-        originalSearchOffset(hit.index, removed),
-        originalSearchOffset(hit.index + hit[0].length, removed),
-      ])
-    }
-  }
-
-  const parts: ThreadSearchDetail['parts'] = []
+function searchParts(text: string, ranges: Array<[number, number]>, removed: ReadonlyArray<[number, number]>): SearchPart[] {
+  const parts: SearchPart[] = []
   let cursor = 0
-  for (const [start, end] of ranges.sort(([left], [right]) => left - right)) {
+  for (const [from, to] of ranges.sort(([left], [right]) => left - right)) {
+    const start = originalSearchOffset(from, removed)
+    const end = originalSearchOffset(to, removed)
     if (end <= cursor) continue
     const last = parts.at(-1)
     if (start <= cursor && last?.matched) {
@@ -95,7 +86,24 @@ function searchDetail(
     cursor = end
   }
   if (cursor < text.length) parts.push({ text: text.slice(cursor) })
-  return { label, parts }
+  return parts
+}
+
+function searchDetail(text: string, patterns: RegExp[], label: ThreadSearchDetail['label']): ThreadSearchDetail {
+  const removed: Array<[number, number]> = []
+  const folded = foldSearchText(text, removed)
+  const ranges: Array<[number, number]> = []
+  for (const pattern of patterns) {
+    for (const hit of folded.matchAll(new RegExp(pattern.source, 'giu')))
+      ranges.push([hit.index, hit.index + hit[0].length])
+  }
+  return { label, parts: searchParts(text, ranges, removed) }
+}
+
+function metadataParts(text: string, ranges: ReadonlyArray<{ start: number, end: number }>): SearchPart[] {
+  const removed: Array<[number, number]> = []
+  foldSearchText(text, removed)
+  return searchParts(text, ranges.map(({ start, end }) => [start, end]), removed)
 }
 
 function messageExcerpt(text: string, patterns: RegExp[]): string | undefined {
@@ -158,57 +166,94 @@ export function searchThreads(
   const matchesPullRequest = (pull: RepositoryPullRequest) => pull.number === pullNumber
     && (!pullRepository || pull.repository.toLowerCase() === pullRepository)
   const patterns = terms.map(term => new RegExp(RegExp.escape(term), 'iu'))
-  const matchesMetadata = (text: string) => {
-    const folded = foldSearchText(text)
-    return patterns.every(pattern => pattern.test(folded))
-  }
+  const metadataQuery = foldSearchQuery(terms.join(' '))
   const matchMessages = terms.some(term => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2}|[\p{L}\p{N}]{3}/u.test(term))
   const pullRequests: ThreadSearchMatch[] = []
-  const threads: ThreadSearchMatch[] = []
-  const messages: ThreadSearchMatch[] = []
 
   const pickQuery = threadSearchPickQuery(subject)
   const candidates = []
   for (const session of [...state.sessions.values()].reverse()) {
     const workspace = state.workspaces.get(session.workspaceId)
     if (workspace?.profileId !== profileId || session.navigation?.archivedAt) continue
-    candidates.push({ session, workspace, rank: threadSearchRank(session, history?.get(session.id), pickQuery, now) })
+    const title = threadTitle(session)
+    const project = workspace.scratch ? 'No project' : basename(workspace.path) || workspace.path
+    const fields: WeightedSearchField[] = [
+      { value: foldSearchText(title), weight: 1, midWord: true },
+      { value: foldSearchText(session.branch ?? ''), weight: 0.6 },
+      { value: foldSearchText(project), weight: 0.25, context: true },
+    ]
+    candidates.push({
+      session, fields, thread: { id: session.id, title, project },
+      rank: threadSearchRank(session, history?.get(session.id), pickQuery, now),
+    })
   }
   candidates.sort((left, right) =>
     right.rank.exact - left.rank.exact || right.rank.prefix - left.rank.prefix || right.rank.score - left.rank.score)
 
-  for (const { session, workspace } of candidates) {
-    const title = threadTitle(session)
-    const project = workspace.scratch ? 'No project' : basename(workspace.path) || workspace.path
-    const thread = { id: session.id, title, project }
-    if (searchPullRequests) {
+  const pullRequestIds = new Set<number>()
+  if (searchPullRequests) {
+    for (const { session, thread } of candidates) {
       const pullRequest = session.pullRequest && matchesPullRequest(session.pullRequest)
         ? session.pullRequest
         : session.linkedPullRequests?.find(matchesPullRequest)
       if (pullRequest) {
         pullRequests.push({ ...thread, pullRequest: `${pullRequest.repository}#${pullRequest.number}` })
-        if (pullRequests.length >= RESULT_LIMIT) break
-        continue
+        pullRequestIds.add(thread.id)
+        if (pullRequests.length >= RESULT_LIMIT) return pullRequests
       }
     }
-    if (threads.length < RESULT_LIMIT && matchesMetadata([title, project, session.branch].join(' '))) {
-      const detail = session.branch && !matchesMetadata([title, project].join(' '))
-        ? searchDetail(session.branch, patterns, 'Branch')
-        : undefined
-      threads.push(detail ? { ...thread, detail } : thread)
-      if (!searchPullRequests && threads.length >= RESULT_LIMIT) break
-      continue
+  }
+
+  const metadata = candidates.filter(({ thread }) => !pullRequestIds.has(thread.id))
+  const scoreMetadata = (typos: boolean) => metadata.flatMap((candidate) => {
+    const match = matchSearchFields(metadataQuery, candidate.fields, { typos })
+    return match ? [{ ...candidate, match, typos }] : []
+  })
+  let ranked = scoreMetadata(false)
+  if (!pullRequests.length && !ranked.some(({ match }) => match.strong)) ranked = scoreMetadata(true)
+  // Open history changes the order within a match class. A busy branch or
+  // project match must not outrank a stronger word match in a title.
+  const matchClass = (quality: number) => quality >= 1.5 ? 3 : quality >= 0.7 ? 2 : quality >= 0.4 ? 1 : 0
+  ranked.sort((left, right) => {
+    const leftClass = matchClass(left.match.quality)
+    const rightClass = matchClass(right.match.quality)
+    return Math.min(rightClass, 2) - Math.min(leftClass, 2)
+      || right.rank.exact - left.rank.exact
+      || rightClass - leftClass
+      || right.rank.prefix - left.rank.prefix
+      || Number(right.match.wholeWords) - Number(left.match.wholeWords)
+      || right.match.quality * right.rank.score - left.match.quality * left.rank.score
+  })
+
+  const results: ThreadSearchMatch[] = [...pullRequests]
+  for (const { session, thread, fields, match, typos } of ranked) {
+    if (match.primaryRanges.length) {
+      results.push({ ...thread, titleParts: metadataParts(thread.title, match.primaryRanges) })
     }
-    if (!matchMessages || messages.length >= RESULT_LIMIT) continue
+    else if (session.branch) {
+      const hint = matchSearchFields(metadataQuery, [{ ...fields[1]!, weight: 1 }, fields[2]!], { typos })
+      results.push(hint?.primaryRanges.length
+        ? { ...thread, detail: { label: 'Branch', parts: metadataParts(session.branch, hint.primaryRanges) } }
+        : thread)
+    }
+    else results.push(thread)
+    if (results.length >= RESULT_LIMIT) return results
+  }
+
+  if (!matchMessages) return results
+  const titleMatches = new Set(ranked.map(({ thread }) => thread.id))
+  for (const { session, thread } of metadata) {
+    if (titleMatches.has(thread.id)) continue
     for (let index = session.turns.length - 1; index >= 0; index--) {
       const turn = session.turns[index]!
       const prompt = messageExcerpt(assistantPromptText(turn.prompt), patterns)
       const excerpt = prompt ?? messageExcerpt(turn.response, patterns)
       if (excerpt === undefined) continue
       const detail = searchDetail(excerpt, patterns, prompt !== undefined && turn.role === 'user' ? 'You' : 'Agent')
-      messages.push({ ...thread, excerpt, detail, turnId: turn.id })
+      results.push({ ...thread, excerpt, detail, turnId: turn.id })
       break
     }
+    if (results.length >= RESULT_LIMIT) break
   }
-  return pullRequests.concat(threads, messages).slice(0, RESULT_LIMIT)
+  return results
 }
