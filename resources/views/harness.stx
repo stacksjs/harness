@@ -10120,6 +10120,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     const end = Number.isInteger(current.end) ? current.end : start
     box.setSelectionRange(start, end, current.direction)
     rememberPrompt()
+    void composerFileActions()?.retryPending()
     if (current === first) void sendPrompt()
   }
 

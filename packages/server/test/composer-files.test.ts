@@ -103,12 +103,17 @@ describe('composer attachments while the host is away', () => {
 
     const reloaded = harness({ cache, initial: structuredClone(draft.files()) })
     expect(reloaded.sources.size).toBe(0)
+    globalThis.fetch = (() => Promise.resolve(Response.json({ error: 'Retry the upload.' }, { status: 503 }))) as typeof fetch
+    await reloaded.actions.retryPending()
+    expect(reloaded.files()[0]).toMatchObject({ status: 'failed', durable: true })
+    expect(saved.size).toBe(1)
+
     globalThis.fetch = (async (_url, init) => {
       expect(await (init?.body as File).text()).toBe('hello')
       expect(new Headers(init?.headers).get('Idempotency-Key')).toBe(draft.files()[0]!.key)
       return Response.json({ id: 'att_1', name: 'notes.txt', size: 5, image: false })
     }) as typeof fetch
-    await reloaded.actions.retryPending()
+    await reloaded.actions.retry(draft.files()[0]!.key)
     expect(reloaded.files()[0]).toMatchObject({ id: 'att_1', status: 'ready', durable: false })
     expect(saved.size).toBe(0)
   })
