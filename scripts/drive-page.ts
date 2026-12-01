@@ -1037,25 +1037,43 @@ try {
   await capture('changes-hide-tests-phone')
   await changesPane.getByRole('button', { name: 'Show file tree', exact: true }).click()
   const fileTree = changesPane.getByRole('navigation', { name: 'Changed files', exact: true })
-  const compactFolder = fileTree.getByRole('button', { name: fixtureFolder + '/docs', exact: true })
+  const compactFolder = fileTree.getByRole('treeitem', { name: fixtureFolder + '/docs', exact: true })
   await compactFolder.waitFor()
   check('folder chains use one row and the count excludes hidden tests',
     await compactFolder.innerText() === fixtureFolder + '/docs' && await fileTree.locator('[data-diff-tree-count]').innerText() === '4')
-  const nestedEntry = fileTree.getByRole('button', { name: fixtureNestedPath, exact: true })
+  const nestedEntry = fileTree.getByRole('treeitem', { name: fixtureNestedPath, exact: true })
   await fileTree.getByRole('button', { name: 'Collapse all folders', exact: true }).press('Enter')
   await nestedEntry.waitFor({ state: 'hidden' })
   await fileTree.getByRole('button', { name: 'Expand all folders', exact: true }).press('Enter')
   await nestedEntry.waitFor()
-  const treeNotes = fileTree.getByRole('button', { name: 'notes.txt', exact: true })
+  await compactFolder.press('ArrowLeft')
+  await nestedEntry.waitFor({ state: 'hidden' })
+  await page.keyboard.press('ArrowRight')
+  await nestedEntry.waitFor()
+  check('Right expands a collapsed folder without moving its keyboard focus',
+    await compactFolder.evaluate(folder => folder.ownerDocument.activeElement === folder))
+  await page.keyboard.press('ArrowRight')
+  check('Right enters the expanded folder and exposes the compact child level',
+    await nestedEntry.getAttribute('aria-level') === '2' && await nestedEntry.getAttribute('aria-posinset') === '1'
+    && await nestedEntry.evaluate(file => file.ownerDocument.activeElement === file))
+  await page.keyboard.press('ArrowLeft')
+  check('Left returns to the compact folder without changing the selected patch',
+    await compactFolder.evaluate(folder => folder.ownerDocument.activeElement === folder)
+    && await fileTree.getByRole('treeitem', { selected: true }).count() === 0)
+  await page.keyboard.press('Tab')
+  check('the file tree exposes one Tab stop while arrow keys navigate its rows',
+    await fileTree.locator('[role="treeitem"][tabindex="0"]').count() === 1
+    && await fileTree.getByRole('tree').evaluate(tree => !tree.contains(tree.ownerDocument.activeElement)))
+  const treeNotes = fileTree.getByRole('treeitem', { name: 'notes.txt', exact: true })
   await treeNotes.press('Enter')
   await page.waitForFunction(() => document.activeElement?.matches('[data-diff-file="notes.txt"] [data-diff-file-toggle]'))
   check('the phone file tree obeys the filter and focuses its patch',
-    await fileTree.getByRole('button', { name: testPath, exact: true }).isHidden())
+    await fileTree.getByRole('treeitem', { name: testPath, exact: true }).isHidden())
   await capture('changes-file-tree-phone')
   for (let index = 0; index < 12; index++)
     writeFileSync(join(dir, fixtureFolder, 'docs', 'entry-' + index + '.txt'), 'Extended file tree fixture\n')
   await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
-  await fileTree.getByRole('button', { name: fixtureFolder + '/docs/entry-9.txt', exact: true }).waitFor()
+  await fileTree.getByRole('treeitem', { name: fixtureFolder + '/docs/entry-9.txt', exact: true }).waitFor()
   await compactFolder.click()
   await nestedEntry.waitFor({ state: 'hidden' })
   const nestedLink = new URLSearchParams({ file: fixtureNestedPath, side: 'after', line: '1', mode: 'session', ignoreWhitespace: '1' })
@@ -1087,7 +1105,7 @@ try {
   })
   check('a diff link opens the compact folder and scrolls its selected row below the sticky tree header',
     await compactFolder.getAttribute('aria-expanded') === 'true'
-    && await nestedEntry.getAttribute('aria-current') === 'location'
+    && await nestedEntry.getAttribute('aria-selected') === 'true'
     && await nestedEntry.evaluate(row => {
       const tree = row.closest('[data-diff-tree]')!
       const header = tree.querySelector('[data-diff-tree-header]')!.getBoundingClientRect()

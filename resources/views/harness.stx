@@ -2118,6 +2118,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   const diffTreeOpen = derived(() => storedDiffTreeOpen() === true)
   const collapsedDiffDirectories = state(new Set())
   const diffTreeSelection = state('')
+  const diffTreeFocus = state('')
   const storedDiffTreeWidth = useLocalStorage('harness.diffTreeWidth', 40)
   const diffTreeDragWidth = state(null)
   const diffTreeWidth = derived(() => {
@@ -2276,6 +2277,16 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
       hiddenBelow = row.kind === 'directory' && collapsed.has(row.path) ? row.depth : null
       return true
     })
+  })
+
+  const diffTreeTabStop = derived(() => {
+    const rows = diffTreeRows()
+    const key = diffTreeFocus()
+    const selected = diffTreeSelection()
+    const row = rows.find(row => row.kind + ':' + row.path === key)
+      ?? rows.find(row => row.kind === 'file' && row.path === selected)
+      ?? rows[0]
+    return row ? row.kind + ':' + row.path : ''
   })
 
   function toggleDiffTreeFolders() {
@@ -8478,6 +8489,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     batch(() => {
       diffRequestedFile.set(null)
       diffTreeSelection.set('')
+      diffTreeFocus.set('')
       diffStatus.set('Loading comparison…')
       diffTotals.set(null)
       diffFiles.set([])

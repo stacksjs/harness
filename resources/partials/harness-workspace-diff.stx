@@ -134,8 +134,7 @@
     @endif
   </div>
   <div data-diff-content :data-diff-tree-open="diffTreeShown()" :style="'--diff-tree-width:' + diffTreeWidth() + '%'">
-    <nav id="harness-diff-file-tree" data-diff-tree hidden :hidden="!diffTreeShown()" aria-label="Changed files"
-      @keydown="diffTools?.moveWorkspaceDiffTreeFocus($event)">
+    <nav id="harness-diff-file-tree" data-diff-tree hidden :hidden="!diffTreeShown()" aria-label="Changed files">
       <div data-diff-tree-header>
         <span>Files</span>
         <span data-diff-tree-count :text="diffVisibleFiles().length"></span>
@@ -145,12 +144,16 @@
           <span class="inline-block size-4" :class="diffTreeHasCollapsed() ? 'i-hugeicons-arrow-expand-01' : 'i-hugeicons-arrow-shrink-01'" aria-hidden="true"></span>
         </button>
       </div>
-      <ul>
+      <ul role="tree" aria-label="Changed files" @keydown="diffTools?.moveWorkspaceDiffTreeFocus($event)">
         <template :for="row in diffTreeRows()" :key="row.kind + ':' + row.path">
-          <li>
-            <button type="button" data-diff-tree-node :data-diff-tree-kind="row.kind" :style="'--diff-tree-depth:' + row.depth"
+          <li role="none">
+            <button type="button" role="treeitem" data-diff-tree-node :data-diff-tree-kind="row.kind" :style="'--diff-tree-depth:' + row.depth"
               :aria-expanded="row.kind === 'directory' ? String(!collapsedDiffDirectories().has(row.path)) : null"
-              :aria-current="row.kind === 'file' && diffTreeSelection() === row.path ? 'location' : null"
+              :aria-level="String(row.depth + 1)"
+              :aria-posinset="String(row.position)" :aria-setsize="String(row.siblings)"
+              :aria-selected="row.kind === 'file' ? String(diffTreeSelection() === row.path) : null"
+              :tabindex="diffTreeTabStop() === row.kind + ':' + row.path ? '0' : '-1'"
+              @focus="diffTreeFocus.set(row.kind + ':' + row.path)"
               :aria-label="row.path" :aria-description="row.file?.status || null" :title="row.path" @click="selectDiffTreeRow(row)">
               <span class="shrink-0 size-3.5" :class="row.kind === 'file' ? 'i-hugeicons-file-01' : collapsedDiffDirectories().has(row.path) ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'" aria-hidden="true"></span>
               <span data-diff-tree-name :text="row.name"></span>

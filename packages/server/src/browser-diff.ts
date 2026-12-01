@@ -318,8 +318,8 @@ interface DiffDirectory {
 }
 
 type WorkspaceDiffTreeRow =
-  | { kind: 'directory', path: string, name: string, depth: number }
-  | { kind: 'file', path: string, name: string, depth: number, file: FileChange }
+  | { kind: 'directory', path: string, name: string, depth: number, position: number, siblings: number }
+  | { kind: 'file', path: string, name: string, depth: number, position: number, siblings: number, file: FileChange }
 
 export function workspaceDiffTreeRows(files: readonly FileChange[]): WorkspaceDiffTreeRow[] {
   const root: DiffDirectory = { directories: new Map(), files: [] }
@@ -339,6 +339,8 @@ export function workspaceDiffTreeRows(files: readonly FileChange[]): WorkspaceDi
 
   const rows: WorkspaceDiffTreeRow[] = []
   function append(directory: DiffDirectory, parent: string, depth: number) {
+    const siblings = directory.directories.size + directory.files.length
+    let position = 0
     for (const [name, children] of directory.directories) {
       let label = name
       let branch = children
@@ -348,11 +350,11 @@ export function workspaceDiffTreeRows(files: readonly FileChange[]): WorkspaceDi
         branch = child
       }
       const path = parent + label
-      rows.push({ kind: 'directory', path, name: label, depth })
+      rows.push({ kind: 'directory', path, name: label, depth, position: ++position, siblings })
       append(branch, path + '/', depth + 1)
     }
     for (const file of directory.files)
-      rows.push({ kind: 'file', path: file.path, name: file.path.slice(parent.length), depth, file })
+      rows.push({ kind: 'file', path: file.path, name: file.path.slice(parent.length), depth, position: ++position, siblings, file })
   }
   append(root, '', 0)
   return rows
@@ -360,26 +362,43 @@ export function workspaceDiffTreeRows(files: readonly FileChange[]): WorkspaceDi
 
 export function moveWorkspaceDiffTreeFocus(event: KeyboardEvent): void {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const key = event.key
+  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
   const nodes = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[data-diff-tree-node]'))
   const index = nodes.indexOf(event.target as HTMLButtonElement)
   if (index < 0) return
   event.preventDefault()
-  const next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1
-    : index + (event.key === 'ArrowDown' ? 1 : -1)
-  nodes[Math.max(0, Math.min(next, nodes.length - 1))]?.focus()
+  const current = nodes[index]
+  const expanded = current.getAttribute('aria-expanded')
+  if ((key === 'ArrowRight' && expanded === 'false') || (key === 'ArrowLeft' && expanded === 'true')) {
+    current.click()
+    return
+  }
+  const depth = Number(current.getAttribute('aria-level'))
+  const next = key === 'ArrowLeft' ? nodes.slice(0, index).findLast(row => Number(row.getAttribute('aria-level')) < depth)
+    : key === 'Home' ? nodes[0]
+      : key === 'End' ? nodes.at(-1)
+        : nodes[index + (key === 'ArrowUp' ? -1 : 1)]
+  if (next) {
+    next.focus({ preventScroll: true })
+    revealWorkspaceDiffTreeRow(next)
+  }
+}
+
+function revealWorkspaceDiffTreeRow(row: Element): void {
+  const tree = row.closest<HTMLElement>('[data-diff-tree]:not([hidden])')
+  const header = tree?.querySelector('[data-diff-tree-header]')
+  if (!tree || !header) return
+  const top = header.getBoundingClientRect().bottom
+  const bottom = tree.getBoundingClientRect().bottom
+  const bounds = row.getBoundingClientRect()
+  if (bounds.top < top) tree.scrollTop += bounds.top - top
+  else if (bounds.bottom > bottom) tree.scrollTop += bounds.bottom - bottom
 }
 
 export function revealWorkspaceDiffTreeSelection(pane: Element | undefined): void {
-  const tree = pane?.querySelector<HTMLElement>('[data-diff-tree]:not([hidden])')
-  const header = tree?.querySelector('[data-diff-tree-header]')
-  const selected = tree?.querySelector('[data-diff-tree-node][aria-current="location"]')
-  if (!tree || !header || !selected) return
-  const top = header.getBoundingClientRect().bottom
-  const bottom = tree.getBoundingClientRect().bottom
-  const row = selected.getBoundingClientRect()
-  if (row.top < top) tree.scrollTop += row.top - top
-  else if (row.bottom > bottom) tree.scrollTop += row.bottom - bottom
+  const selected = pane?.querySelector('[data-diff-tree-node][aria-selected="true"]')
+  if (selected) revealWorkspaceDiffTreeRow(selected)
 }
 
 export function focusWorkspaceDiffFile(pane: Element | undefined, path: string): void {

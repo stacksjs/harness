@@ -27,6 +27,9 @@ it('keeps directory and file identities distinct in a changed-file tree', () => 
     ['file', 'old/nested/deep/back\\slash.ts', 'back\\slash.ts', 2],
     ['file', 'old/item [copy].ts', 'item [copy].ts', 1], ['file', 'old', 'old', 0], ['file', 'plain.ts', 'plain.ts', 0],
   ])
+  expect(tree.map(row => [row.position, row.siblings])).toEqual([
+    [1, 3], [1, 2], [1, 1], [2, 2], [2, 3], [3, 3],
+  ])
 })
 
 it('attaches review conversations to the matching side and preserves unanchored history', () => {
