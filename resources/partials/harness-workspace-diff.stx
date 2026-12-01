@@ -69,7 +69,12 @@
         </template>
       </select>
     </label>
-    <button type="button" data-diff-whitespace-control @click="toggleDiffWhitespace" :aria-pressed="diffIgnoreWhitespace() ? 'true' : 'false'" aria-label="Hide whitespace changes" :title="diffIgnoreWhitespace() ? 'Show whitespace changes' : 'Hide whitespace changes'">Whitespace</button>
+    <div class="flex gap-1.5 items-center" role="group" aria-label="Diff filters">
+      <button type="button" data-diff-whitespace-control @click="toggleDiffWhitespace" :aria-pressed="diffIgnoreWhitespace() ? 'true' : 'false'" aria-label="Hide whitespace changes" :title="diffIgnoreWhitespace() ? 'Show whitespace changes' : 'Hide whitespace changes'">Whitespace</button>
+      <button type="button" data-diff-test-control hidden :hidden="!diffTestCount()" @click="toggleDiffTests"
+        :aria-pressed="hideDiffTests() ? 'true' : 'false'" aria-label="Hide test files"
+        :title="hideDiffTests() ? 'Show test files' : 'Hide test files'">Tests</button>
+    </div>
   </div>
   <section data-diff-git-status hidden :hidden="!diffGitStatus()" aria-label="Repository status"
     class="flex flex-wrap gap-x-3 gap-y-1 items-baseline px-3 py-1.5 min-w-0 text-neutral-600 text-xs dark:text-neutral-300">
@@ -128,6 +133,8 @@
       <p data-diff-status role="status"><span :text="diffStatus()">Loading…</span><span hidden :hidden="!diffTotals()"> · <span data-diff-count="addition" :text="'+' + (diffTotals()?.insertions ?? 0)"></span> <span data-diff-count="deletion" :text="'−' + (diffTotals()?.deletions ?? 0)"></span></span></p>
       <button type="button" hidden :hidden="!diffFiles().length" :aria-disabled="diffFileLimits().size ? 'false' : 'true'" @click="collapseDiffFiles">Collapse all</button>
     </div>
+    <p data-diff-empty-patch role="status" hidden :hidden="!diffHiddenTestCount()"
+      :text="diffHiddenTestCount() + (diffHiddenTestCount() === 1 ? ' test file hidden' : ' test files hidden')"></p>
     <p data-diff-empty-patch role="status" hidden :hidden="!diffReviewError()" :text="diffReviewError()"></p>
     <div data-diff-patch>
       <p data-diff-empty-patch hidden :hidden="!diffTruncated()">This patch was truncated because it is too large.</p>
@@ -201,7 +208,7 @@
           </li>
         </template>
       </ul>
-      <details data-diff-raw hidden :hidden="!diffPatch()">
+      <details data-diff-raw hidden :hidden="!diffPatch() || Boolean(diffHiddenTestCount())">
         <summary :text="diffIgnoreWhitespace() ? 'Filtered patch' : 'Raw patch'">Raw patch</summary>
         <pre :text="diffPatch()"></pre>
       </details>

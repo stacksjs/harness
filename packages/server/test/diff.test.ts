@@ -3,11 +3,20 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { expandWorkspaceDiffGap, parseWorkspacePatch, revealWorkspaceDiffContext, workspaceDiffContextKey, workspaceDiffLink, workspaceDiffLinkedRows, workspaceDiffLocation, workspaceDiffRows } from '../src/browser-diff'
+import { expandWorkspaceDiffGap, isTestChangedFile, parseWorkspacePatch, revealWorkspaceDiffContext, workspaceDiffContextKey, workspaceDiffLink, workspaceDiffLinkedRows, workspaceDiffLocation, workspaceDiffRows } from '../src/browser-diff'
 import { capture } from '../src/checkpoint'
 import { MAX_PATCH_BYTES, parseNumstat, parseStatus, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision } from '../src/diff'
 import type { ReviewConversation } from '../src/pull-request-conversations'
 import { assignReviewSplitRows, placeReviewConversations, reviewLineAnchor, reviewLineSelection } from '../src/pull-request-conversations'
+
+it('classifies test and support paths while keeping generated and production files visible', () => {
+  const testFiles = ['src/notes.spec.ts', 'pkg/rules_test.go', 'src/test_routes.py', 'src/AccountTest.java',
+    'screens/Story.stories.tsx', 'src/MockClock.ts', 'src/notes.snap', 'fixtures/request.json', 'pkg\\TeStS\\cases.json']
+  const otherFiles = ['src/Latest.java', 'src/Mockup.ts', 'docs/README.md', 'tests/bun.lock',
+    'tests/schema.generated.ts', 'generated/Contract.test.ts']
+  expect(testFiles.filter(isTestChangedFile)).toEqual(testFiles)
+  expect(otherFiles.filter(isTestChangedFile)).toEqual([])
+})
 
 it('attaches review conversations to the matching side and preserves unanchored history', () => {
   const patch = [

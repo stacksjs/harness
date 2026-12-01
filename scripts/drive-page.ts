@@ -1010,6 +1010,54 @@ check('the comparison picker has a full touch target at phone width', (await rev
 await capture('changes-recorded-turn-phone')
 await reviewComparison.selectOption('session')
 await changedNotes.getByText('hello from the drive', { exact: true }).waitFor()
+const testPath = 'notes.test.ts'
+const fixtureTestFiles = [testPath, 'MockClock.ts', 'schema.generated.spec.ts', 'Latest.java']
+for (const name of fixtureTestFiles) writeFileSync(join(dir, name), 'Fixture change\n')
+try {
+  await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
+  const hideTests = changesPane.getByRole('button', { name: 'Hide test files', exact: true })
+  await hideTests.waitFor()
+  const testFile = changesPane.locator('[data-diff-file="notes.test.ts"]')
+  const mockFile = changesPane.locator('[data-diff-file="MockClock.ts"]')
+  check('the filter starts off and test and mock files are visible', await hideTests.getAttribute('aria-pressed') === 'false'
+    && await testFile.isVisible() && await mockFile.isVisible())
+  await hideTests.click()
+  await changesPane.getByText('2 test files hidden', { exact: true }).waitFor()
+  check('hiding tests keeps code, generated output, and the comparison totals', await testFile.isHidden() && await mockFile.isHidden()
+    && await changesPane.locator('[data-diff-file="schema.generated.spec.ts"]').isVisible()
+    && await changesPane.locator('[data-diff-file="Latest.java"]').isVisible()
+    && await changesPane.locator('[data-diff-raw]').isHidden()
+    && await changesPane.getByText('5 changed files since this session started', { exact: true }).isVisible())
+  check('the test filter has a touch target and does not overflow the phone layout', (await hideTests.boundingBox())!.height >= 44
+    && await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
+  await capture('changes-hide-tests-phone')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await capture('changes-hide-tests-desktop')
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  const testLinkPage = await browserContext.newPage()
+  await testLinkPage.setViewportSize({ width: 390, height: 844 })
+  try {
+    const hash = new URLSearchParams({ file: testPath, side: 'after', line: '1', mode: 'session', ignoreWhitespace: '1' })
+    await testLinkPage.goto(page.url().split('#')[0] + '#diff?' + hash)
+    const linkedTests = testLinkPage.getByRole('button', { name: 'Hide test files', pressed: true })
+    await linkedTests.waitFor()
+    await testLinkPage.getByRole('region', { name: 'Patch for notes.test.ts' }).getByRole('button', { name: 'After line 1', pressed: true }).waitFor()
+    check('a fresh page keeps the test file named by the link visible without showing other tests',
+      await testLinkPage.locator('[data-diff-file="notes.test.ts"]').isVisible()
+      && await testLinkPage.locator('[data-diff-file="MockClock.ts"]').isHidden()
+      && await testLinkPage.getByText('1 test file hidden', { exact: true }).isVisible())
+    await capture('changes-linked-test-phone', testLinkPage)
+  }
+  finally { await testLinkPage.close() }
+  await hideTests.click()
+  await testFile.waitFor()
+  check('clearing the filter restores both test entries', await mockFile.isVisible())
+}
+finally {
+  for (const name of fixtureTestFiles) rmSync(join(dir, name))
+  await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
+}
 const closeChanges = page.getByRole('button', { name: 'Close changes' })
 await closeChanges.waitFor()
 check('phone Changes owns the workspace while the patch stays visible', await page.locator('[data-diff-patch]').isVisible()

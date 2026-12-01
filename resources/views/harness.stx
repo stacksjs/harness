@@ -2114,6 +2114,28 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   const diffFileLimits = state(new Map())
   const diffLayout = useLocalStorage('harness.diffLayout', 'stacked')
   const diffWrap = useLocalStorage('harness.diffWrap', true)
+  const storedHideDiffTests = useLocalStorage('harness.diffHideTestFiles', false)
+  const hideDiffTests = derived(() => storedHideDiffTests() === true)
+  const diffRequestedFile = state(null)
+  const diffTestCount = derived(() => diffFiles().filter(file => file.testFile).length)
+  const diffHiddenTestCount = derived(() => hideDiffTests()
+    ? diffFiles().filter(file => file.testFile && file.path !== diffRequestedFile()).length
+    : 0)
+
+  function isDiffFileVisible(file) {
+    return !hideDiffTests() || !file.testFile || file.path === diffRequestedFile()
+  }
+
+  function toggleDiffTests() {
+    const hide = !hideDiffTests()
+    storedHideDiffTests.set(hide)
+    if (hide && diffLineSelection()?.path !== diffRequestedFile()
+      && diffFiles().some(file => file.testFile && file.path === diffLineSelection()?.path)) {
+      diffLineSelection.set(null)
+      diffLineReveal.set(null)
+      diffLineNotice.set('')
+    }
+  }
   const storedDiffIgnoreWhitespace = useLocalStorage('harness.diffIgnoreWhitespace', true)
   const diffWhitespaceOverride = state(null)
   const diffIgnoreWhitespace = derived(() => diffWhitespaceOverride() ?? (storedDiffIgnoreWhitespace() !== false))
@@ -2172,7 +2194,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     const limits = diffFileLimits()
     const split = diffLayout() === 'split'
     const reveal = diffLineReveal()
-    return diffFiles().map(file => {
+    return diffFiles().filter(isDiffFileVisible).map(file => {
       const limit = limits.get(file.path) || 0
       const fileHunks = hunks.get(file.path)
       const context = limit && matchingDiffContext(file.path, fileHunks)
@@ -8352,6 +8374,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     pendingTurnFile = null
     diffComparisonTarget = undefined
     batch(() => {
+      diffRequestedFile.set(null)
       diffStatus.set('Loading comparison…')
       diffTotals.set(null)
       diffFiles.set([])
@@ -8526,7 +8549,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   }
 
   function showWorkspaceChanges(diff) {
-    const files = diff.error ? [] : diff.files
+    const files = diff.error ? [] : diff.files.map(file => ({ ...file, testFile: diffTools.isTestChangedFile(file.path) }))
     const count = `${diff.files.length} changed file${diff.files.length === 1 ? '' : 's'}`
     const scopes = {
       session: 'since this session started',
@@ -8552,6 +8575,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     }
     pendingTurnFile = null
     batch(() => {
+      if (selectedFile || linked) diffRequestedFile.set(selectedFile || linked.path)
       diffStatus.set(status)
       diffTotals.set(files.length ? { insertions, deletions } : null)
       const patch = diff.error ? '' : diff.patch
@@ -8566,7 +8590,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
           for (const file of files) limits.set(file.path, diffPageSize)
         }
         else if (opening === 'first' && !selectedFile) {
-          const first = files.find(file => hunks.has(file.path))
+          const first = files.find(file => isDiffFileVisible(file) && hunks.has(file.path))
           if (first) limits.set(first.path, diffPageSize)
         }
       }
