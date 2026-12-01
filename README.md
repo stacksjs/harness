@@ -241,6 +241,22 @@ buddy test:types # runs typecheck
 
 Read more about the Buddy CLI in the [official docs](https://stacksjs.org/docs/cli) — every command, every flag, every prompt explained.
 
+## Build a mobile development app
+
+Start the local Harness host with `./buddy harness:serve`, then set `HARNESS_MOBILE_URL` to its address as seen from the device. The address can include a start path, such as a fixture thread. Enter pairing codes in the running app so they stay out of the build.
+
+```sh
+HARNESS_MOBILE_URL=http://127.0.0.1:3789 ./buddy build:ios
+open storage/framework/mobile/ios/Harness.xcodeproj
+
+adb reverse tcp:3789 tcp:3789
+HARNESS_MOBILE_URL=http://127.0.0.1:3789 ./buddy build:android
+```
+
+Run the iOS project in the Simulator from Xcode. For Android, attach an emulator or a device with USB debugging and install the generated debug APK. For a phone connecting over the network, provide the reachable HTTPS address of a pairing-enabled Harness host.
+
+Buddy writes the projects and their build manifests under `storage/framework/mobile/`. Both development shells load the same Harness UI through Craft’s WebView. iOS uses Xcode and Android uses the Android SDK and Gradle.
+
 ## Features
 
 The Stacks framework is a harmony of several “engines” to build any web and/or desktop application, in highly scalable & privacy-friendly ways. It consists of the following engines:
