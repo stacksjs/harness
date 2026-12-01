@@ -165,7 +165,7 @@ try {
     assert.deepEqual(prompts, [draft])
     assert.deepEqual(decisions, [])
     tap(button(pending, 'Allow'), 'Allow')
-    const completed = await recordedState('android-turn-completed', tree => tree.includes(reply) && !button(tree, 'Allow')
+    await recordedState('android-turn-completed', tree => tree.includes(reply) && !button(tree, 'Allow')
       && [...host.engine.current.sessions.values()].some(session => session.turns.some(turn => turn.status === 'complete' && turn.response === reply)))
     assert.equal(host.engine.current.sessions.size, 1)
     const [session] = host.engine.current.sessions.values()
@@ -177,24 +177,32 @@ try {
     console.log('PASS installed Android APK sent one prompt, allowed the fixture request, and rendered the completed reply.')
 
     host.stop()
-    tap(editor(completed), 'Composer')
+    const disconnected = await recordedState('android-offline-disconnected', tree =>
+      tree.includes('Host disconnected.') && Boolean(button(tree, 'Retry connection')) && editor(tree) !== undefined)
+    tap(editor(disconnected), 'Composer')
     await recordedState('android-offline-composer', tree => editor(tree)?.includes('focused="true"') === true && keyboardVisible())
     adb('shell', 'input', 'text', offlineDraft.replaceAll(' ', '%s'))
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
     const offline = await recordedState('android-offline-ready', tree =>
       editor(tree)?.includes('text="' + offlineDraft + '"') === true && Boolean(button(tree, 'Queue')) && !keyboardVisible())
     tap(button(offline, 'Queue'), 'Queue')
-    const hasUnsyncedDraft = (tree: string) => tree.includes(offlineDraft) && tree.includes('Waiting to sync')
+    const hasUnsyncedDraft = (tree: string) =>
+      tree.includes(offlineDraft) && tree.includes('Waiting to sync') && tree.includes('Host disconnected.')
     await recordedState('android-offline-queued', hasUnsyncedDraft)
     assert.deepEqual(prompts, [draft])
 
+    const processId = adb('shell', 'pidof', appId).toString().trim()
+    assert.ok(processId)
     adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    await recordedState('android-offline-background', tree => tree.includes('<node') && !tree.includes('package="' + appId + '"'))
     adb('shell', 'am', 'start', '-W', '-n', appId + '/.MainActivity')
     await recordedState('android-offline-resumed', hasUnsyncedDraft)
+    assert.equal(adb('shell', 'pidof', appId).toString().trim(), processId)
     assert.deepEqual(prompts, [draft])
 
     host = await startHost(port)
     await recordedState('android-offline-delivered', tree => tree.includes(offlineReply) && !tree.includes('Waiting to sync')
+      && !tree.includes('Host disconnected.')
       && host.engine.current.sessions.get(session.id)?.turns.at(-1)?.status === 'complete')
     assert.equal(host.engine.current.sessions.size, 1)
     const recovered = host.engine.current.sessions.get(session.id)

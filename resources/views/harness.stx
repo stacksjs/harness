@@ -672,6 +672,11 @@ defineClientPayload({
     @includeWhen(activeSession, '../partials/harness-question-card')
 
     @if(activeSession)
+      <div data-thread-connection hidden :hidden="Boolean(sessionOnline() || sessionConnecting() || terminalKeyboardViewport())"
+        class="flex flex-wrap gap-x-3 items-center justify-between shrink-0 mb-2 mx-auto px-3 text-[12px] text-neutral-700 dark:text-neutral-200 bg-neutral-50 dark:bg-white/5 border border-black/10 rounded-lg dark:border-white/15">
+        <p role="status" class="py-2" :text="sessionOnline() || sessionConnecting() ? '' : 'Host disconnected. Queued messages sync on reconnect.'"></p>
+        <button type="button" @click="retryThreadConnection" class="min-h-11 font-medium underline underline-offset-2">Retry connection</button>
+      </div>
       <p data-rewind-status role="status" @if(!initialRewind && !initialRewindNotice)hidden@endif :hidden="!revertingId() && !rewindNotice()" :text="revertingId() ? 'Restoring files…' : rewindNotice()" class="mb-2 mx-auto text-neutral-600 text-xs dark:text-neutral-300"></p>
       <div data-conversation-rewind hidden :hidden="!conversationRewind() && !conversationRewindNotice() && !restoredPromptError() && !canRestoreEarlierPrompt()" class="flex flex-wrap gap-2 items-center justify-center mb-2 text-neutral-600 text-xs dark:text-neutral-300">
         <p role="status" :text="conversationRewind()?.status === 'running' ? 'Rewinding conversation…' : conversationRewind()?.status === 'restoring-files' ? 'Restoring worktree files…' : conversationRewindNotice()"></p>
@@ -6048,6 +6053,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   let reconnectLiveSession = () => {}
   onUnmounted(() => disconnectLiveSession())
   useEventListener('online', () => reconnectLiveSession())
+  function retryThreadConnection() { reconnectLiveSession() }
 
   /**
    * Dispatch a command that is not about the open session.

@@ -434,7 +434,7 @@ const RESPONSIVE_SHELL = `
 @media (pointer: coarse) { [data-context-compacted] > details > summary { min-block-size: 44px; } }
 [data-fork-banner] { max-width: var(--workspace-content); justify-content: center; border-top: 1px solid var(--workspace-line); }
 @media (pointer: coarse) { .harness-response-action:not([hidden]) { min-height: 44px; } }
-[data-session-error] { width: min(var(--workspace-content), calc(100% - 2 * var(--workspace-gutter))); }
+:is([data-session-error], [data-thread-connection]) { width: min(var(--workspace-content), calc(100% - 2 * var(--workspace-gutter))); }
 [data-composer] {
   position: relative; box-sizing: border-box;
   grid-template-columns: minmax(0, 1fr);

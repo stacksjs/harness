@@ -3520,6 +3520,9 @@ await phoneQueue.getByText('Follow-up fixture: revised task').waitFor()
 routeOffline = true
 await disconnectFollowUpClient()
 await phone.locator('[data-composer][data-session-online="false"]').waitFor()
+const connectionNotice = phone.locator('[data-thread-connection]')
+await connectionNotice.getByText('Host disconnected. Queued messages sync on reconnect.', { exact: true }).waitFor()
+check('the offline phone can retry from the thread', await connectionNotice.getByRole('button', { name: 'Retry connection' }).isEnabled())
 await phone.locator('[data-prompt]').fill('Follow-up fixture: offline task')
 await phone.getByRole('button', { name: 'Queue', exact: true }).click()
 await phoneQueue.getByText('Waiting to sync').waitFor()
@@ -3538,8 +3541,9 @@ if (screenshotDir) {
   await phone.screenshot({ path: join(screenshotDir, 'follow-ups-phone-offline.png'), animations: 'disabled' })
 }
 routeOffline = false
-await phone.evaluate(() => globalThis.dispatchEvent(new Event('online')))
+await connectionNotice.locator('button').evaluate((button: HTMLButtonElement) => button.click())
 await queue.getByText('Follow-up fixture: offline task').waitFor()
+await connectionNotice.waitFor({ state: 'hidden' })
 await phoneQueue.getByText('Waiting to sync').waitFor({ state: 'hidden' })
 await page.getByRole('button', { name: 'Stop', exact: true }).click()
 await phoneQueue.getByText('Held', { exact: true }).waitFor()
