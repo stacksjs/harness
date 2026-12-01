@@ -2114,6 +2114,65 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   const diffFileLimits = state(new Map())
   const diffLayout = useLocalStorage('harness.diffLayout', 'stacked')
   const diffWrap = useLocalStorage('harness.diffWrap', true)
+  const storedDiffTreeOpen = useLocalStorage('harness.diffTreeOpen', false)
+  const diffTreeOpen = derived(() => storedDiffTreeOpen() === true)
+  const collapsedDiffDirectories = state(new Set())
+  const diffTreeSelection = state('')
+  const storedDiffTreeWidth = useLocalStorage('harness.diffTreeWidth', 40)
+  const diffTreeDragWidth = state(null)
+  const diffTreeWidth = derived(() => {
+    const saved = storedDiffTreeWidth()
+    return diffTreeDragWidth() ?? (Number.isFinite(saved) ? Math.max(25, Math.min(55, saved)) : 40)
+  })
+  let diffTreeDrag = null
+
+  function selectDiffTreeRow(row) {
+    if (row.kind === 'directory') {
+      const collapsed = new Set(collapsedDiffDirectories())
+      if (collapsed.has(row.path)) collapsed.delete(row.path)
+      else collapsed.add(row.path)
+      collapsedDiffDirectories.set(collapsed)
+      return
+    }
+    diffTreeSelection.set(row.path)
+    if (!diffFileLimits().has(row.path)) {
+      setDiffFileLimit(row.path, diffPageSize)
+      void loadDiffContext(row.path)
+    }
+    void nextTick(() => diffTools.focusWorkspaceDiffFile(changesPane.current, row.path))
+  }
+
+  function startDiffTreeResize(event) {
+    const handle = event.currentTarget
+    const width = handle.parentElement?.clientWidth
+    if (event.button !== 0 || diffTreeDrag || !width) return
+    event.preventDefault()
+    handle.focus({ preventScroll: true })
+    diffTreeDrag = { id: event.pointerId, start: event.clientX, width, initial: diffTreeWidth() }
+    handle.setPointerCapture(event.pointerId)
+  }
+
+  function moveDiffTreeResize(event) {
+    const drag = diffTreeDrag
+    if (!drag || drag.id !== event.pointerId) return
+    diffTreeDragWidth.set(Math.max(25, Math.min(55, drag.initial + (drag.start - event.clientX) / drag.width * 100)))
+  }
+
+  function finishDiffTreeResize(event) {
+    if (diffTreeDrag?.id !== event.pointerId) return
+    if (event.type === 'pointerup') storedDiffTreeWidth.set(Math.round(diffTreeWidth()))
+    diffTreeDrag = null
+    diffTreeDragWidth.set(null)
+  }
+
+  function resizeDiffTreeByKey(event) {
+    const widths = { ArrowLeft: diffTreeWidth() + 5, ArrowRight: diffTreeWidth() - 5, Home: 25, End: 55 }
+    const width = widths[event.key]
+    if (!Number.isFinite(width)) return
+    event.preventDefault()
+    storedDiffTreeWidth.set(Math.max(25, Math.min(55, width)))
+  }
+
   const storedHideDiffTests = useLocalStorage('harness.diffHideTestFiles', false)
   const hideDiffTests = derived(() => storedHideDiffTests() === true)
   const diffRequestedFile = state(null)
@@ -2189,12 +2248,18 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   let diffComparisonTarget
   let pendingDiffLineLink = null
   let pendingTurnFile = null
+  const diffVisibleFiles = derived(() => diffFiles().filter(isDiffFileVisible))
+  const diffTreeShown = derived(() => diffTreeOpen() && diffVisibleFiles().length > 0)
+  const diffTreeRows = derived(() => {
+    const files = diffVisibleFiles()
+    return diffTreeOpen() && diffTools ? diffTools.workspaceDiffTreeRows(files, collapsedDiffDirectories()) : []
+  })
   const diffDisplayFiles = derived(() => {
     const hunks = diffHunks()
     const limits = diffFileLimits()
     const split = diffLayout() === 'split'
     const reveal = diffLineReveal()
-    return diffFiles().filter(isDiffFileVisible).map(file => {
+    return diffVisibleFiles().map(file => {
       const limit = limits.get(file.path) || 0
       const fileHunks = hunks.get(file.path)
       const context = limit && matchingDiffContext(file.path, fileHunks)
@@ -8379,6 +8444,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     diffComparisonTarget = undefined
     batch(() => {
       diffRequestedFile.set(null)
+      diffTreeSelection.set('')
       diffStatus.set('Loading comparison…')
       diffTotals.set(null)
       diffFiles.set([])
@@ -8579,7 +8645,14 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     }
     pendingTurnFile = null
     batch(() => {
-      if (selectedFile || linked) diffRequestedFile.set(selectedFile || linked.path)
+      if (selectedFile || linked) {
+        const path = selectedFile || linked.path
+        diffRequestedFile.set(path)
+        diffTreeSelection.set(path)
+        const collapsed = new Set(collapsedDiffDirectories())
+        for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) collapsed.delete(path.slice(0, slash))
+        collapsedDiffDirectories.set(collapsed)
+      }
       diffStatus.set(status)
       diffTotals.set(files.length ? { insertions, deletions } : null)
       const patch = diff.error ? '' : diff.patch

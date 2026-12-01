@@ -1,4 +1,4 @@
-import type { WorkspaceReviewMode } from './diff'
+import type { FileChange, WorkspaceReviewMode } from './diff'
 import type { DiffHunk, DiffLine } from './diff-patch'
 import type { NativeClipboard } from './browser-clipboard'
 import { writeClipboardText } from './browser-clipboard'
@@ -295,6 +295,57 @@ export function revealWorkspaceDiffLine(pane: Element | undefined, location: Dif
     body.scrollTop += lineBounds.top - bodyBounds.top - (body.clientHeight - lineBounds.height) / 2
   if (lineBounds.left < patchBounds.left) patch.scrollLeft += lineBounds.left - patchBounds.left
   else if (lineBounds.right > patchBounds.right) patch.scrollLeft += lineBounds.right - patchBounds.right
+}
+
+interface DiffDirectory {
+  directories: Map<string, DiffDirectory>
+  files: FileChange[]
+}
+
+type WorkspaceDiffTreeRow =
+  | { kind: 'directory', path: string, name: string, depth: number }
+  | { kind: 'file', path: string, name: string, depth: number, file: FileChange }
+
+export function workspaceDiffTreeRows(files: FileChange[], collapsed: ReadonlySet<string>): WorkspaceDiffTreeRow[] {
+  const root: DiffDirectory = { directories: new Map(), files: [] }
+  for (const file of files) {
+    const parts = file.path.split('/')
+    let directory = root
+    for (const part of parts.slice(0, -1)) {
+      let child = directory.directories.get(part)
+      if (!child) {
+        child = { directories: new Map(), files: [] }
+        directory.directories.set(part, child)
+      }
+      directory = child
+    }
+    directory.files.push(file)
+  }
+
+  const rows: WorkspaceDiffTreeRow[] = []
+  function append(directory: DiffDirectory, parent: string, depth: number) {
+    for (const [name, children] of directory.directories) {
+      const path = parent + name
+      rows.push({ kind: 'directory', path, name, depth })
+      if (!collapsed.has(path)) append(children, path + '/', depth + 1)
+    }
+    for (const file of directory.files)
+      rows.push({ kind: 'file', path: file.path, name: file.path.slice(parent.length), depth, file })
+  }
+  append(root, '', 0)
+  return rows
+}
+
+export function moveWorkspaceDiffTreeFocus(event: KeyboardEvent): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const nodes = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[data-diff-tree-node]'))
+  const index = nodes.indexOf(event.target as HTMLButtonElement)
+  if (index < 0) return
+  event.preventDefault()
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1
+    : index + (event.key === 'ArrowDown' ? 1 : -1)
+  nodes[Math.max(0, Math.min(next, nodes.length - 1))]?.focus()
 }
 
 export function focusWorkspaceDiffFile(pane: Element | undefined, path: string): void {

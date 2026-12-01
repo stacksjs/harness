@@ -1032,6 +1032,15 @@ try {
   check('the test filter has a touch target and does not overflow the phone layout', (await hideTests.boundingBox())!.height >= 44
     && await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
   await capture('changes-hide-tests-phone')
+  await changesPane.getByRole('button', { name: 'Show file tree', exact: true }).click()
+  const fileTree = changesPane.getByRole('navigation', { name: 'Changed files', exact: true })
+  const treeNotes = fileTree.getByRole('button', { name: 'notes.txt', exact: true })
+  await treeNotes.press('Enter')
+  await page.waitForFunction(() => document.activeElement?.matches('[data-diff-file="notes.txt"] [data-diff-file-toggle]'))
+  check('the phone file tree obeys the filter and focuses its patch',
+    await fileTree.getByRole('button', { name: testPath, exact: true }).isHidden())
+  await capture('changes-file-tree-phone')
+  await changesPane.getByRole('button', { name: 'Hide file tree', exact: true }).click()
   await page.setViewportSize({ width: 1440, height: 900 })
   await capture('changes-hide-tests-desktop')
   await page.setViewportSize({ width: 390, height: 844 })

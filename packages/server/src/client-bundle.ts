@@ -58,7 +58,7 @@ export { createPromptStash, newComposerDraftId, PROMPT_STASH_KEY } from './packa
 export { composerFileStatus, createComposerFileActions, releaseComposerUploads, restoreRewoundAttachments } from './packages/server/src/browser-composer-files'
 export { discardComposerDraft, expireComposerDraft, persistDraftUndo, restoreComposerDraft, wasComposerDraftDiscarded, watchSidebarDrafts } from './packages/server/src/browser-composer-drafts'
 export { loadRepositoryStatus, loadWorkspaceDiffContext, loadWorkspaceReviewOptions, observeTurnFiles, watchWorkspaceChanges } from './packages/server/src/browser-workspace-changes'
-export { copyWorkspaceDiffLink, currentWorkspaceDiffLink, expandWorkspaceDiffGap, focusWorkspaceDiffFile, hasWorkspaceDiffLine, isTestChangedFile, moveWorkspaceDiffLine, parseWorkspacePatch, revealWorkspaceDiffContext, revealWorkspaceDiffLine, workspaceDiffContextKey, workspaceDiffLinkedRows, workspaceDiffRows } from './packages/server/src/browser-diff'
+export { copyWorkspaceDiffLink, currentWorkspaceDiffLink, expandWorkspaceDiffGap, focusWorkspaceDiffFile, hasWorkspaceDiffLine, isTestChangedFile, moveWorkspaceDiffLine, moveWorkspaceDiffTreeFocus, parseWorkspacePatch, revealWorkspaceDiffContext, revealWorkspaceDiffLine, workspaceDiffContextKey, workspaceDiffLinkedRows, workspaceDiffRows, workspaceDiffTreeRows } from './packages/server/src/browser-diff'
 export { closeTranscriptMenu, useTranscriptControl } from './packages/server/src/browser-transcript-controls'
 export { MAX_COMPOSER_ATTACHMENTS, maxSnoozePresets } from '@harness/contract'
 export { chosenSnoozeTime, createSnoozeEditor, threadSnoozeChoices } from './packages/server/src/browser-thread-snooze'

@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { expandWorkspaceDiffGap, isTestChangedFile, parseWorkspacePatch, revealWorkspaceDiffContext, workspaceDiffContextKey, workspaceDiffLink, workspaceDiffLinkedRows, workspaceDiffLocation, workspaceDiffRows } from '../src/browser-diff'
+import { expandWorkspaceDiffGap, isTestChangedFile, parseWorkspacePatch, revealWorkspaceDiffContext, workspaceDiffContextKey, workspaceDiffLink, workspaceDiffLinkedRows, workspaceDiffLocation, workspaceDiffRows, workspaceDiffTreeRows } from '../src/browser-diff'
 import { capture } from '../src/checkpoint'
 import { MAX_PATCH_BYTES, parseNumstat, parseStatus, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision } from '../src/diff'
 import type { ReviewConversation } from '../src/pull-request-conversations'
@@ -16,6 +16,17 @@ it('classifies test and support paths while keeping generated and production fil
     'tests/schema.generated.ts', 'generated/Contract.test.ts']
   expect(testFiles.filter(isTestChangedFile)).toEqual(testFiles)
   expect(otherFiles.filter(isTestChangedFile)).toEqual([])
+})
+
+it('keeps directory and file identities distinct in a changed-file tree', () => {
+  const paths = ['old', 'old/item [copy].ts', 'old/nested/back\\slash.ts', 'plain.ts']
+  const files = paths.map(path => ({ path, status: 'added' as const, insertions: 1, deletions: 0 }))
+  const tree = workspaceDiffTreeRows(files, new Set())
+  expect(tree.map(row => [row.kind, row.path, row.depth])).toEqual([
+    ['directory', 'old', 0], ['directory', 'old/nested', 1], ['file', 'old/nested/back\\slash.ts', 2],
+    ['file', 'old/item [copy].ts', 1], ['file', 'old', 0], ['file', 'plain.ts', 0],
+  ])
+  expect(workspaceDiffTreeRows(files, new Set(['old'])).map(row => row.path)).toEqual(['old', 'old', 'plain.ts'])
 })
 
 it('attaches review conversations to the matching side and preserves unanchored history', () => {
