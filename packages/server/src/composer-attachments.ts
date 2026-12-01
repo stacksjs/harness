@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { ComposerAttachmentStashes, composerStashRoute } from './composer-attachment-stashes'
 import { AttachmentError, QuestionAttachments } from './question-attachments'
 
+const uploadKeyPattern = /^[a-z0-9_-]{1,128}$/iu
 const draftPattern = /^[a-f\d]{32}$/u
 const attachmentRoute = /^\/composer-attachments(?:\/([a-f\d-]{36}))?$/u
 
@@ -158,7 +159,10 @@ export class ComposerAttachments {
       if (request.method === 'POST' && !id) {
         if (!scopeAvailable(state, uploadScope(scope)))
           return Response.json({ error: 'This draft is unavailable for uploads.' }, { status: 409, headers })
-        const { id, name, size, image } = await this.files.upload(request, 0, bucket, 'composer', owner, url.searchParams.get('name') ?? 'attachment')
+        const key = request.headers.get('idempotency-key')
+        if (key !== null && !uploadKeyPattern.test(key))
+          throw new AttachmentError('This upload key is invalid.')
+        const { id, name, size, image } = await this.files.upload(request, 0, bucket, 'composer', owner, url.searchParams.get('name') ?? 'attachment', key ?? undefined)
         if (image) {
           const path = this.path({ scope, draft, id, name, size, image })
           if (!await imageContentType(Bun.file(path))) {

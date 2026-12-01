@@ -818,8 +818,8 @@ describe('composer attachments', () => {
     const projectScope = `project:${derivedId('c_w')}`
     const sessionScope = `session:${sessionId}`
     const params = (scope: string) => new URLSearchParams({ scope, draft, name: 'fixture.txt' })
-    const upload = async (scope: string, body: string) => {
-      const response = await fetch(`${root}?${params(scope)}`, { method: 'POST', body })
+    const upload = async (scope: string, body: string, key?: string) => {
+      const response = await fetch(`${root}?${params(scope)}`, { method: 'POST', body, headers: key ? { 'Idempotency-Key': key } : undefined })
       expect(response.status).toBe(201)
       return await response.json() as { id: string, name: string }
     }
@@ -840,7 +840,15 @@ describe('composer attachments', () => {
       expect(await send('first-message', direct)).toMatchObject({ t: 'dispatched', replayed: false })
       expect(await send('first-message-retry', direct)).toMatchObject({ t: 'rejected' })
 
-      const second = await upload(sessionScope, 'second attachment contents')
+      const [second, retry] = await Promise.all([
+        upload(sessionScope, 'second attachment contents', 'offline-attachment'),
+        upload(sessionScope, 'second attachment contents', 'offline-attachment'),
+      ])
+      expect(retry).toEqual(second)
+      expect(second.id).not.toBe(first.id)
+      expect((await fetch(`${root}?${params(sessionScope)}`, {
+        method: 'POST', body: 'a different file', headers: { 'Idempotency-Key': 'offline-attachment' },
+      })).status).toBe(409)
       const queue = {
         type: 'session.queue.add', sessionId, text: '',
         uploads: { scope: sessionScope, draft, ids: [second.id] },
@@ -861,6 +869,7 @@ describe('composer attachments', () => {
       harness.stop()
       harness = await start()
       expect(harness.engine.current.sessions.get(sessionId)?.turns.map(turn => turn.attachments?.[0]?.id)).toEqual([first.id, second.id])
+      expect(await upload(sessionScope, 'second attachment contents', 'offline-attachment')).toEqual(second)
       const download = await fetch(`${root}/${first.id}?session=${sessionId}`)
       expect(download.status).toBe(200)
       expect(download.headers.get('content-type')).toBe('application/octet-stream')
