@@ -5337,7 +5337,9 @@ try {
   })
   const providerPath = `/s/${providerSession}`
   await page.goto(new URL(providerPath, baseUrl).href)
-  const providerComposer = page.getByRole('textbox', { name: 'Message', exact: true })
+  // The textarea is visible before the session socket accepts a submit.
+  const providerComposer = page.locator('[data-composer][data-session-online="true"]')
+    .getByRole('textbox', { name: 'Message', exact: true })
   await providerComposer.fill(providerPreviewPrompt)
   await providerComposer.press('Enter')
   await page.getByText('Started the development server.', { exact: true }).waitFor()
