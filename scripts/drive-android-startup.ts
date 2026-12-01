@@ -37,6 +37,7 @@ const database = join(root, 'harness.sqlite')
 const draft = 'Android native draft'
 const requestId = 'android-fixture-approval'
 const tool = 'Read Android fixture'
+const file = 'fixture.txt'
 const reply = 'The Android fixture turn completed.'
 const approval = Promise.withResolvers<boolean>()
 const prompts: string[] = []
@@ -51,7 +52,7 @@ const host = await serve({
       return {
         async *startTurn({ text }): AsyncIterable<ProviderEvent> {
           prompts.push(text)
-          yield { type: 'approval-request', requestId, toolName: tool, args: { file_path: 'fixture.txt' } }
+          yield { type: 'approval-request', requestId, toolName: tool, args: { file_path: file } }
           if (await approval.promise)
             yield { type: 'assistant-delta', text: reply }
           yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
@@ -148,7 +149,8 @@ try {
     console.log('PASS the software keyboard opened and Android Back preserved the draft.')
 
     tap(button(compose, 'Send'), 'Send')
-    const pending = await recordedState('android-turn-approval', tree => tree.includes(tool) && Boolean(button(tree, 'Allow')))
+    const pending = await recordedState('android-turn-approval', tree =>
+      tree.includes(tool) && tree.includes('Requested action. ' + file) && Boolean(button(tree, 'Allow')))
     assert.deepEqual(prompts, [draft])
     assert.deepEqual(decisions, [])
     tap(button(pending, 'Allow'), 'Allow')
