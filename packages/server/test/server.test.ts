@@ -7507,7 +7507,6 @@ describe('terminals over the socket', () => {
       }
       client.send(other)
       const otherTab = await client.until('term-opened')
-      await print(otherTab.termId, 'printf "keep-%d\\n" $((40+2))\n', 'keep-42')
       client.send(open)
       const { termId } = await client.until('term-opened')
       await print(termId, 'export HARNESS_CLEAR_FIXTURE=43; printf "discard-%d\\n" "$HARNESS_CLEAR_FIXTURE"\n', 'discard-43')
@@ -7521,6 +7520,9 @@ describe('terminals over the socket', () => {
       using writer = new Database(join(dir, 'test.sqlite'))
       writer.exec('BEGIN IMMEDIATE')
       try {
+        await print(otherTab.termId, 'printf "keep-%d\\n" $((40+2))\n', 'keep-42')
+        // Let the other pane's 500 ms checkpoint run while writes are locked.
+        await Bun.sleep(550)
         peer.send({ t: 'term-clear', termId })
         expect(await peer.until('term-clear-error', 'term-cleared')).toMatchObject({ t: 'term-clear-error', termId })
       }
