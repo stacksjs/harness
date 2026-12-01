@@ -4868,8 +4868,19 @@ try {
   await capture('workspace-browser-recent')
   await recentAddresses.getByRole('button', { name: 'Remove recent address ' + recentUrl, exact: true }).press('Enter')
   await recentAddresses.waitFor({ state: 'hidden' })
+  // The app restores focus in a nextTick callback, scheduled by the same state
+  // change that hides the list, so reading activeElement the moment the list
+  // goes races it. Poll for the outcome instead of sampling it once.
   check('removing the last recent preview address restores focus to the address field',
-    await previewAddress.evaluate(input => input === document.activeElement))
+    await previewAddress.evaluate(input => new Promise<boolean>((settle) => {
+      const deadline = Date.now() + 4000
+      const look = (): void => {
+        if (input === input.ownerDocument.activeElement) return settle(true)
+        if (Date.now() > deadline) return settle(false)
+        requestAnimationFrame(look)
+      }
+      look()
+    })))
   await visitPreview(`${loopback}/second`)
   await activeFrame.getByRole('heading', { name: 'Second preview page' }).waitFor()
   await browserPane.locator('[data-preview-select="1"]').click()
