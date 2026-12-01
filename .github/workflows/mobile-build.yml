@@ -8,6 +8,7 @@ on:
       - '.github/workflows/mobile-build.yml'
       - 'config/mobile.ts'
       - 'scripts/drive-android-startup.ts'
+      - 'scripts/drive-ios-offline.ts'
       - 'config/deps.ts'
       - 'package.json'
       - 'bun.lock'
@@ -77,6 +78,24 @@ jobs:
           name: harness-${{ matrix.platform }}-development
           path: ${{ runner.temp }}/harness-mobile/
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Verify offline attachments in the installed iOS app
+        if: matrix.platform == 'ios'
+        run: |
+          set -o pipefail
+          artifacts="$RUNNER_TEMP/harness-ios-offline"
+          mkdir -p "$artifacts"
+          bun --config=/dev/null scripts/drive-ios-offline.ts \
+            "$RUNNER_TEMP/harness-ios-derived/Build/Products/Debug-iphonesimulator/Harness.app" \
+            "$artifacts" 2>&1 | tee "$artifacts/driver.log"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.platform == 'ios'
+        with:
+          name: harness-ios-offline
+          path: ${{ runner.temp }}/harness-ios-offline/
+          if-no-files-found: warn
           retention-days: 7
 
       - name: Launch the installed APK on Android
