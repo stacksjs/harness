@@ -7,6 +7,10 @@ on:
         description: Full Craft commit SHA for an Android attachment run from source
         type: string
         required: false
+      android_thread_alert:
+        description: Verify a thread notification tap from Android's notification shade
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -140,6 +144,8 @@ jobs:
 
       - name: Launch the installed APK on Android
         if: matrix.platform == 'android'
+        env:
+          VERIFY_THREAD_ALERT: ${{ inputs.android_thread_alert }}
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
@@ -147,6 +153,9 @@ jobs:
           fixture_args=()
           if [[ -n "${CRAFT_ANDROID_SRC:-}" ]]; then
             fixture_args+=(--offline-file)
+          fi
+          if [[ "$VERIFY_THREAD_ALERT" == 'true' ]]; then
+            fixture_args+=(--thread-alert)
           fi
           bun --config=/dev/null scripts/drive-android-startup.ts \
             "$RUNNER_TEMP/harness-mobile/Harness-debug.apk" "$RUNNER_TEMP/harness-android-startup" "${fixture_args[@]}"
@@ -164,6 +173,8 @@ jobs:
             ${{ runner.temp }}/harness-android-startup/android-turn-*.xml
             ${{ runner.temp }}/harness-android-startup/android-offline-*.png
             ${{ runner.temp }}/harness-android-startup/android-offline-*.xml
+            ${{ runner.temp }}/harness-android-startup/android-alert-*.png
+            ${{ runner.temp }}/harness-android-startup/android-alert-*.xml
             ${{ runner.temp }}/harness-android-startup/android-emulator.json
             ${{ runner.temp }}/harness-android-startup/emulator.log
           if-no-files-found: ignore

@@ -6,13 +6,15 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createAndroidEmulator } from 'craft-native/android'
 import type { ProviderEvent } from '../packages/drivers/src/types'
+import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/index'
 
 const apkArgument = process.argv[2]
 const artifactsArgument = process.argv[3]
 const withOfflineFile = process.argv.includes('--offline-file')
+const withThreadAlert = process.argv.includes('--thread-alert')
 if (!apkArgument || !artifactsArgument)
-  throw new Error('Usage: bun --config=/dev/null scripts/drive-android-startup.ts <debug-apk> <artifacts-directory> [--offline-file]')
+  throw new Error('Usage: bun --config=/dev/null scripts/drive-android-startup.ts <debug-apk> <artifacts-directory> [--offline-file] [--thread-alert]')
 
 const apk = resolve(apkArgument)
 const artifacts = resolve(artifactsArgument)
@@ -45,6 +47,9 @@ const offlineReply = 'The Android queued message completed.'
 const offlineFile = 'HarnessOfflineFixture.txt'
 const offlineContents = 'An attachment selected on Android with the host stopped.'
 const offlineFiles: string[] = []
+const alertTitle = 'Android background notification fixture'
+const alertPrompt = 'Open this Android thread from its alert'
+const alertReply = 'The notified Android thread is ready.'
 const approval = Promise.withResolvers<boolean>()
 const prompts: string[] = []
 const decisions: Array<{ id: string, allowed: boolean }> = []
@@ -64,6 +69,9 @@ const startHost = (port = 0) => serve({
             yield { type: 'approval-request', requestId, toolName: tool, args: { file_path: file } }
             if (await approval.promise)
               yield { type: 'assistant-delta', text: reply }
+          }
+          else if (withThreadAlert && prompt === alertPrompt) {
+            yield { type: 'assistant-delta', text: alertReply }
           }
           else {
             assert.equal(prompt, offlineDraft)
@@ -255,6 +263,59 @@ try {
     }
     assert.deepEqual(decisions, [{ id: requestId, allowed: true }])
     console.log('PASS installed Android APK retained a queued message in the background and delivered it once after the host restarted.')
+
+    if (withThreadAlert) {
+      const landing = await recordedState('android-alert-workspace', tree => Boolean(named(tree, 'Open navigation')))
+      tap(named(landing, 'Open navigation'), 'Open navigation')
+      const navigation = await recordedState('android-alert-navigation', tree => Boolean(named(tree, 'Settings')))
+      tap(named(navigation, 'Settings'), 'Settings')
+      const settings = await recordedState('android-alert-settings', tree => Boolean(named(tree, 'Notifications')))
+      tap(named(settings, 'Notifications'), 'Notifications')
+      const mode = await recordedState('android-alert-preferences', tree => Boolean(named(tree, 'Off')))
+      tap(named(mode, 'Off'), 'Notification mode')
+      const options = await recordedState('android-alert-options', tree => Boolean(named(tree, 'Notifications only')))
+      tap(named(options, 'Notifications only'), 'Notifications only')
+      const allowButton = await recordedState('android-alert-opt-in', tree => Boolean(named(tree, 'Allow notifications')))
+      tap(named(allowButton, 'Allow notifications'), 'Allow notifications')
+      const permission = await recordedState('android-alert-system-permission', tree => tree.includes('permissioncontroller')
+        && Boolean(named(tree, 'Allow') || named(tree, 'ALLOW')))
+      tap(named(permission, 'Allow') || named(permission, 'ALLOW'), 'Android notification permission')
+      const granted = await recordedState('android-alert-permission-granted', tree => tree.includes('Notifications are allowed.')
+        && Boolean(named(tree, 'Close settings')))
+      tap(named(granted, 'Close settings'), 'Close settings')
+      await recordedState('android-alert-before-background', tree => tree.includes(offlineReply) && editor(tree) !== undefined)
+
+      const alertFixture = 'android-alert-session'
+      const alertSession = derivedId(alertFixture)
+      await host.engine.dispatch({ id: alertFixture, at: Date.now(), command: {
+        type: 'session.create', workspaceId: derivedId('android-smoke-project'), driverKind: 'claude',
+      } })
+      await host.engine.dispatch({ id: alertFixture + '-title', at: Date.now(), command: {
+        type: 'session.organize', sessionId: alertSession, action: 'rename', title: alertTitle,
+      } })
+      adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+      await recordedState('android-alert-background', tree => tree.includes('<node') && !tree.includes('package="' + appId + '"'), { captureScreen: false })
+      await host.engine.dispatch({ id: alertFixture + '-turn', at: Date.now(), command: {
+        type: 'session.turn.start', sessionId: alertSession, text: alertPrompt,
+      } })
+      adb('shell', 'cmd', 'statusbar', 'expand-notifications')
+      await recordedState('android-alert-shade', tree => tree.includes('com.android.systemui')
+        && Boolean(named(tree, 'Thread completed') && named(tree, alertTitle)))
+
+      const running = adb('shell', 'pidof', appId).toString().trim()
+      adb('shell', 'am', 'kill', appId)
+      await recordedState('android-alert-cold-launch-ready', tree => tree.includes('com.android.systemui')
+        && Boolean(named(tree, alertTitle))
+        && !adb('shell', `pidof ${appId} || true`).toString().trim(), { captureScreen: false })
+      const cold = await recordedState('android-alert-cold-shade', tree => Boolean(named(tree, alertTitle)))
+      tap(named(cold, alertTitle), 'Android thread notification')
+      await recordedState('android-alert-delivered-thread', tree => tree.includes(alertPrompt) && tree.includes(alertReply) && !tree.includes(offlineReply))
+      assert.notEqual(adb('shell', 'pidof', appId).toString().trim(), running)
+      assert.deepEqual(host.engine.current.sessions.get(alertSession)?.turns.map(turn => [turn.prompt, turn.response]), [[alertPrompt, alertReply]])
+      assert.deepEqual(prompts, [draft, offlineDraft, alertPrompt])
+      console.log('PASS Android granted notification permission, showed the thread alert, and opened its thread after a cold start.')
+    }
+
   }
   finally { await device.dispose() }
 }

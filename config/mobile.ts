@@ -29,6 +29,6 @@ export default {
   android: {
     ...webShell,
     packageName: 'com.stacksjs.harness',
-    capabilities: { localNetwork: true, secureStorage: true },
+    capabilities: { localNetwork: true, secureStorage: true, localNotifications: true },
   },
 } satisfies MobileConfig
