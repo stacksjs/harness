@@ -150,6 +150,7 @@ const connectorGate = Promise.withResolvers<void>()
 const connectorWithdrawal = Promise.withResolvers<void>()
 const followUpGate = Promise.withResolvers<void>()
 const followUpDelivery: string[] = []
+let offlineFollowUpAttachment = ''
 const liveSidebarPrompt = 'Verify the sidebar updates on another client.'
 const liveSidebarTurn = Promise.withResolvers<void>()
 const backgroundLaunches: StartTurnInput[] = []
@@ -279,7 +280,12 @@ const instance: ProviderInstance = {
       return
     }
     if (input.text.startsWith('Follow-up fixture:')) {
-      followUpDelivery.push(input.text)
+      const prompt = input.text.split('\n', 1)[0]!
+      followUpDelivery.push(prompt)
+      if (prompt === 'Follow-up fixture: offline task') {
+        const path = input.text.split('- ')[1]
+        if (path) offlineFollowUpAttachment = await Bun.file(JSON.parse(path)).text()
+      }
       yield { type: 'assistant-delta', text: 'Received the queued message.' }
       yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
       return
@@ -3511,8 +3517,23 @@ await followUpClient.routeWebSocket('**/ws', async (route) => {
   route.connectToServer()
   disconnectFollowUpClient = () => route.close({ code: 1001 })
 })
+const uploadReceipts: string[] = []
+await followUpClient.route('**/composer-attachments?**', async (route) => {
+  if (route.request().method() !== 'POST') { await route.continue(); return }
+  if (routeOffline) { await route.abort(); return }
+  // Playwright WebKit's route.fetch() cannot read the File body. Let the
+  // browser deliver it directly there and inject a lost receipt in Chromium.
+  if (browserName === 'webkit' || uploadReceipts.length) { await route.continue(); return }
+  const receipt = await route.fetch()
+  if (receipt.ok()) uploadReceipts.push((await receipt.json()).id)
+  await route.abort()
+})
 const phone = await followUpClient.newPage()
 phone.on('pageerror', e => pageErrors.push(e.message))
+phone.on('response', async (response) => {
+  if (new URL(response.url()).pathname === '/composer-attachments' && response.request().method() === 'POST' && response.ok())
+    uploadReceipts.push((await response.json()).id)
+})
 await phone.goto(page.url())
 await phone.locator('[data-composer][data-session-online="true"]').waitFor()
 const phoneQueue = phone.getByRole('region', { name: 'Queued messages' })
@@ -3524,12 +3545,19 @@ const connectionNotice = phone.locator('[data-thread-connection]')
 await connectionNotice.getByText('Host disconnected. Queued messages sync on reconnect.', { exact: true }).waitFor()
 check('the offline phone can retry from the thread', await connectionNotice.getByRole('button', { name: 'Retry connection' }).isEnabled())
 await phone.locator('[data-prompt]').fill('Follow-up fixture: offline task')
+const offlineFile = { name: 'offline-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('P17 offline attachment bytes') }
+await phone.locator('[data-composer-file-input]').setInputFiles(offlineFile)
+await phone.locator('[data-composer-file][data-status="queued"]').waitFor()
+await phone.reload()
+await phone.locator('[data-composer-file][data-status="queued"]').filter({ hasText: offlineFile.name }).waitFor()
+check('the disconnected composer restores its attachment after reload', await phone.locator('[data-prompt]').inputValue() === 'Follow-up fixture: offline task')
 await phone.getByRole('button', { name: 'Queue', exact: true }).click()
 await phoneQueue.getByText('Waiting to sync').waitFor()
 await phone.reload()
 await phoneQueue.getByText('Follow-up fixture: offline task').waitFor()
-check('offline text and host queue survive the browser closing and reopening',
+check('offline text, its attachment, and host queue survive the browser closing and reopening',
   await phoneQueue.getByText('Waiting to sync').isVisible()
+  && await phoneQueue.getByText(offlineFile.name, { exact: true }).isVisible()
   && await phoneQueue.getByText('Follow-up fixture: revised task').isVisible())
 await phone.locator('[data-prompt]').fill('Discard this unsynced message.')
 await phone.getByRole('button', { name: 'Queue', exact: true }).click()
@@ -3538,11 +3566,13 @@ await unsynced.getByRole('button', { name: 'Remove unsynced message' }).click()
 await unsynced.waitFor({ state: 'hidden' })
 if (screenshotDir) {
   await phoneQueue.scrollIntoViewIfNeeded()
-  await phone.screenshot({ path: join(screenshotDir, 'follow-ups-phone-offline.png'), animations: 'disabled' })
+  await capture('follow-ups-phone-offline', phone)
 }
 routeOffline = false
 await connectionNotice.locator('button').evaluate((button: HTMLButtonElement) => button.click())
 await queue.getByText('Follow-up fixture: offline task').waitFor()
+check(browserName === 'chromium' ? 'retries after a lost upload receipt reuse the same attachment' : 'WebKit sends the restored File directly to the host',
+  browserName === 'chromium' ? uploadReceipts.length === 2 && uploadReceipts[0] === uploadReceipts[1] : uploadReceipts.length === 1)
 await connectionNotice.waitFor({ state: 'hidden' })
 await phoneQueue.getByText('Waiting to sync').waitFor({ state: 'hidden' })
 await page.getByRole('button', { name: 'Stop', exact: true }).click()
@@ -3557,6 +3587,7 @@ await phoneQueue.waitFor({ state: 'hidden' })
 await phone.locator('[data-session-state][data-state="idle"]').waitFor({ state: 'attached' })
 check('explicit resume drains the edited order once, including the offline message',
   JSON.stringify(followUpDelivery) === JSON.stringify(['Follow-up fixture: revised task', 'Follow-up fixture: first task', 'Follow-up fixture: offline task']))
+check('the resumed provider receives the exact offline attachment bytes', offlineFollowUpAttachment === offlineFile.buffer.toString())
 await followUpClient.close()
 
 fixtureCodexReady = true

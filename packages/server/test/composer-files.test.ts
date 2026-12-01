@@ -7,6 +7,7 @@
  * the same answer.
  */
 
+import type { ComposerFileCache } from '../src/browser-composer-file-cache'
 import type { ComposerDraftFile } from '../src/browser-composer-files'
 import { afterEach, describe, expect, it } from 'bun:test'
 import { composerFileStatus, createComposerFileActions } from '../src/browser-composer-files'
@@ -21,8 +22,8 @@ interface Harness {
 }
 
 /** The island's state, as plain values. */
-function harness(overrides: { inputBlocked?: () => boolean } = {}): Harness {
-  let held: ComposerDraftFile[] = []
+function harness(overrides: { inputBlocked?: () => boolean, cache?: ComposerFileCache, initial?: ComposerDraftFile[] } = {}): Harness {
+  let held: ComposerDraftFile[] = overrides.initial ?? []
   const sources = new Map<string, File>()
   const errors: string[] = []
   let keys = 0
@@ -36,6 +37,7 @@ function harness(overrides: { inputBlocked?: () => boolean } = {}): Harness {
     focusEditor: () => {},
     sources,
     scope: 'session:1',
+    cache: overrides.cache,
   })
   return { actions, files: () => held, sources, errors }
 }
@@ -62,7 +64,7 @@ describe('composer attachments while the host is away', () => {
     const [file] = files()
     expect(file?.status).toBe('queued')
     expect(file?.error).toBe('')
-    expect(composerFileStatus(file!)).toBe('Waiting for the host…')
+    expect(composerFileStatus(file!)).toBe('Waiting for the host. Keep this tab open.')
     // The bytes are still here, which is what makes the retry possible.
     expect(sources.has(file!.key)).toBe(true)
   })
@@ -84,6 +86,31 @@ describe('composer attachments while the host is away', () => {
     expect(uploads).toBe(1)
     expect(files()[0]).toMatchObject({ id: 'att_1', status: 'ready', name: 'notes.txt' })
     expect(sources.size).toBe(0)
+  })
+
+  it('restores the bytes after reload and discards them after the receipt', async () => {
+    const saved = new Map<string, File>()
+    const cache: ComposerFileCache = {
+      async put({ scope, draft }, key, file) { saved.set(`${scope}/${draft}/${key}`, file) },
+      async get({ scope, draft }, key) { return saved.get(`${scope}/${draft}/${key}`) },
+      async remove({ scope, draft }, key) { saved.delete(`${scope}/${draft}/${key}`) },
+    }
+    globalThis.fetch = (() => Promise.reject(new TypeError('Failed to fetch'))) as typeof fetch
+    const draft = harness({ cache })
+    draft.actions.add([attachment()])
+    await settle()
+    expect(draft.files()[0]).toMatchObject({ status: 'queued', durable: true })
+
+    const reloaded = harness({ cache, initial: structuredClone(draft.files()) })
+    expect(reloaded.sources.size).toBe(0)
+    globalThis.fetch = (async (_url, init) => {
+      expect(await (init?.body as File).text()).toBe('hello')
+      expect(new Headers(init?.headers).get('Idempotency-Key')).toBe(draft.files()[0]!.key)
+      return Response.json({ id: 'att_1', name: 'notes.txt', size: 5, image: false })
+    }) as typeof fetch
+    await reloaded.actions.retryPending()
+    expect(reloaded.files()[0]).toMatchObject({ id: 'att_1', status: 'ready', durable: false })
+    expect(saved.size).toBe(0)
   })
 
   it('leaves a refusal alone, because retrying it would get the same answer', async () => {

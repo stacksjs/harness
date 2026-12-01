@@ -1,8 +1,8 @@
-import type { ComposerAttachment, ComposerUploads } from '@harness/contract'
-import { MAX_COMPOSER_ATTACHMENTS } from '@harness/contract'
+import type { ComposerAttachment } from '@harness/contract'
+import type { ComposerFileCache, ComposerUploadSource } from './browser-composer-file-cache'
+import { MAX_COMPOSER_ATTACHMENTS, MAX_QUESTION_FILE_BYTES } from '@harness/contract'
+import { composerFileCache } from './browser-composer-file-cache'
 import { newComposerDraftId } from './browser-prompt-stash'
-
-type UploadSource = Pick<ComposerUploads, 'scope' | 'draft'>
 
 export interface ComposerDraftFile {
   key: string
@@ -10,28 +10,26 @@ export interface ComposerDraftFile {
   name: string
   size: number
   image?: boolean
-  /**
-   * `queued` is an upload the host could not be reached for. The file is
-   * still held in memory, so it goes up when the connection returns rather
-   * than asking the person to attach it again.
-   */
+  /** A queued upload is waiting for the host. */
   status: 'uploading' | 'ready' | 'failed' | 'queued'
   error?: string
+  durable?: boolean
 }
 
 interface ComposerFileOptions {
   files: () => ComposerDraftFile[]
-  upload: () => UploadSource | undefined
-  setFiles: (files: ComposerDraftFile[], source: UploadSource) => void
+  upload: () => ComposerUploadSource | undefined
+  setFiles: (files: ComposerDraftFile[], source: ComposerUploadSource) => void
   setError: (message: string) => void
   inputBlocked: () => boolean
   newKey: () => string
   focusEditor: () => void
   sources: Map<string, File>
   scope: string
+  cache?: ComposerFileCache
 }
 
-function attachmentUrl(upload: UploadSource, id = '', name = ''): string {
+function attachmentUrl(upload: ComposerUploadSource, id = '', name = ''): string {
   const params = new URLSearchParams({ scope: upload.scope, draft: upload.draft })
   if (name) params.set('name', name)
   return `/composer-attachments${id ? '/' + id : ''}?${params}`
@@ -39,59 +37,81 @@ function attachmentUrl(upload: UploadSource, id = '', name = ''): string {
 
 export function composerFileStatus(file: ComposerDraftFile): string {
   if (file.status === 'uploading') return 'Uploading…'
-  if (file.status === 'queued') return 'Waiting for the host…'
+  if (file.status === 'queued') return file.durable ? 'Waiting for the host…' : 'Waiting for the host. Keep this tab open.'
   if (file.status === 'failed') return file.error || 'Upload failed.'
   if (file.size < 1024) return file.size + ' B'
   if (file.size < 1024 * 1024) return Math.round(file.size / 1024) + ' KiB'
   return (file.size / (1024 * 1024)).toFixed(1) + ' MiB'
 }
 
-export function releaseComposerUploads(source: UploadSource, files: ComposerDraftFile[]): void {
+export function releaseComposerUploads(source: ComposerUploadSource, files: Pick<ComposerDraftFile, 'key' | 'id' | 'status' | 'durable'>[]): void {
   for (const file of files) {
     if (file.id) void fetch(attachmentUrl(source, file.id), { method: 'DELETE' }).catch(() => {})
+    if (file.durable || file.status === 'uploading') void composerFileCache.remove(source, file.key).catch(() => {})
   }
 }
 
-export function createComposerFileActions(options: ComposerFileOptions) {
-  const { files, upload, setFiles, setError, inputBlocked, newKey, focusEditor, sources, scope } = options
+export class ComposerUploadConnectionError extends Error {}
 
-  function removeUploaded(source: UploadSource, id: string): void {
-    void fetch(attachmentUrl(source, id), { method: 'DELETE' }).catch(() => {})
+export async function uploadComposerFile(target: ComposerUploadSource, key: string, source: File): Promise<Pick<ComposerAttachment, 'id' | 'name' | 'size' | 'image'>> {
+  let response: Response
+  try {
+    response = await fetch(attachmentUrl(target, '', source.name), {
+      method: 'POST',
+      body: source,
+      headers: { 'Content-Type': source.type || 'application/octet-stream', 'Idempotency-Key': key },
+    })
   }
+  catch {
+    throw new ComposerUploadConnectionError('Could not reach the host to upload this attachment.')
+  }
+  const file = await response.json().catch(() => null) as (Pick<ComposerAttachment, 'id' | 'name' | 'size' | 'image'> & { error?: string }) | null
+  if (!response.ok) throw new Error(file?.error || 'Upload failed. Try again.')
+  if (!file?.id) throw new ComposerUploadConnectionError('The host did not return the attachment receipt.')
+  return file
+}
+
+export function createComposerFileActions(options: ComposerFileOptions) {
+  const { files, upload, setFiles, setError, inputBlocked, newKey, focusEditor, sources, scope, cache = composerFileCache } = options
+  const inFlight = new Set<string>()
 
   async function sendFile(key: string): Promise<void> {
     const target = upload()
-    const source = sources.get(key)
-    if (!target || !source || inputBlocked()) return
+    const draftFile = files().find(file => file.key === key)
+    if (!target || !draftFile || draftFile.status === 'ready' || inputBlocked() || inFlight.has(key)) return
     const update = (changes: Partial<ComposerDraftFile>): boolean => {
-      if (upload()?.draft !== target.draft || !files().some(file => file.key === key)) return false
+      const current = upload()
+      if (current?.draft !== target.draft || current.scope !== target.scope || !files().some(file => file.key === key)) return false
       setFiles(files().map(file => file.key === key ? { ...file, ...changes } : file), target)
       return true
     }
-    update({ status: 'uploading', error: '' })
-    let response: Response
+    inFlight.add(key)
     try {
-      response = await fetch(attachmentUrl(target, '', source.name), {
-        method: 'POST',
-        body: source,
-        headers: { 'Content-Type': source.type || 'application/octet-stream' },
-      })
-    }
-    catch {
-      // No answer at all, which is the host being away rather than the host
-      // refusing the file. A queued message is held for the same reason, so
-      // its attachments wait with it instead of being lost.
-      update({ status: 'queued', error: '' })
-      return
-    }
-    try {
-      const file = await response.json().catch(() => null) as (Pick<ComposerAttachment, 'id' | 'name' | 'size' | 'image'> & { error?: string }) | null
-      if (!response.ok || !file?.id) throw new Error(file?.error || 'Upload failed. Try again.')
-      if (!update({ ...file, status: 'ready' })) removeUploaded(target, file.id)
-      sources.delete(key)
+      const memory = sources.get(key)
+      const source = memory ?? await cache.get(target, key).catch(() => undefined)
+      if (!source) {
+        update({ status: 'failed', error: 'Upload interrupted. Attach this file again.', durable: false })
+        return
+      }
+      if (source.size > MAX_QUESTION_FILE_BYTES) throw new Error('This file exceeds the attachment size limit.')
+      const durable = draftFile.durable || !memory || await cache.put(target, key, source).then(() => true, () => false)
+      if (!update({ status: 'uploading', error: '', durable })) {
+        if (!sources.has(key)) await cache.remove(target, key).catch(() => {})
+        return
+      }
+      const file = await uploadComposerFile(target, key, source)
+      if (update({ ...file, status: 'ready', durable: false })) {
+        sources.delete(key)
+        if (durable) await cache.remove(target, key).catch(() => {})
+      }
+      else if (!sources.has(key)) releaseComposerUploads(target, [{ ...draftFile, ...file }])
     }
     catch (cause) {
-      update({ status: 'failed', error: cause instanceof Error ? cause.message : 'Upload failed. Try again.' })
+      if (cause instanceof ComposerUploadConnectionError) update({ status: 'queued', error: '' })
+      else update({ status: 'failed', error: cause instanceof Error ? cause.message : 'Upload failed. Try again.' })
+    }
+    finally {
+      inFlight.delete(key)
     }
   }
 
@@ -112,7 +132,10 @@ export function createComposerFileActions(options: ComposerFileOptions) {
       return { key, name: file.name, size: file.size, status: 'uploading' }
     })
     setError('')
-    if (replacing) sources.delete(replacing)
+    if (replacing) {
+      sources.delete(replacing)
+      void cache.remove(target, replacing).catch(() => {})
+    }
     setFiles([...current, ...added], target)
     for (const file of added) void sendFile(file.key)
   }
@@ -146,7 +169,7 @@ export function createComposerFileActions(options: ComposerFileOptions) {
     retry: sendFile,
     /** Every file that was waiting for the host, now that it is back. */
     async retryPending(): Promise<void> {
-      const waiting = files().filter(file => file.status === 'queued' && sources.has(file.key))
+      const waiting = files().filter(file => file.status === 'queued' || file.status === 'uploading')
       await Promise.all(waiting.map(file => sendFile(file.key)))
     },
     remove(key: string) {
@@ -157,7 +180,8 @@ export function createComposerFileActions(options: ComposerFileOptions) {
       sources.delete(key)
       setError('')
       setFiles(files().filter(item => item.key !== key), target)
-      if (file.id) removeUploaded(target, file.id)
+      if (file.id) releaseComposerUploads(target, [file])
+      void cache.remove(target, key).catch(() => {})
       focusEditor()
     },
     preview(id: string): string | null {
@@ -167,7 +191,7 @@ export function createComposerFileActions(options: ComposerFileOptions) {
   }
 }
 
-export async function restoreRewoundAttachments(sessionId: number, operation: string, upload: UploadSource): Promise<ComposerDraftFile[]> {
+export async function restoreRewoundAttachments(sessionId: number, operation: string, upload: ComposerUploadSource): Promise<ComposerDraftFile[]> {
   const query = new URLSearchParams({ session: String(sessionId), operation, ...upload })
   const response = await fetch(`/composer-attachments/rewind?${query}`, { method: 'PUT' })
   if (!response.ok) {

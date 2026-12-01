@@ -2494,7 +2494,8 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   const followUpPreference = derived(() => settings().followUpBehavior)
   const oppositeFollowUp = derived(() => followUpPreference() === 'steer' ? 'queue' : 'steer')
   const steeringPending = derived(() => followUps().entries.some(entry => entry.steering))
-  const localFollowUps = useLocalStorage(`harness.follow-ups.v1:${activeProfile || 0}:${promptScope}`, [], { listenToStorageChanges: false })
+  const localFollowUpsKey = `harness.follow-ups.v1:${activeProfile || 0}:${promptScope}`
+  const localFollowUps = useLocalStorage(localFollowUpsKey, [], { listenToStorageChanges: false })
   const sessionOnline = state(false)
   const sessionConnecting = state(Boolean(sessionId && serverUrl && codecUrl))
   const outboxSending = state('')
@@ -3148,8 +3149,14 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     return !editingFollowUp() && first?.supportsFeedback ? first : null
   })
 
+  function canQueueOfflineAttachments() {
+    return sessionId && !sessionOnline() && !sessionConnecting() && followUpActions()
+      && !pendingProviderSwitch() && !approvalFeedbackTarget() && !inputRequest()
+      && composerFiles().every(file => file.status === 'ready' || (file.status === 'queued' && file.durable))
+  }
+
   function sendButtonDisabled() {
-    if (!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting()) return true
+    if (!hasComposerMessage() || (composerFilesPending() && !canQueueOfflineAttachments()) || startPending() || conversationRewind() || sessionConnecting()) return true
     const approval = approvalFeedbackTarget()
     if (approval) return !sessionOnline() || approvalBusy(approval.approvalId)
     return handoffBlocked() || (canSteerDraft() && followUpPreference() === 'steer' && steeringPending())
@@ -9969,7 +9976,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     composerFileActions.set(composerDraftTools.createComposerFileActions({
       files: composerFiles, upload: () => composerDraft()?.upload, setFiles: setComposerFiles,
       setError: message => composerFilesError.set(message), inputBlocked: () => startPending() || Boolean(editingFollowUp()),
-      newKey: newCommandId, focusEditor: () => promptRef.current?.focus(),
+      newKey: composerDraftTools.newComposerDraftId, focusEditor: () => promptRef.current?.focus(),
       sources: composerUploadSources, scope: uploadScope,
     }))
     const sidebar = sidebarRef.current
@@ -9983,6 +9990,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     }
     draftToolsReady.set(true)
     if (deferredCitationRestore) restorePrompt()
+    void composerFileActions()?.retryPending()
     if (sessionId) {
       try {
         const droppedFiles = await composerDraftTools.takeThreadFileDrop(sessionId)
@@ -10090,11 +10098,6 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     if (!current?.text && !current?.files?.length && !current?.terminalExcerpts?.length) return
     sharedPromptNotice.set(current.linkNotice || '')
     if (current === first && (first.files?.length || first.terminalExcerpts?.length)) composerDraft.set(first)
-    if (current.files?.some(file => file.status === 'uploading' && !composerUploadSources.has(file.key))) {
-      const files = current.files.map(file => file.status === 'uploading' && !composerUploadSources.has(file.key)
-        ? { ...file, status: 'failed', error: 'Upload interrupted. Attach this file again.' } : file)
-      composerDraft.set({ ...current, files })
-    }
     if (typeof current.provider === 'string' && KNOWN_DRIVERS.includes(agentChoice(current.provider).driverKind)) {
       draftProvider.set(current.provider)
       draftModel.set(typeof current.model === 'string' ? current.model : '')
@@ -10272,7 +10275,8 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     const raw = box?.value ?? ''
     const plainText = raw.trim()
     const text = citedComposerText(plainText)
-    if (!hasComposerMessage() || startPending() || composerFilesPending() || conversationRewind()) return
+    const deferUploads = composerFilesPending() && !background && canQueueOfflineAttachments()
+    if (!hasComposerMessage() || startPending() || (composerFilesPending() && !deferUploads) || conversationRewind()) return
     const files = editingFollowUp() ? [] : composerFiles()
     const terminalExcerpts = composerTerminalExcerpts()
     const approval = approvalFeedbackTarget()
@@ -10335,7 +10339,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     rememberPrompt()
     const draft = composerDraft()
     const commandId = draft?.commandId ?? newCommandId()
-    const uploads = files.length ? { ...draft.upload, ids: files.map(file => file.id) } : null
+    const uploads = files.length && !deferUploads ? { ...draft.upload, ids: files.map(file => file.id) } : null
     const attachmentInput = { ...(uploads ? { uploads } : {}), ...(terminalExcerpts.length ? { terminalExcerpts } : {}) }
     if (draft) composerDraft.set({ ...draft, commandId })
 
@@ -10386,7 +10390,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
       return
     }
 
-    if (canSteerDraft() && mode === 'steer') {
+    if (!deferUploads && canSteerDraft() && mode === 'steer') {
       if (steeringPending()) return
       startPending.set(true)
       try {
@@ -10413,7 +10417,19 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
       || (freshContext.freshContext && followUps().entries.length))) {
       const actions = followUpActions()
       if (!actions) return
-      const accepted = actions.stage({ id: commandId, text, ...attachmentInput, ...(uploads ? { fileNames: files.map(file => file.name) } : {}), ...(codexSelection ? { codexSelection } : {}), ...(modelSelection ? { modelSelection } : {}), ...freshContext })
+      let accepted
+      try {
+        accepted = actions.stage({
+          id: commandId, text, ...attachmentInput, ...(files.length ? { fileNames: files.map(file => file.name) } : {}),
+          ...(deferUploads ? { deferredUploads: { source: draft.upload, files } } : {}),
+          ...(codexSelection ? { codexSelection } : {}), ...(modelSelection ? { modelSelection } : {}), ...freshContext,
+        })
+      }
+      catch {
+        composerFilesError.set('Could not save the queued message on this device. Your draft is still here.')
+        return
+      }
+      if (deferUploads) for (const file of files) composerUploadSources.delete(file.key)
       if (freshArm && storedFreshSession() === freshArm) storedFreshSession.set('')
       box.value = ''
       composerText.set('')
@@ -11885,6 +11901,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
         restorePrompt()
       },
       editing: editingFollowUp, local: localFollowUps, sending: outboxSending, pending: queueActionPending,
+      persistLocal: entries => localStorage.setItem(localFollowUpsKey, JSON.stringify(entries)),
       send: sendCommand, alert: stxAlert,
       transcript: () => transcriptRef.current, steeringMessage: () => steeringMessage.current,
     }))
