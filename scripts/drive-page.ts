@@ -3924,20 +3924,28 @@ check('manual wake and keyboard Undo from the composer restore the original pin'
 
 const previousPin = harness.engine.current.sessions.get(steerSessionId)?.navigation?.pinnedOrder
 await page.setViewportSize({ width: 390, height: 844 })
+const undoPrompt = page.locator('[data-prompt]')
+const pinnedUndoRow = page.locator(`[data-section-id^="pinned-"] [data-item-id="${steerSessionId}"]`)
+await pinnedUndoRow.waitFor({ state: 'attached' })
+await undoPrompt.evaluate(element => element.setAttribute('data-undo-drive-composer', ''))
 await threadActionsTrigger.click()
 await threadActions.getByRole('button', { name: 'Unpin thread', exact: true }).click()
 const compactUndo = page.locator('[data-compact-thread-undo] [data-thread-undo]')
 await compactUndo.getByText('Thread unpinned').waitFor()
+await pinnedUndoRow.waitFor({ state: 'detached' })
 check('the action menu releases the phone Undo control as soon as it appears', !await threadActions.isVisible())
 await capture('thread-undo-phone')
-const undoPrompt = page.locator('[data-prompt]')
 await undoPrompt.press('x')
+check('the original composer receives text after unpinning', await undoPrompt.inputValue() === 'x'
+  && await undoPrompt.evaluate(element => element.hasAttribute('data-undo-drive-composer') && element === document.activeElement))
 await pressChord(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
 check('typing hands the shortcut back to the editor while the thread Undo button stays available',
   !await undoPrompt.inputValue() && await compactUndo.isVisible())
 await compactUndo.getByRole('button', { name: 'Undo', exact: true }).click()
 await compactUndo.waitFor({ state: 'hidden' })
+await pinnedUndoRow.waitFor({ state: 'attached' })
 check('phone Undo restores the exact pin position', harness.engine.current.sessions.get(steerSessionId)?.navigation?.pinnedOrder === previousPin)
+check('unpin and Undo preserve the current composer element', await undoPrompt.getAttribute('data-undo-drive-composer') === '')
 await page.setViewportSize({ width: 1280, height: 800 })
 
 await threadActionsTrigger.click()

@@ -2722,7 +2722,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
         arrangementStatus.set(undoResult?.restored > 1 ? `${undoResult.restored} thread positions restored.` : 'Thread position restored.')
         threadArrangement.current?.querySelector('[data-arrangement-done]')?.focus()
       }
-      else refresh()
+      else if (offer.action !== 'unpinned' || offer.sessionId !== sessionId || !sessionOnline()) refresh()
     }
     catch (error) {
       if (threadUndo()?.sourceCommandId === offer.sourceCommandId) threadUndo.set(null)
@@ -2741,7 +2741,11 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     try {
       await sendThreadOrganization({ sessionId: target, action, ...fields })
       if (threadActionsDialog.current?.open) closeThreadActions()
-      if (action === 'auto-settle' || (target === sessionId && (action === 'settle' || action === 'unsettle'))) {
+      // The active thread and sidebar already receive pin changes over the live
+      // connection. Refreshing can replace an editor the user has resumed typing in.
+      const updatesPinLive = target === sessionId && sessionOnline() && ['pin', 'unpin', 'move-pin'].includes(action)
+      const updatesSettlementLive = target === sessionId && (action === 'settle' || action === 'unsettle')
+      if (action === 'auto-settle' || updatesPinLive || updatesSettlementLive) {
         threadActionBusy.set(false)
         return
       }
