@@ -6,9 +6,9 @@
       "name": "harness",
       "dependencies": {
         "@harness/ansi": "workspace:*",
-        "@stacksjs/components": "^0.2.983",
-        "@stacksjs/stx": "^0.2.983",
-        "bun-plugin-stx": "^0.2.983",
+        "@stacksjs/components": "^0.2.986",
+        "@stacksjs/stx": "^0.2.986",
+        "bun-plugin-stx": "^0.2.986",
         "stacks": "^0.75.755",
         "ts-qr-codes": "0.1.9"
       },
