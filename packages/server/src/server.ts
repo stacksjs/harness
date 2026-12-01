@@ -574,7 +574,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const resolveDriver = options.resolveDriver ?? resolveRegisteredDriver
   const fetchProviderRelease = options.fetchProviderRelease ?? (options.resolveDriver ? undefined : fetch)
   const checkProviderRelease = fetchProviderRelease && providerReleases(fetchProviderRelease)
-  type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'models' | 'agents' | 'usage' | 'authentication'>
+  // `message` is the driver's own sentence about why a check did not come back
+  // ready, which is the only actionable part of a missing runtime or a check
+  // that ran out of time. Every driver writes these without naming a path, so
+  // forwarding them keeps the catalog's no-paths guarantee.
+  type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'message' | 'models' | 'agents' | 'usage' | 'authentication'>
   const driverProbes = new Map<string, { at: number, refreshed: boolean, result: Promise<PublicProbe> }>()
 
   function probeDriver(kind: DriverKind, config: DriverConfig, { includeModels, includeUsage }: DriverProbeOptions, refresh = false, credentialVersion?: string): Promise<PublicProbe> {
@@ -591,8 +595,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       const driver = resolveDriver(kind)
       if (!driver) return { status: 'unavailable' }
       try {
-        const { status, version, models, agents, usage, authentication } = await driver.probe(config, { includeModels, includeUsage })
-        return { status, version, ...(authentication ? { authentication } : {}), ...(includeModels && models ? { models } : {}),
+        const { status, version, message, models, agents, usage, authentication } = await driver.probe(config, { includeModels, includeUsage })
+        return { status, version, ...(message && status !== 'ready' ? { message } : {}), ...(authentication ? { authentication } : {}), ...(includeModels && models ? { models } : {}),
           ...(includeModels && agents ? { agents } : {}), ...(includeUsage && usage ? { usage } : {}) }
       }
       catch {
