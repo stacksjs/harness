@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/mobile-build.yml'
       - 'config/mobile.ts'
+      - 'scripts/drive-android-startup.ts'
       - 'config/deps.ts'
       - 'package.json'
       - 'bun.lock'
@@ -76,4 +77,25 @@ jobs:
           name: harness-${{ matrix.platform }}-development
           path: ${{ runner.temp }}/harness-mobile/
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Launch the installed APK on Android
+        if: matrix.platform == 'android'
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          bun --config=/dev/null scripts/drive-android-startup.ts \
+            "$RUNNER_TEMP/harness-mobile/Harness-debug.apk" "$RUNNER_TEMP/harness-android-startup"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.platform == 'android'
+        with:
+          name: harness-android-startup
+          path: |
+            ${{ runner.temp }}/harness-android-startup/android-startup.png
+            ${{ runner.temp }}/harness-android-startup/android-startup.xml
+            ${{ runner.temp }}/harness-android-startup/android-emulator.json
+            ${{ runner.temp }}/harness-android-startup/emulator.log
+          if-no-files-found: ignore
           retention-days: 7
