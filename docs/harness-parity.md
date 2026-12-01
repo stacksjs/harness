@@ -693,7 +693,7 @@ Run the browser drive from the Harness checkout with the pinned Bun version and 
 HARNESS_BROWSER=webkit HARNESS_COLOR_SCHEME=dark HARNESS_SCREENSHOT_DIR=/tmp/harness-parity-webkit bun --config=/dev/null scripts/drive-page.ts
 ```
 
-Set `HARNESS_BROWSER=chromium` to use Chromium and `HARNESS_COLOR_SCHEME=light` to capture light appearance. Use `HARNESS_DRIVE_PORT` to run another drive on a separate port. The drive uses a scratch Git workspace, database, and provider trace. Its manifest records the revision, platform, engine, appearance, capture dimensions, and assertion results. The Browser parity workflow publishes artifacts for all four browser and appearance combinations.
+Set `HARNESS_BROWSER=chromium` to use Chromium and `HARNESS_COLOR_SCHEME=light` to capture light appearance. Concurrent drives select separate available ports automatically. Set `HARNESS_DRIVE_PORT` when a fixed port is needed. The drive uses a scratch Git workspace, database, and provider trace. Its manifest records the revision, platform, engine, appearance, capture dimensions, and assertion results. The Browser parity workflow publishes artifacts for all four browser and appearance combinations.
 
 Treat the browser fixture's simulated Craft dialog as contract coverage. The actual macOS Craft check covers opening the folder chooser, returning a selected scratch folder, registering with trust disabled, and unlocking the composer through a separate trust action.
 

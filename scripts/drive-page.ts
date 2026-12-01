@@ -549,13 +549,14 @@ const codexDriver: Driver = {
   },
 }
 
-const port = Number(process.env.HARNESS_DRIVE_PORT ?? 3973)
-const startHarness = () => serve({
+const startHarness = (port: number) => serve({
   port, databasePath, scratchDirectory, chatGptCredentialDirectory: join(driveRoot, 'credentials'),
   usageHistoryHomes: { claude: claudeHistory, codex: codexHistory },
   resolveDriver: kind => kind === 'codex' ? codexDriver : driver,
 })
-let harness = await startHarness()
+let harness = await startHarness(Number(process.env.HARNESS_DRIVE_PORT ?? 0))
+const port = harness.server.port
+if (!port) throw new Error('The browser fixture did not bind a TCP port.')
 const baseUrl = `http://localhost:${port}`
 // Compile the fixture's template before starting the browser's network drive.
 // The performance drive measures cold rendering separately.
@@ -5386,7 +5387,7 @@ await page.keyboard.type('export HARNESS_RESTART_VALUE=42; printf "saved-%d\\n" 
 await page.keyboard.press('Enter')
 await waitForTerminalLine('saved-42')
 harness.stop()
-harness = await startHarness()
+harness = await startHarness(port)
 await waitForTerminalLine('[Host restarted. Previous output restored.]')
 await waitForTerminalLine('saved-42')
 await terminalHost.focus()
@@ -6417,7 +6418,7 @@ harness.stop()
   using aged = new Database(databasePath)
   aged.query("UPDATE events SET created_at = datetime('now', '-8 days') WHERE session_id IN (?, ?)").run(staleThread, retainedThread)
 }
-harness = await startHarness()
+harness = await startHarness(port)
 await page.setViewportSize({ width: 1440, height: 900 })
 await page.goto(`${baseUrl}/settings/threads`)
 await autoSettleSwitch.uncheck()
