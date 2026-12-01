@@ -1,4 +1,5 @@
 <script server>
+export const initialDiffColorScheme = $props.diffColorScheme || 'red-green'
 export const attentionCodecUrl = $props.attentionCodecUrl || ''
 export const profiles = $props.profiles || []
 export const repositories = $props.repositories || []
@@ -860,6 +861,7 @@ const matchingLabelIds = derived(() => {
 </script>
 @endif
 <script client>
+import { diffColorSchemeFromCookie } from '../../packages/server/src/diff-colors'
 import { createWorkspaceFocus } from '../../packages/server/src/browser-workspace-focus'
 import { matchCommand, resolveKeybindings } from '../../packages/server/src/keybindings'
 import { KEYBINDINGS_KEY } from '../../packages/server/src/keybindings-store'
@@ -867,6 +869,11 @@ import { pullRequestLiveSearch } from '../client/pull-request-live-search'
 import { initialSavedViews, pullRequestViews, savedViewsMenu } from '../client/saved-views'
 
 const prFocusRoot = useRef('prFocusRoot')
+const prDiffColorScheme = state(@json(initialDiffColorScheme))
+useEventListener('pageshow', event => {
+  if (event.persisted && prFocusRoot.current)
+    prDiffColorScheme.set(diffColorSchemeFromCookie(prFocusRoot.current.ownerDocument.cookie))
+})
 const prFocus = createWorkspaceFocus()
 const prDesktop = useNativeDesktop()
 const prKeyboardOverrides = useLocalStorage(KEYBINDINGS_KEY, null)
@@ -963,7 +970,7 @@ function prFiltersKeydown(event) {
   prFiltersTrigger.current?.focus()
 }
 </script>
-<main ref="prFocusRoot" @focusin="rememberPrFocus" @keydown="focusPrArea" data-harness-shell data-pr-workspace class="h-[100dvh] w-full text-neutral-900 dark:text-neutral-100" @click="livePrSearch?.rememberNavigation($event)">
+<main ref="prFocusRoot" data-diff-colors="{{ initialDiffColorScheme }}" :data-diff-colors="prDiffColorScheme()" @focusin="rememberPrFocus" @keydown="focusPrArea" data-harness-shell data-pr-workspace class="h-[100dvh] w-full text-neutral-900 dark:text-neutral-100" @click="livePrSearch?.rememberNavigation($event)">
   <header data-pr-workspace-header>
     <a href="{{ backHref }}" data-pr-back>
       <span class="inline-block size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>Workspace

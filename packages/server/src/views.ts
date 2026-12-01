@@ -14,6 +14,7 @@ import type { HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, isForkableResponse, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import type { DiffColorScheme } from './diff-colors'
 import type { KeybindingCommand } from './keybindings'
 import { ariaKeyshortcuts, formatChord, keybindingCommands, parseChord } from './keybindings'
 import { settingsSections } from './settings-location'
@@ -77,6 +78,7 @@ export interface ViewProps {
   workflowsEnabled: boolean
   workflowThreadPane?: boolean
   settingsSection: SettingsSection | null
+  diffColorScheme: DiffColorScheme
   settingsSections: typeof settingsSections
   /**
    * Host settings, rendered rather than read from the browser store: they
@@ -177,6 +179,7 @@ export function viewProps(state: HarnessState, options: {
   workflowThreadPane?: boolean
   workflowOrigin?: { title: string, step: string, href: string } | null
   settingsSection?: SettingsSection
+  diffColorScheme?: DiffColorScheme
 }): ViewProps {
   const profiles = [...state.profiles.values()].map((profile) => {
     const workspaces = profile.workspaceIds
@@ -272,6 +275,7 @@ export function viewProps(state: HarnessState, options: {
     workflowsEnabled: options.workflowsEnabled === true,
     workflowThreadPane: options.workflowThreadPane === true,
     settingsSection: options.settingsSection ?? null,
+    diffColorScheme: options.diffColorScheme ?? 'red-green',
     settingsSections,
     hostSettings: { ...state.settings },
     projectSettingsId: settingsWorkspaceId ?? 0,

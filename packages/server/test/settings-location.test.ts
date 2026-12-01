@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../src/diff-colors'
 import { settingsSection, workspaceReturn } from '../src/settings-location'
 
 describe('workspace settings routes', () => {
@@ -22,4 +23,15 @@ describe('workspace settings routes', () => {
     expect(workspaceReturn('/\\[')).toBe('/')
     expect(workspaceReturn('/settings/providers')).toBe('/')
   })
+})
+
+
+it('renders only known diff palettes from the client cookie', () => {
+  expect(diffColorSchemeFromCookie(null)).toBe('red-green')
+  expect(diffColorSchemeFromCookie('harness_diff_colors=other')).toBe('red-green')
+  expect(diffColorSchemeFromCookie('other=harness_diff_colors=blue-orange')).toBe('red-green')
+  expect(diffColorSchemeFromCookie('other=value; harness_diff_colors=blue-orange')).toBe('blue-orange')
+  const client = { cookie: '', location: { protocol: 'https:' } }
+  writeDiffColorScheme(client as unknown as Document, 'blue-orange')
+  expect(client.cookie).toBe('harness_diff_colors=blue-orange; Path=/; SameSite=Lax; Max-Age=31536000; Secure')
 })

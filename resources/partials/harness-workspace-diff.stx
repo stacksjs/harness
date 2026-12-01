@@ -125,7 +125,7 @@
   <div data-diff-body>
     @includeWhen(workspaceEditorAllowed, '../partials/harness-pull-request-checks')
     <div data-diff-overview>
-      <p data-diff-status role="status" :text="diffStatus()">Loading…</p>
+      <p data-diff-status role="status"><span :text="diffStatus()">Loading…</span><span hidden :hidden="!diffTotals()"> · <span data-diff-count="addition" :text="'+' + (diffTotals()?.insertions ?? 0)"></span> <span data-diff-count="deletion" :text="'−' + (diffTotals()?.deletions ?? 0)"></span></span></p>
       <button type="button" hidden :hidden="!diffFiles().length" :aria-disabled="diffFileLimits().size ? 'false' : 'true'" @click="collapseDiffFiles">Collapse all</button>
     </div>
     <p data-diff-empty-patch role="status" hidden :hidden="!diffReviewError()" :text="diffReviewError()"></p>
@@ -139,7 +139,7 @@
               <span class="shrink-0 size-4" :class="file.open ? 'i-hugeicons-arrow-down-01' : 'i-hugeicons-arrow-right-01'" aria-hidden="true"></span>
               <span data-diff-file-kind :data-status="file.status" :text="file.status"></span>
               <span class="min-w-0 font-mono truncate" :text="file.path"></span>
-              <span class="shrink-0 ml-auto font-mono text-[11px]" :text="file.status === 'untracked' ? '' : '+' + file.insertions + ' −' + file.deletions"></span>
+              <span class="shrink-0 ml-auto font-mono text-[11px]" :hidden="file.status === 'untracked'"><span data-diff-count="addition" :text="'+' + file.insertions"></span> <span data-diff-count="deletion" :text="'−' + file.deletions"></span></span>
             </button>
             @if(workspaceEditorAllowed)
               <button type="button" data-diff-file-editor :hidden="file.status === 'deleted'" class="harness-icon-button" :aria-label="'Open ' + file.path + ' in editor'" title="Open working file in editor" aria-haspopup="dialog" @click="chooseWorkspaceEditor($event, diffWorkingFile(file.path))">

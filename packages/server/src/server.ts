@@ -27,6 +27,7 @@ import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, desktopTailnetPath,
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
+import { diffColorSchemeFromCookie } from './diff-colors'
 import { isWorkspaceGitRoot, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision, workspaceReviewOptions } from './diff'
 import { workspaceGitEnvironment } from './git-environment'
 import { AttachmentError, QuestionAttachments } from './question-attachments'
@@ -3559,6 +3560,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           srv.timeout(request, 65)
           return loadBrowserAssets().then(({ codecUrl }) => renderHarnessView(viewProps(engine.current, {
             sessionId: id, profileId: profile, workflowThreadPane: true, codecUrl,
+            diffColorScheme: diffColorSchemeFromCookie(request.headers.get('cookie')),
             serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
           }))).then(html => new Response(html ?? 'This workflow thread is unavailable.', { status: html === null ? 404 : 200, headers }))
             .catch(() => new Response('Could not load the workflow thread.', { status: 503, headers }))
@@ -3853,7 +3855,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             const view = await pullRequestWorkspace(engine.current, query, signal)
             if (!signal.aborted && view.selected && 'title' in view.selected)
               await rememberPullRequestTitle(view.profile, view.selected, observedAt)
-            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState, attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
+            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState,
+              diffColorScheme: diffColorSchemeFromCookie(request.headers.get('cookie')), attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
             return new Response(renderPullRequestMarkdown(html, view), { status, headers })
           }
           catch { return new Response('Could not load the pull request workspace. Try again.', { status: 503, headers }) }
@@ -4097,6 +4100,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           freshDraft: !id && Boolean(parseFreshDraftId(workspaceUrl.searchParams.get('draft'))),
           promptLinkProfile: sharedDraft ? Number(workspaceUrl.searchParams.get('profile')) || undefined : undefined,
           settingsSection: settings ?? undefined,
+          diffColorScheme: diffColorSchemeFromCookie(request.headers.get('cookie')),
           serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
           ...browser,
           remoteEnabled: access !== null,

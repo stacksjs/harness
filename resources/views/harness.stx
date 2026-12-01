@@ -16,6 +16,7 @@ export const sessions = $props.sessions || []
 export const activeProfile = $props.activeProfile || (profiles[0] && profiles[0].id) || ''
 export const activeSession = $props.activeSession || null
 export const workflowThreadPane = $props.workflowThreadPane === true
+export const initialDiffColorScheme = $props.diffColorScheme || 'red-green'
 export const initialSettingsSection = $props.settingsSection || ''
 export const settingsSections = $props.settingsSections || []
 // The keyboard registry, with both platform spellings of every default chord.
@@ -206,6 +207,7 @@ defineClientPayload({
   workflowThreadPane,
   initialSettingsSection,
   settingsSections,
+  initialDiffColorScheme,
   keybindings,
   desktopEnvironmentSwitch,
   hostSettings,
@@ -295,7 +297,7 @@ defineClientPayload({
 @if(codecUrl)
   <link rel="modulepreload" href="{{ codecUrl }}">
 @endif
-<div data-harness-shell ref="workspaceFocusRootBox" @focusin="rememberWorkspaceFocus" @if(workflowThreadPane)data-workflow-thread-pane@endif :data-sidebar-collapsed="sidebarCollapsed()" :data-terminal-keyboard-visible="Boolean(terminalKeyboardViewport())"
+<div data-harness-shell data-diff-colors="{{ initialDiffColorScheme }}" :data-diff-colors="diffColorScheme()" ref="workspaceFocusRootBox" @focusin="rememberWorkspaceFocus" @if(workflowThreadPane)data-workflow-thread-pane@endif :data-sidebar-collapsed="sidebarCollapsed()" :data-terminal-keyboard-visible="Boolean(terminalKeyboardViewport())"
   :style="{ height: workspaceKeyboardViewport() ? workspaceKeyboardViewport() + 'px' : '100dvh',
     position: composerKeyboardTop() ? 'relative' : '', top: composerKeyboardTop() ? composerKeyboardTop() + 'px' : '' }"
   class="flex overflow-hidden h-[100dvh] w-full text-neutral-900 dark:text-neutral-100">
@@ -1336,6 +1338,27 @@ defineClientPayload({
               <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
             </div>
           </div>
+          <div data-settings-field>
+            <div>
+              <div class="flex gap-2 items-center">
+                <label for="settings-diff-colors">Diff colors</label>
+                <span data-diff-color-preview aria-hidden="true"><span data-diff-count="addition">+</span><span data-diff-count="deletion">−</span></span>
+                <button type="button" :hidden="diffColorScheme() === 'red-green'" @click="resetDiffColors"
+                  aria-label="Reset diff colors to default" title="Reset diff colors" class="harness-icon-button">
+                  <span class="inline-block size-4 i-hugeicons-undo-02" aria-hidden="true"></span>
+                </button>
+              </div>
+              <p id="settings-diff-colors-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Colors for added and removed lines and their counts.</p>
+            </div>
+            <div data-chat-select>
+              <select id="settings-diff-colors" ref="diffColorsSelect" aria-describedby="settings-diff-colors-description"
+                :value="diffColorScheme()" @change="setDiffColors($event.target.value)" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="red-green">Red &amp; green</option>
+                <option value="blue-orange">Blue &amp; orange</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
+          </div>
           <label data-settings-field class="min-h-11 cursor-pointer">
             <span>Hide whitespace changes by default</span>
             <input type="checkbox" :checked="storedDiffIgnoreWhitespace() !== false" @change="updateDiffWhitespacePreference" class="accent-neutral-900 dark:accent-neutral-100" />
@@ -1979,6 +2002,7 @@ defineClientPayload({
 @endif
 
 <script client>
+import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/server/src/diff-colors'
   // The live island. Everything above this is static HTML; this wires the
   // socket to the one turn that can still change.
   //
@@ -2063,6 +2087,26 @@ defineClientPayload({
   const draftBaseBranch = state('')
   const worktreePreferences = useLocalStorage('harness.worktreePreferences', {})
   const diffStatus = state('Loading…')
+  const diffTotals = state(null)
+  const diffColorScheme = state(initialDiffColorScheme)
+  const diffColorsSelect = useRef('diffColorsSelect')
+
+  function setDiffColors(scheme) {
+    if (scheme !== 'red-green' && scheme !== 'blue-orange') return
+    const element = diffColorsSelect.current
+    if (element) writeDiffColorScheme(element.ownerDocument, scheme)
+    diffColorScheme.set(scheme)
+  }
+
+  function resetDiffColors() {
+    setDiffColors('red-green')
+    diffColorsSelect.current?.focus()
+  }
+
+  useEventListener('pageshow', event => {
+    if (event.persisted && diffColorsSelect.current)
+      diffColorScheme.set(diffColorSchemeFromCookie(diffColorsSelect.current.ownerDocument.cookie))
+  })
   const diffFiles = state([])
   const diffPatch = state('')
   const diffTruncated = derived(() => /\n\n… truncated at \d+KB\n$/u.test(diffPatch()))
@@ -8309,6 +8353,7 @@ defineClientPayload({
     diffComparisonTarget = undefined
     batch(() => {
       diffStatus.set('Loading comparison…')
+      diffTotals.set(null)
       diffFiles.set([])
       diffPatch.set('')
       diffHunks.set(new Map())
@@ -8495,7 +8540,7 @@ defineClientPayload({
     const deletions = files.reduce((total, file) => total + file.deletions, 0)
     const status = diff.error ? diff.error
       : !diff.isRepository ? 'This workspace is not a git repository.'
-      : files.length ? `${count} ${scope} · +${insertions} −${deletions}`
+      : files.length ? `${count} ${scope}`
       : diffIgnoreWhitespace() ? 'No changes with whitespace hidden.'
       : diff.scope === 'working-tree' ? 'No uncommitted changes.' : `No changes ${scope}.`
     diffComparisonTarget = diff.comparisonTarget
@@ -8508,6 +8553,7 @@ defineClientPayload({
     pendingTurnFile = null
     batch(() => {
       diffStatus.set(status)
+      diffTotals.set(files.length ? { insertions, deletions } : null)
       const patch = diff.error ? '' : diff.patch
       const hunks = diffTools.parseWorkspacePatch(patch)
       const previousFiles = diffFiles()
@@ -8624,7 +8670,10 @@ defineClientPayload({
       target = diffTurn()
     }
     const comparison = { mode, target, repository, ignoreWhitespace: diffIgnoreWhitespace() }
-    return watchChanges(sessionId, showWorkspaceChanges, error => diffStatus.set(error || 'Could not refresh changes.'), comparison)
+    return watchChanges(sessionId, showWorkspaceChanges, error => batch(() => {
+      diffStatus.set(error || 'Could not refresh changes.')
+      diffTotals.set(null)
+    }), comparison)
   })
 
   let diffTrigger = null
