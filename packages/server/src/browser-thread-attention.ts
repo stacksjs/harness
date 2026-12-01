@@ -13,6 +13,8 @@ export type ThreadAttentionKind = keyof typeof threadAttentionLabels
 
 interface CraftNotifications {
   supportsSilent?: boolean
+  schedule?: (options: { id: string, title: string, body: string, silent: boolean, data: Record<string, string> }) => Promise<unknown>
+  onTap?: (callback: (data: unknown) => void) => () => void
   show: (options: { id: string, title: string, body: string, silent: boolean }) => Promise<unknown> | void
   cancel?: (id: string) => Promise<unknown> | void
   setBadge?: (count: number) => Promise<unknown> | void
@@ -22,6 +24,9 @@ interface CraftNotifications {
   requestPermission?: () => Promise<boolean>
 }
 interface CraftAttention {
+  platform?: string
+  capabilities?: { localNotifications?: boolean }
+  permissions?: { check: (permission: 'notifications') => Promise<string>, request: (permission: 'notifications') => Promise<string> }
   notifications?: CraftNotifications
   window?: { focus?: () => Promise<unknown> | void }
 }
@@ -37,6 +42,35 @@ interface ThreadAttentionOptions {
 }
 
 const noticeId = (id: number) => 'harness-thread-' + id
+
+function notificationThreadId(value: unknown): number | undefined {
+  const id = typeof value === 'string' ? Number(/^harness-thread-([1-9]\d*)$/u.exec(value)?.[1]) : NaN
+  return Number.isSafeInteger(id) ? id : undefined
+}
+
+export function craftThreadNotifications(craft: CraftAttention | null, origin: string): CraftNotifications | undefined {
+  const bridge = craft?.notifications
+  if (bridge?.supportsSilent !== true) return
+  if (craft?.platform !== 'ios' && craft?.platform !== 'android') return bridge
+  const permissions = craft.permissions
+  const schedule = bridge.schedule?.bind(bridge)
+  const subscribe = bridge.onTap?.bind(bridge)
+  if (!craft.capabilities?.localNotifications || !schedule || !subscribe || !permissions) return
+
+  return {
+    show: options => schedule({ ...options, data: { kind: 'harness-thread', origin, notificationId: options.id } }),
+    cancel: id => bridge.cancel?.(id),
+    setBadge: count => bridge.setBadge?.(count),
+    getPermissionStatus: () => permissions.check('notifications'),
+    async requestPermission() { return await permissions.request('notifications') === 'granted' },
+    onClick: callback => subscribe((payload) => {
+      if (!payload || typeof payload !== 'object') return
+      const { kind, origin: targetOrigin, notificationId } = payload as Record<string, unknown>
+      if (kind === 'harness-thread' && targetOrigin === origin && typeof notificationId === 'string' && notificationThreadId(notificationId))
+        callback({ notificationId })
+    }),
+  }
+}
 const nativeNoticeKey = 'harness.native-thread-notices'
 const presentedKey = 'harness.presented-thread-notices'
 const cursorKey = 'harness.thread-attention-cursor'
@@ -61,10 +95,7 @@ export function createThreadAttention(options: ThreadAttentionOptions) {
   const focused = () => document.visibilityState === 'visible' && document.hasFocus()
   const hasDesktop = () => options.mode() === 'notifications' || options.mode() === 'notifications-and-sound'
   const hasSound = () => options.mode() === 'sound' || options.mode() === 'notifications-and-sound'
-  const notification = () => {
-    const bridge = options.desktop()?.notifications
-    return bridge?.supportsSilent === true ? bridge : undefined
-  }
+  const notification = () => craftThreadNotifications(options.desktop(), window.location.origin)
   const browserNotification = () => typeof Notification === 'function' && globalThis.isSecureContext ? Notification : undefined
 
   function saveNative() {
@@ -193,20 +224,25 @@ export function createThreadAttention(options: ThreadAttentionOptions) {
     removeAction?.()
     const bridge = notification()
     removeClick = bridge?.onClick?.(({ notificationId }) => {
-      const id = /^harness-thread-([1-9]\d*)$/u.exec(notificationId)?.[1]
-      if (id) open(Number(id))
+      const id = notificationThreadId(notificationId)
+      if (id) open(id)
     })
     removeAction = bridge?.onAction?.(({ notificationId, actionId }) => {
-      const id = /^harness-thread-([1-9]\d*)$/u.exec(notificationId)?.[1]
-      if (id && actionId === 'dismiss' && native.delete(Number(id))) saveNative()
+      const id = notificationThreadId(notificationId)
+      if (id && actionId === 'dismiss' && native.delete(id)) saveNative()
     })
     if (focused() && options.sessionId) dismiss(options.sessionId)
     if (hasDesktop()) refreshPermission()
   }
 
+  window.addEventListener('craftReady', refreshDesktop, { signal: events.signal })
   window.addEventListener('pointerdown', unlock, { signal: events.signal })
   window.addEventListener('keydown', unlock, { signal: events.signal })
   window.addEventListener('focus', () => {
+    if (focused() && options.sessionId) dismiss(options.sessionId)
+    if (hasDesktop()) refreshPermission()
+  }, { signal: events.signal })
+  document.addEventListener('visibilitychange', () => {
     if (focused() && options.sessionId) dismiss(options.sessionId)
     if (hasDesktop()) refreshPermission()
   }, { signal: events.signal })

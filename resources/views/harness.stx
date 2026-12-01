@@ -3405,10 +3405,10 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   let watchThreadAttention = () => {}
   const threadNotificationPermissionLabel = derived(() => {
     const permission = threadNotificationPermission()
-    return permission === 'granted' ? 'Desktop notifications are allowed.'
+    return permission === 'granted' ? 'Notifications are allowed.'
       : permission === 'denied' ? 'Enable notifications in your browser or system settings.'
-      : permission === 'unavailable' ? 'Desktop notifications are unavailable on this client.'
-      : 'Allow desktop notifications to receive alerts when Harness is in the background.'
+      : permission === 'unavailable' ? 'Notifications are unavailable on this client.'
+      : 'Allow notifications to receive alerts when Harness is in the background.'
   })
   effect(() => {
     const inApp = inAppThreadNotices()

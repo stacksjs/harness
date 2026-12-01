@@ -24,7 +24,7 @@ export default {
     deploymentTarget: '16.0',
     deviceFamilies: ['iphone', 'ipad'],
     orientations: ['portrait', 'landscape-left', 'landscape-right'],
-    capabilities: { localNetwork: true, clipboard: true, secureStorage: true },
+    capabilities: { localNetwork: true, clipboard: true, secureStorage: true, localNotifications: true },
   },
   android: {
     ...webShell,
