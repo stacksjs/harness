@@ -1,4 +1,5 @@
 <script server>
+export const initialDiffColorScheme = $props.diffColorScheme || 'red-green'
 export const attentionCodecUrl = $props.attentionCodecUrl || ''
 export const profiles = $props.profiles || []
 export const repositories = $props.repositories || []
@@ -122,6 +123,8 @@ export const commentsHref = (thread, direction) => {
   return commentsBase + '&conversation=' + thread.anchor + '&commentScope=' + selected.commentScopes[thread.anchor]
     + '&' + key + '=' + encodeURIComponent(cursor) + '#' + thread.anchor
 }
+export const hasPrPatchRows = (selected?.files || []).some(file => file.sections.some(section => section.rows.length))
+export const canFilterPrWhitespace = (selected?.files || []).some(file => file.sections.some(section => section.rows.some(row => row.whitespaceOnly)))
 export const linkedFile = (selected?.files || []).find(file => file.lineSelection)
 export const linkedPatch = linkedFile ? { ...linkedFile.lineSelection, file: linkedFile.anchor } : null
 export const lineId = (file, side, number) => file.anchor + '-' + side + number
@@ -167,6 +170,15 @@ const patchSelection = state(@json(linkedPatch))
 const extendPatch = state(false)
 const patchMessage = state('')
 const showPatchLink = state(false)
+const prFiles = useRef('prFilesBox')
+const diffWhitespacePreference = useLocalStorage('harness.diffIgnoreWhitespace', true)
+const prWhitespaceOverride = state(null)
+const storedPrLayout = useLocalStorage('harness.diffLayout', 'stacked')
+const prDiffLayout = derived(() => storedPrLayout() === 'split' ? 'split' : 'stacked')
+const storedPrWrap = useLocalStorage('harness.diffWrap', true)
+const prWrapOverride = state(null)
+const prDiffWrap = derived(() => prWrapOverride() ?? (storedPrWrap() !== false))
+const prIgnoreWhitespace = derived(() => prWhitespaceOverride() ?? (diffWhitespacePreference() !== false))
 const patchBase = @json(commentsBase)
 const patchHead = @json(selected?.head || '')
 const patchBaseSha = @json(selected?.baseSha || '')
@@ -444,6 +456,45 @@ function patchSelectionHref() {
   return view ? withCurrentPullRequestQuery(href, view.location) : href
 }
 
+function patchRowVisible(row) {
+  return !prIgnoreWhitespace() || !row.matches('[data-pr-whitespace-only]:not([data-selected]):not(:has(:target))')
+}
+
+function changePrDiffLayout(event) {
+  const layout = event.target.value
+  if (layout === 'stacked' || layout === 'split') storedPrLayout.set(layout)
+  void nextTick(syncPatchTabStops)
+}
+
+function togglePrDiffWrap() {
+  prWrapOverride.set(!prDiffWrap())
+}
+
+function visiblePatchRows(file) {
+  const rows = [...file.querySelectorAll('[data-pr-line-row]')].filter(patchRowVisible)
+  if (prDiffLayout() === 'split') rows.sort((first, second) => Number(first.dataset.splitRow) - Number(second.dataset.splitRow))
+  return rows
+}
+
+function syncPatchTabStop(file) {
+  const current = file.querySelector('[data-pr-line][tabindex="0"]')
+  if (current && patchRowVisible(current.closest('[data-pr-line-row]'))) return
+  if (current) current.tabIndex = -1
+  const first = visiblePatchRows(file)[0]?.querySelector('[data-pr-line]')
+  if (first) first.tabIndex = 0
+}
+
+function syncPatchTabStops() {
+  prFiles.current?.querySelectorAll('[data-pr-file-path]').forEach(syncPatchTabStop)
+}
+
+function togglePrWhitespace() {
+  prWhitespaceOverride.set(!prIgnoreWhitespace())
+  void nextTick(syncPatchTabStops)
+}
+
+onMount(() => { void nextTick(syncPatchTabStops) })
+
 function selectPatchLine(file, link, extend) {
   const row = link.closest('[data-pr-line-row]')
   const previous = patchSelection()
@@ -468,6 +519,10 @@ function selectPatchLine(file, link, extend) {
   link.focus({ preventScroll: true })
   link.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   patchSelection.set({ file: file.id, line: link.id, start: start.id })
+  if (previous && previous.file !== file.id) {
+    const previousFile = file.ownerDocument.getElementById(previous.file)
+    if (previousFile) syncPatchTabStop(previousFile)
+  }
   patchMessage.set(extend && origin && start === link && origin !== link ? 'Range starts again in this hunk.' : '')
   extendPatch.set(false)
   showPatchLink.set(false)
@@ -492,13 +547,19 @@ function navigatePatchLines(event) {
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(event.key)) return
   event.preventDefault()
   const row = link.closest('[data-pr-line-row]')
-  const rows = [...file.querySelectorAll('[data-pr-line-row]')]
-  const index = rows.indexOf(row)
-  const destination = event.key === 'Home' ? rows[0] : event.key === 'End' ? rows.at(-1)
-    : event.key === 'ArrowUp' ? rows[index - 1] : event.key === 'ArrowDown' ? rows[index + 1] : row
+  const rows = visiblePatchRows(file)
+  const split = prDiffLayout() === 'split'
+  const keyFor = candidate => split ? candidate.dataset.splitRow : candidate.dataset.position
+  const rowKeys = [...new Set(rows.map(keyFor))]
+  const current = keyFor(row)
+  const index = rowKeys.indexOf(current)
+  const destination = event.key === 'Home' ? rowKeys[0] : event.key === 'End' ? rowKeys.at(-1)
+    : event.key === 'ArrowUp' ? rowKeys[index - 1] : event.key === 'ArrowDown' ? rowKeys[index + 1] : current
   const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight'
   const side = horizontal ? (event.key === 'ArrowLeft' ? 'L' : 'R') : link.dataset.prLine
-  const next = destination?.querySelector('[data-pr-line="' + side + '"]') || (!horizontal && destination?.querySelector('[data-pr-line]'))
+  const cells = rows.filter(candidate => keyFor(candidate) === destination)
+  const next = cells.map(cell => cell.querySelector('[data-pr-line="' + side + '"]')).find(Boolean)
+    || (!horizontal && cells[0]?.querySelector('[data-pr-line]'))
   if (next) selectPatchLine(file, next, event.shiftKey || extendPatch())
 }
 
@@ -506,7 +567,6 @@ function clearPatchSelection(list) {
   const active = list.querySelector('[data-pr-line][aria-current]')
   for (const selected of list.querySelectorAll('[data-pr-line-row][data-selected]')) selected.removeAttribute('data-selected')
   active?.removeAttribute('aria-current')
-  active?.focus({ preventScroll: true })
   const view = list.ownerDocument.defaultView
   const address = new URL(view.location.href)
   if (address.searchParams.has('reviewLine')) {
@@ -514,6 +574,11 @@ function clearPatchSelection(list) {
     address.hash = ''
     view.history.replaceState(view.history.state, '', address)
   }
+  syncPatchTabStops()
+  const file = active?.closest('[data-pr-file-path]')
+  const next = active && patchRowVisible(active.closest('[data-pr-line-row]')) ? active
+    : file?.querySelector('[data-pr-line][tabindex="0"]') ?? file?.querySelector(':scope > details > summary')
+  next?.focus({ preventScroll: true })
   patchSelection.set(null)
   extendPatch.set(false)
   patchMessage.set('')
@@ -796,6 +861,7 @@ const matchingLabelIds = derived(() => {
 </script>
 @endif
 <script client>
+import { diffColorSchemeFromCookie } from '../../packages/server/src/diff-colors'
 import { createWorkspaceFocus } from '../../packages/server/src/browser-workspace-focus'
 import { matchCommand, resolveKeybindings } from '../../packages/server/src/keybindings'
 import { KEYBINDINGS_KEY } from '../../packages/server/src/keybindings-store'
@@ -803,6 +869,11 @@ import { pullRequestLiveSearch } from '../client/pull-request-live-search'
 import { initialSavedViews, pullRequestViews, savedViewsMenu } from '../client/saved-views'
 
 const prFocusRoot = useRef('prFocusRoot')
+const prDiffColorScheme = state(@json(initialDiffColorScheme))
+useEventListener('pageshow', event => {
+  if (event.persisted && prFocusRoot.current)
+    prDiffColorScheme.set(diffColorSchemeFromCookie(prFocusRoot.current.ownerDocument.cookie))
+})
 const prFocus = createWorkspaceFocus()
 const prDesktop = useNativeDesktop()
 const prKeyboardOverrides = useLocalStorage(KEYBINDINGS_KEY, null)
@@ -899,7 +970,7 @@ function prFiltersKeydown(event) {
   prFiltersTrigger.current?.focus()
 }
 </script>
-<main ref="prFocusRoot" @focusin="rememberPrFocus" @keydown="focusPrArea" data-harness-shell data-pr-workspace class="h-[100dvh] w-full text-neutral-900 dark:text-neutral-100" @click="livePrSearch?.rememberNavigation($event)">
+<main ref="prFocusRoot" data-diff-colors="{{ initialDiffColorScheme }}" :data-diff-colors="prDiffColorScheme()" @focusin="rememberPrFocus" @keydown="focusPrArea" data-harness-shell data-pr-workspace class="h-[100dvh] w-full text-neutral-900 dark:text-neutral-100" @click="livePrSearch?.rememberNavigation($event)">
   <header data-pr-workspace-header>
     <a href="{{ backHref }}" data-pr-back>
       <span class="inline-block size-4 i-hugeicons-arrow-left-01" aria-hidden="true"></span>Workspace
@@ -1217,13 +1288,30 @@ function prFiltersKeydown(event) {
               @endforeach
             </ol>
           @else
-            @if(inlineReviewAvailable)
+            @if(inlineReviewAvailable || hasPrPatchRows)
+              @if(inlineReviewAvailable && inlineReviewNotice)<p role="status" data-pr-viewed-notice>{{ inlineReviewNotice }}</p>@endif
               <div id="inline-review-controls" data-pr-review-controls>
-                <span role="status">{{ inlineReviewNotice }}</span>
-                <button type="button" data-pr-button data-pr-review-open ref="reviewOpenButton" hidden :hidden="!inlineReviewReady()"
-                  :aria-label="reviewButtonLabel()" @click="openInlineReview">Review pull request
-                  <span :hidden="!inlineReview().comments.length" :text="String(inlineReview().comments.length)" aria-hidden="true"></span>
-                </button>
+                @if(hasPrPatchRows)
+                  <div data-pr-diff-options role="group" aria-label="Diff options">
+                    <label data-pr-layout-field>
+                      <select data-pr-layout-control aria-label="Diff layout" :value="prDiffLayout()" @change="changePrDiffLayout">
+                        <option value="stacked">Stacked</option>
+                        <option value="split">Split</option>
+                      </select>
+                      <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+                    </label>
+                    <button type="button" data-pr-button data-pr-diff-toggle :aria-pressed="prDiffWrap() ? 'true' : 'false'" @click="togglePrDiffWrap">Wrap lines</button>
+                    @if(canFilterPrWhitespace)
+                      <button type="button" data-pr-button data-pr-diff-toggle data-pr-whitespace-toggle :aria-pressed="prIgnoreWhitespace() ? 'true' : 'false'" @click="togglePrWhitespace">Hide whitespace changes</button>
+                    @endif
+                  </div>
+                @endif
+                @if(inlineReviewAvailable)
+                  <button type="button" data-pr-button data-pr-review-open ref="reviewOpenButton" hidden :hidden="!inlineReviewReady()"
+                    :aria-label="reviewButtonLabel()" @click="openInlineReview">Review pull request
+                    <span :hidden="!inlineReview().comments.length" :text="String(inlineReview().comments.length)" aria-hidden="true"></span>
+                  </button>
+                @endif
               </div>
             @endif
             @if(!selected.files?.length)<p>No files on this page.</p>@endif
@@ -1261,7 +1349,7 @@ function prFiltersKeydown(event) {
                 <span role="status" :text="patchMessage()"></span>
               </div>
             @endif
-            <ul data-pr-files>
+            <ul data-pr-files ref="prFilesBox" :data-diff-layout="prDiffLayout()" :data-diff-wrap="prDiffWrap() ? 'true' : 'false'" :data-ignore-whitespace="prIgnoreWhitespace() ? 'true' : 'false'">
               @foreach(selected.files || [] as file)
                 <li id="{{ file.anchor }}" data-pr-file-path="{{ file.path }}" @click="clickPatchLine" @keydown="navigatePatchLines">
                   <details data-pr-file-patch @if(file.lineSelection || file.anchor === viewedAnchor || file.sections.some(section => section.conversations.some(thread => thread.anchor === conversationAnchor))) open@endif>
@@ -1269,18 +1357,26 @@ function prFiltersKeydown(event) {
                       <code>{{ file.path }}</code>
                       <span>{{ file.status }} <strong data-pr-additions>+{{ file.additions }}</strong> <strong data-pr-deletions>-{{ file.deletions }}</strong></span>
                     </summary>
+                    <p data-pr-whitespace-notice>Whitespace-only lines are hidden.</p>
                     @if(file.previousPath)<p>Renamed from <code>{{ file.previousPath }}</code></p>@endif
                     @if(!file.patch)<p>No text patch available. Open the request on GitHub to inspect this file.</p>@endif
-                    @foreach(file.sections as section)
-                      @if(section.rows.length)
-                        @include('../partials/harness-pr-patch', { section, file })
-                      @elseif(section.patch)
-                        <pre data-pr-patch tabindex="0" aria-label="Patch for {{ file.path }}"><code>{{ section.patch }}</code></pre>
-                      @endif
-                      @foreach(section.conversations as thread)
-                        @include('../partials/harness-pr-conversation', { thread, detached: !section.patch, showPath: false })
-                      @endforeach
-                    @endforeach
+                    <div data-pr-file-diff-scroll>
+                      <div data-pr-file-diff-grid>
+                        @if(file.sections.some(section => section.rows.length))
+                          <div data-pr-split-headings><span>Before</span><span>After</span></div>
+                        @endif
+                        @foreach(file.sections as section)
+                          @if(section.rows.length)
+                            @include('../partials/harness-pr-patch', { section, file })
+                          @elseif(section.patch)
+                            <pre data-pr-patch tabindex="0" aria-label="Patch for {{ file.path }}" style="--pr-split-row: {{ section.splitRawRow }}"><code>{{ section.patch }}</code></pre>
+                          @endif
+                          @foreach(section.conversations as thread)
+                            @include('../partials/harness-pr-conversation', { thread, detached: !section.patch, showPath: false })
+                          @endforeach
+                        @endforeach
+                      </div>
+                    </div>
                   </details>
                   @if(file.viewed && selected.viewer)
                     <form method="post" action="{{ viewedAction }}" data-pr-viewed-form data-file-anchor="{{ file.anchor }}" @submit.prevent="changeFileViewed">

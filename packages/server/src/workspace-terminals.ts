@@ -21,6 +21,7 @@ interface WorkspaceTerminal<Peer> {
   pty?: Pty
   model?: Terminal
   savedScope?: SavedTerminalScope
+  historyDirty?: boolean
   pendingHistory?: ReturnType<typeof setTimeout>
   exit?: { code: number | null }
   stopOnSettle?: boolean
@@ -137,8 +138,10 @@ export class WorkspaceTerminals<Peer> {
     terminal.pty!.onData((data) => {
       if (!this.terminals.has(terminal.id)) return
       terminal.model?.write(data)
-      if (terminal.model && !terminal.pendingHistory)
-        terminal.pendingHistory = setTimeout(() => this.flushHistory(terminal), 500)
+      if (terminal.model) {
+        terminal.historyDirty = true
+        terminal.pendingHistory ??= setTimeout(() => this.flushHistory(terminal, true), 500)
+      }
       this.broadcast(terminal, { t: 'term-data', termId: terminal.id, data })
     })
     terminal.pty!.onExit(code => this.finishJob(terminal, code))
@@ -196,6 +199,7 @@ export class WorkspaceTerminals<Peer> {
     }
     clearTimeout(terminal.pendingHistory)
     terminal.pendingHistory = undefined
+    terminal.historyDirty = false
     terminal.model.clearOutput()
     this.broadcast(terminal, { t: 'term-cleared', termId: id })
   }
@@ -267,12 +271,18 @@ export class WorkspaceTerminals<Peer> {
     this.history.close()
   }
 
-  private flushHistory(terminal: WorkspaceTerminal<Peer>): void {
-    if (!terminal.pendingHistory || !terminal.model || !terminal.savedScope) return
+  private flushHistory(terminal: WorkspaceTerminal<Peer>, retry = false): void {
+    if (!terminal.historyDirty || !terminal.model || !terminal.savedScope) return
     clearTimeout(terminal.pendingHistory)
     terminal.pendingHistory = undefined
-    try { this.history.write(terminal.savedScope, terminal.model.saveHistory()) }
-    catch { this.warnHistory() }
+    try {
+      this.history.write(terminal.savedScope, terminal.model.saveHistory())
+      terminal.historyDirty = false
+    }
+    catch {
+      this.warnHistory()
+      if (retry) terminal.pendingHistory = setTimeout(() => this.flushHistory(terminal), 1000)
+    }
   }
 
   private warnHistory(): void {

@@ -16,6 +16,7 @@ export const sessions = $props.sessions || []
 export const activeProfile = $props.activeProfile || (profiles[0] && profiles[0].id) || ''
 export const activeSession = $props.activeSession || null
 export const workflowThreadPane = $props.workflowThreadPane === true
+export const initialDiffColorScheme = $props.diffColorScheme || 'red-green'
 export const initialSettingsSection = $props.settingsSection || ''
 export const settingsSections = $props.settingsSections || []
 // The keyboard registry, with both platform spellings of every default chord.
@@ -206,6 +207,7 @@ defineClientPayload({
   workflowThreadPane,
   initialSettingsSection,
   settingsSections,
+  initialDiffColorScheme,
   keybindings,
   desktopEnvironmentSwitch,
   hostSettings,
@@ -295,7 +297,7 @@ defineClientPayload({
 @if(codecUrl)
   <link rel="modulepreload" href="{{ codecUrl }}">
 @endif
-<div data-harness-shell ref="workspaceFocusRootBox" @focusin="rememberWorkspaceFocus" @if(workflowThreadPane)data-workflow-thread-pane@endif :data-sidebar-collapsed="sidebarCollapsed()" :data-terminal-keyboard-visible="Boolean(terminalKeyboardViewport())"
+<div data-harness-shell data-diff-colors="{{ initialDiffColorScheme }}" :data-diff-colors="diffColorScheme()" ref="workspaceFocusRootBox" @focusin="rememberWorkspaceFocus" @if(workflowThreadPane)data-workflow-thread-pane@endif :data-sidebar-collapsed="sidebarCollapsed()" :data-terminal-keyboard-visible="Boolean(terminalKeyboardViewport())"
   :style="{ height: workspaceKeyboardViewport() ? workspaceKeyboardViewport() + 'px' : '100dvh',
     position: composerKeyboardTop() ? 'relative' : '', top: composerKeyboardTop() ? composerKeyboardTop() + 'px' : '' }"
   class="flex overflow-hidden h-[100dvh] w-full text-neutral-900 dark:text-neutral-100">
@@ -419,7 +421,7 @@ defineClientPayload({
 
   @endif
 
-  <main data-workspace-layout data-details-open="true" :data-details-open="workspaceDetailsOpen()" :data-diff-open="diffOpen()" :data-files-open="workspaceFilesOpen()" :data-preview-open="browserPreviewOpen()" @if(!workflowThreadPane) :inert="!desktopSidebar() && sidebarOpen()" @endif class="flex-1 min-w-0">
+  <main data-workspace-layout data-details-open="true" :data-details-open="workspaceDetailsOpen()" :data-diff-open="diffOpen()" :data-files-open="workspaceFilesOpen()" :data-preview-open="browserPreviewOpen() && !browserPreviewFloating()" @if(!workflowThreadPane) :inert="!desktopSidebar() && sidebarOpen()" @endif class="flex-1 min-w-0">
     @if(!workflowThreadPane)
     <header data-workspace-header class="flex relative items-center shrink-0">
       <button type="button" data-sidebar-toggle class="harness-icon-button" ref="sidebarToggleBox" @click="toggleSidebar" aria-label="Open navigation" aria-controls="harness-sidebar" aria-expanded="false" :aria-expanded="sidebarOpen() ? 'true' : 'false'" :aria-keyshortcuts="shortcutKeys('sidebar.toggle') || null">
@@ -511,7 +513,7 @@ defineClientPayload({
           <button type="button" data-header-preview ref="browserPreviewToggleBox" @click="toggleBrowserPreview" aria-label="Open workspace browser" title="Browser" aria-controls="harness-browser-preview" :aria-expanded="browserPreviewOpen() ? 'true' : 'false'" class="harness-icon-button">
             <span class="size-4 i-hugeicons-globe-02" aria-hidden="true"></span>
           </button>
-          <button type="button" data-workspace-actions-toggle ref="workspaceActionsToggleBox" @click="toggleWorkspaceActions" aria-label="Workspace actions" title="Workspace tools" aria-controls="harness-workspace-actions" aria-expanded="false" :aria-expanded="(wideWorkspace() ? workspaceDetailsOpen() && !workspaceFilesOpen() && !diffOpen() && !browserPreviewOpen() : workspaceActionsOpen()) ? 'true' : 'false'" class="harness-icon-button">
+          <button type="button" data-workspace-actions-toggle ref="workspaceActionsToggleBox" @click="toggleWorkspaceActions" aria-label="Workspace actions" title="Workspace tools" aria-controls="harness-workspace-actions" aria-expanded="false" :aria-expanded="(wideWorkspace() ? workspaceDetailsOpen() && !workspaceFilesOpen() && !diffOpen() && (!browserPreviewOpen() || browserPreviewFloating()) : workspaceActionsOpen()) ? 'true' : 'false'" class="harness-icon-button">
             <span data-workspace-tools-icon hidden :hidden="!wideWorkspace()" class="size-4 i-hugeicons-sidebar-right" aria-hidden="true"></span>
             <span data-workspace-menu-icon :hidden="wideWorkspace()" class="size-4 i-hugeicons-more-horizontal" aria-hidden="true"></span>
           </button>
@@ -670,6 +672,11 @@ defineClientPayload({
     @includeWhen(activeSession, '../partials/harness-question-card')
 
     @if(activeSession)
+      <div data-thread-connection hidden :hidden="Boolean(sessionOnline() || sessionConnecting() || terminalKeyboardViewport())"
+        class="flex flex-wrap gap-x-3 items-center justify-between shrink-0 mb-2 mx-auto px-3 text-[12px] text-neutral-700 dark:text-neutral-200 bg-neutral-50 dark:bg-white/5 border border-black/10 rounded-lg dark:border-white/15">
+        <p role="status" class="py-2" :text="sessionOnline() || sessionConnecting() ? '' : 'Host disconnected. Queued messages sync on reconnect.'"></p>
+        <button type="button" @click="retryThreadConnection" class="min-h-11 font-medium underline underline-offset-2">Retry connection</button>
+      </div>
       <p data-rewind-status role="status" @if(!initialRewind && !initialRewindNotice)hidden@endif :hidden="!revertingId() && !rewindNotice()" :text="revertingId() ? 'Restoring files…' : rewindNotice()" class="mb-2 mx-auto text-neutral-600 text-xs dark:text-neutral-300"></p>
       <div data-conversation-rewind hidden :hidden="!conversationRewind() && !conversationRewindNotice() && !restoredPromptError() && !canRestoreEarlierPrompt()" class="flex flex-wrap gap-2 items-center justify-center mb-2 text-neutral-600 text-xs dark:text-neutral-300">
         <p role="status" :text="conversationRewind()?.status === 'running' ? 'Rewinding conversation…' : conversationRewind()?.status === 'restoring-files' ? 'Restoring worktree files…' : conversationRewindNotice()"></p>
@@ -1304,6 +1311,67 @@ defineClientPayload({
         <div :hidden="!threadNotificationMode().startsWith('notifications')" class="flex flex-wrap gap-2 items-center py-2 text-[13px]">
           <p role="status" :text="threadNotificationPermissionLabel()" class="m-0 text-neutral-600 dark:text-neutral-300"></p>
           <button type="button" :hidden="['granted', 'denied', 'unavailable'].includes(threadNotificationPermission())" :disabled="!threadAttentionController()" @click="threadAttentionController()?.requestPermission()" class="px-3 min-h-11 border border-black/10 rounded-[6px] dark:border-white/15">Allow notifications</button>
+        </div>
+      </section>
+      <section :hidden="settingsSelection() !== 'diffs'" data-settings-pane>
+        <h3 data-workspace-focus-target data-settings-section="diffs" tabindex="-1">Diffs</h3>
+        <div data-settings-fields>
+          <div data-settings-field>
+            <div>
+              <label for="settings-diff-layout">Diff layout</label>
+              <p id="settings-diff-layout-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Show changes in one column or compare both sides.</p>
+            </div>
+            <div data-chat-select>
+              <select id="settings-diff-layout" aria-describedby="settings-diff-layout-description" :value="diffLayout() === 'split' ? 'split' : 'stacked'" @change="changeDiffLayout($event.target.value)" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="stacked">Stacked</option>
+                <option value="split">Split</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
+          </div>
+          <div data-settings-field>
+            <div>
+              <label for="settings-diff-files">Default file state</label>
+              <p id="settings-diff-files-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Applies when opening a new comparison.</p>
+            </div>
+            <div data-chat-select>
+              <select id="settings-diff-files" aria-describedby="settings-diff-files-description" :value="diffFileOpening()" @change="updateDiffFileOpening" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="first">First changed file open</option>
+                <option value="collapsed">All collapsed</option>
+                <option value="expanded">All expanded</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
+          </div>
+          <div data-settings-field>
+            <div>
+              <div class="flex gap-2 items-center">
+                <label for="settings-diff-colors">Diff colors</label>
+                <span data-diff-color-preview aria-hidden="true"><span data-diff-count="addition">+</span><span data-diff-count="deletion">−</span></span>
+                <button type="button" :hidden="diffColorScheme() === 'red-green'" @click="resetDiffColors"
+                  aria-label="Reset diff colors to default" title="Reset diff colors" class="harness-icon-button">
+                  <span class="inline-block size-4 i-hugeicons-undo-02" aria-hidden="true"></span>
+                </button>
+              </div>
+              <p id="settings-diff-colors-description" class="mt-1 font-normal text-neutral-600 text-xs dark:text-neutral-300">Colors for added and removed lines and their counts.</p>
+            </div>
+            <div data-chat-select>
+              <select id="settings-diff-colors" ref="diffColorsSelect" aria-describedby="settings-diff-colors-description"
+                :value="diffColorScheme()" @change="setDiffColors($event.target.value)" class="px-2 min-h-11 text-[13px] bg-transparent border border-black/10 rounded-md dark:border-white/15">
+                <option value="red-green">Red &amp; green</option>
+                <option value="blue-orange">Blue &amp; orange</option>
+              </select>
+              <span class="size-4 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+            </div>
+          </div>
+          <label data-settings-field class="min-h-11 cursor-pointer">
+            <span>Hide whitespace changes by default</span>
+            <input type="checkbox" :checked="storedDiffIgnoreWhitespace() !== false" @change="updateDiffWhitespacePreference" class="accent-neutral-900 dark:accent-neutral-100" />
+          </label>
+          <label data-settings-field class="min-h-11 cursor-pointer">
+            <span>Wrap diff lines</span>
+            <input type="checkbox" :checked="diffWrap()" @change="toggleDiffWrap" class="accent-neutral-900 dark:accent-neutral-100" />
+          </label>
         </div>
       </section>
       <section :hidden="settingsSelection() !== 'appearance'" data-settings-pane>
@@ -1953,6 +2021,7 @@ defineClientPayload({
 @endif
 
 <script client>
+import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/server/src/diff-colors'
   // The live island. Everything above this is static HTML; this wires the
   // socket to the one turn that can still change.
   //
@@ -2037,6 +2106,26 @@ defineClientPayload({
   const draftBaseBranch = state('')
   const worktreePreferences = useLocalStorage('harness.worktreePreferences', {})
   const diffStatus = state('Loading…')
+  const diffTotals = state(null)
+  const diffColorScheme = state(initialDiffColorScheme)
+  const diffColorsSelect = useRef('diffColorsSelect')
+
+  function setDiffColors(scheme) {
+    if (scheme !== 'red-green' && scheme !== 'blue-orange') return
+    const element = diffColorsSelect.current
+    if (element) writeDiffColorScheme(element.ownerDocument, scheme)
+    diffColorScheme.set(scheme)
+  }
+
+  function resetDiffColors() {
+    setDiffColors('red-green')
+    diffColorsSelect.current?.focus()
+  }
+
+  useEventListener('pageshow', event => {
+    if (event.persisted && diffColorsSelect.current)
+      diffColorScheme.set(diffColorSchemeFromCookie(diffColorsSelect.current.ownerDocument.cookie))
+  })
   const diffFiles = state([])
   const diffPatch = state('')
   const diffTruncated = derived(() => /\n\n… truncated at \d+KB\n$/u.test(diffPatch()))
@@ -2044,6 +2133,107 @@ defineClientPayload({
   const diffFileLimits = state(new Map())
   const diffLayout = useLocalStorage('harness.diffLayout', 'stacked')
   const diffWrap = useLocalStorage('harness.diffWrap', true)
+  const storedDiffTreeOpen = useLocalStorage('harness.diffTreeOpen', false)
+  const diffTreeOpen = derived(() => storedDiffTreeOpen() === true)
+  const collapsedDiffDirectories = state(new Set())
+  const diffTreeSelection = state('')
+  const diffTreeFocus = state('')
+  const storedDiffTreeWidth = useLocalStorage('harness.diffTreeWidth', 40)
+  const diffTreeDragWidth = state(null)
+  const diffTreeWidth = derived(() => {
+    const saved = storedDiffTreeWidth()
+    return diffTreeDragWidth() ?? (Number.isFinite(saved) ? Math.max(25, Math.min(55, saved)) : 40)
+  })
+  let diffTreeDrag = null
+
+  function revealDiffTreeSelection() {
+    if (diffTreeShown()) void nextTick(() => diffTools?.revealWorkspaceDiffTreeSelection(changesPane.current))
+  }
+
+  function toggleDiffTree() {
+    storedDiffTreeOpen.set(!diffTreeOpen())
+    revealDiffTreeSelection()
+  }
+
+  function selectDiffTreeRow(row) {
+    if (row.kind === 'directory') {
+      const collapsed = new Set(collapsedDiffDirectories())
+      if (collapsed.has(row.path)) collapsed.delete(row.path)
+      else collapsed.add(row.path)
+      collapsedDiffDirectories.set(collapsed)
+      return
+    }
+    diffTreeSelection.set(row.path)
+    if (!diffFileLimits().has(row.path)) {
+      setDiffFileLimit(row.path, diffPageSize)
+      void loadDiffContext(row.path)
+    }
+    void nextTick(() => diffTools.focusWorkspaceDiffFile(changesPane.current, row.path))
+  }
+
+  function startDiffTreeResize(event) {
+    const handle = event.currentTarget
+    const width = handle.parentElement?.clientWidth
+    if (event.button !== 0 || diffTreeDrag || !width) return
+    event.preventDefault()
+    handle.focus({ preventScroll: true })
+    diffTreeDrag = { id: event.pointerId, start: event.clientX, width, initial: diffTreeWidth() }
+    handle.setPointerCapture(event.pointerId)
+  }
+
+  function moveDiffTreeResize(event) {
+    const drag = diffTreeDrag
+    if (!drag || drag.id !== event.pointerId) return
+    diffTreeDragWidth.set(Math.max(25, Math.min(55, drag.initial + (drag.start - event.clientX) / drag.width * 100)))
+  }
+
+  function finishDiffTreeResize(event) {
+    if (diffTreeDrag?.id !== event.pointerId) return
+    if (event.type === 'pointerup') storedDiffTreeWidth.set(Math.round(diffTreeWidth()))
+    diffTreeDrag = null
+    diffTreeDragWidth.set(null)
+  }
+
+  function resizeDiffTreeByKey(event) {
+    const widths = { ArrowLeft: diffTreeWidth() + 5, ArrowRight: diffTreeWidth() - 5, Home: 25, End: 55 }
+    const width = widths[event.key]
+    if (!Number.isFinite(width)) return
+    event.preventDefault()
+    storedDiffTreeWidth.set(Math.max(25, Math.min(55, width)))
+  }
+
+  const storedHideDiffTests = useLocalStorage('harness.diffHideTestFiles', false)
+  const hideDiffTests = derived(() => storedHideDiffTests() === true)
+  const diffRequestedFile = state(null)
+  const diffTestCount = derived(() => diffFiles().filter(file => file.testFile).length)
+  const diffHiddenTestCount = derived(() => hideDiffTests()
+    ? diffFiles().filter(file => file.testFile && file.path !== diffRequestedFile()).length
+    : 0)
+
+  function isDiffFileVisible(file) {
+    return !hideDiffTests() || !file.testFile || file.path === diffRequestedFile()
+  }
+
+  function toggleDiffTests() {
+    const hide = !hideDiffTests()
+    storedHideDiffTests.set(hide)
+    if (hide && diffLineSelection()?.path !== diffRequestedFile()
+      && diffFiles().some(file => file.testFile && file.path === diffLineSelection()?.path)) {
+      diffLineSelection.set(null)
+      diffLineReveal.set(null)
+      diffLineNotice.set('')
+    }
+  }
+  const storedDiffIgnoreWhitespace = useLocalStorage('harness.diffIgnoreWhitespace', true)
+  const diffWhitespaceOverride = state(null)
+  const diffIgnoreWhitespace = derived(() => diffWhitespaceOverride() ?? (storedDiffIgnoreWhitespace() !== false))
+  const storedDiffFileOpening = useLocalStorage('harness.diffFileOpening', 'first')
+  const diffFileOpening = derived(() => ['first', 'collapsed', 'expanded'].includes(storedDiffFileOpening()) ? storedDiffFileOpening() : 'first')
+
+  function updateDiffFileOpening(event) {
+    const value = event.target.value
+    if (['first', 'collapsed', 'expanded'].includes(value)) storedDiffFileOpening.set(value)
+  }
   const diffRefresh = state(0)
   const diffReviewMode = state('session')
   const diffRepository = state('')
@@ -2087,12 +2277,52 @@ defineClientPayload({
   let diffComparisonTarget
   let pendingDiffLineLink = null
   let pendingTurnFile = null
+  const diffVisibleFiles = derived(() => diffFiles().filter(isDiffFileVisible))
+  const diffTreeShown = derived(() => diffTreeOpen() && diffVisibleFiles().length > 0)
+  const diffTreeModel = derived(() => {
+    const files = diffVisibleFiles()
+    return diffTreeOpen() && diffTools ? diffTools.workspaceDiffTreeRows(files) : []
+  })
+  const diffTreeFolders = derived(() => diffTreeModel().filter(row => row.kind === 'directory').map(row => row.path))
+  const diffTreeHasCollapsed = derived(() => {
+    const collapsed = collapsedDiffDirectories()
+    return diffTreeFolders().some(path => collapsed.has(path))
+  })
+  const diffTreeRows = derived(() => {
+    const collapsed = collapsedDiffDirectories()
+    let hiddenBelow = null
+    return diffTreeModel().filter(row => {
+      if (hiddenBelow !== null && row.depth > hiddenBelow) return false
+      hiddenBelow = row.kind === 'directory' && collapsed.has(row.path) ? row.depth : null
+      return true
+    })
+  })
+
+  const diffTreeTabStop = derived(() => {
+    const rows = diffTreeRows()
+    const key = diffTreeFocus()
+    const selected = diffTreeSelection()
+    const row = rows.find(row => row.kind + ':' + row.path === key)
+      ?? rows.find(row => row.kind === 'file' && row.path === selected)
+      ?? rows[0]
+    return row ? row.kind + ':' + row.path : ''
+  })
+
+  function toggleDiffTreeFolders() {
+    const expand = diffTreeHasCollapsed()
+    const collapsed = new Set(collapsedDiffDirectories())
+    for (const path of diffTreeFolders()) {
+      if (expand) collapsed.delete(path)
+      else collapsed.add(path)
+    }
+    collapsedDiffDirectories.set(collapsed)
+  }
   const diffDisplayFiles = derived(() => {
     const hunks = diffHunks()
     const limits = diffFileLimits()
     const split = diffLayout() === 'split'
     const reveal = diffLineReveal()
-    return diffFiles().map(file => {
+    return diffVisibleFiles().map(file => {
       const limit = limits.get(file.path) || 0
       const fileHunks = hunks.get(file.path)
       const context = limit && matchingDiffContext(file.path, fileHunks)
@@ -2100,7 +2330,11 @@ defineClientPayload({
       if (limit && fileHunks) view = reveal?.path === file.path
         ? diffTools.workspaceDiffLinkedRows(fileHunks, split, limit, reveal, diffPageSize, context?.value)
         : diffTools.workspaceDiffRows(fileHunks, split, limit, context?.value)
-      return { ...file, open: limit > 0, rows: view?.rows ?? [], more: view?.more ?? false, earlier: view?.earlier ?? false, contextError: context?.error }
+      return {
+        ...file, open: limit > 0, rows: view?.rows ?? [], more: view?.more ?? false, earlier: view?.earlier ?? false,
+        contextUnavailable: diffFileOpening() === 'expanded' && canExpandDiffContext && !context && Boolean(diffTools?.workspaceDiffContextKey(fileHunks)),
+        contextError: context?.error,
+      }
     })
   })
   const changesWatcher = state(null)
@@ -2274,7 +2508,8 @@ defineClientPayload({
   const followUpPreference = derived(() => settings().followUpBehavior)
   const oppositeFollowUp = derived(() => followUpPreference() === 'steer' ? 'queue' : 'steer')
   const steeringPending = derived(() => followUps().entries.some(entry => entry.steering))
-  const localFollowUps = useLocalStorage(`harness.follow-ups.v1:${activeProfile || 0}:${promptScope}`, [], { listenToStorageChanges: false })
+  const localFollowUpsKey = `harness.follow-ups.v1:${activeProfile || 0}:${promptScope}`
+  const localFollowUps = useLocalStorage(localFollowUpsKey, [], { listenToStorageChanges: false })
   const sessionOnline = state(false)
   const sessionConnecting = state(Boolean(sessionId && serverUrl && codecUrl))
   const outboxSending = state('')
@@ -2616,7 +2851,7 @@ defineClientPayload({
         arrangementStatus.set(undoResult?.restored > 1 ? `${undoResult.restored} thread positions restored.` : 'Thread position restored.')
         threadArrangement.current?.querySelector('[data-arrangement-done]')?.focus()
       }
-      else refresh()
+      else if (offer.action !== 'unpinned' || offer.sessionId !== sessionId || !sessionOnline()) refresh()
     }
     catch (error) {
       if (threadUndo()?.sourceCommandId === offer.sourceCommandId) threadUndo.set(null)
@@ -2635,7 +2870,11 @@ defineClientPayload({
     try {
       await sendThreadOrganization({ sessionId: target, action, ...fields })
       if (threadActionsDialog.current?.open) closeThreadActions()
-      if (action === 'auto-settle' || (target === sessionId && (action === 'settle' || action === 'unsettle'))) {
+      // The active thread and sidebar already receive pin changes over the live
+      // connection. Refreshing can replace an editor the user has resumed typing in.
+      const updatesPinLive = target === sessionId && sessionOnline() && ['pin', 'unpin', 'move-pin'].includes(action)
+      const updatesSettlementLive = target === sessionId && (action === 'settle' || action === 'unsettle')
+      if (action === 'auto-settle' || updatesPinLive || updatesSettlementLive) {
         threadActionBusy.set(false)
         return
       }
@@ -2924,8 +3163,14 @@ defineClientPayload({
     return !editingFollowUp() && first?.supportsFeedback ? first : null
   })
 
+  function canQueueOfflineAttachments() {
+    return sessionId && !sessionOnline() && !sessionConnecting() && followUpActions()
+      && !pendingProviderSwitch() && !approvalFeedbackTarget() && !inputRequest()
+      && composerFiles().every(file => file.status === 'ready' || (file.status === 'queued' && file.durable))
+  }
+
   function sendButtonDisabled() {
-    if (!hasComposerMessage() || composerFilesPending() || startPending() || conversationRewind() || sessionConnecting()) return true
+    if (!hasComposerMessage() || (composerFilesPending() && !canQueueOfflineAttachments()) || startPending() || conversationRewind() || sessionConnecting()) return true
     const approval = approvalFeedbackTarget()
     if (approval) return !sessionOnline() || approvalBusy(approval.approvalId)
     return handoffBlocked() || (canSteerDraft() && followUpPreference() === 'steer' && steeringPending())
@@ -3174,10 +3419,10 @@ defineClientPayload({
   let watchThreadAttention = () => {}
   const threadNotificationPermissionLabel = derived(() => {
     const permission = threadNotificationPermission()
-    return permission === 'granted' ? 'Desktop notifications are allowed.'
+    return permission === 'granted' ? 'Notifications are allowed.'
       : permission === 'denied' ? 'Enable notifications in your browser or system settings.'
-      : permission === 'unavailable' ? 'Desktop notifications are unavailable on this client.'
-      : 'Allow desktop notifications to receive alerts when Harness is in the background.'
+      : permission === 'unavailable' ? 'Notifications are unavailable on this client.'
+      : 'Allow notifications to receive alerts when Harness is in the background.'
   })
   effect(() => {
     const inApp = inAppThreadNotices()
@@ -3247,13 +3492,85 @@ defineClientPayload({
   const wideWorkspace = useMediaQuery('(min-width: 75rem)')
   const primaryPointerIsFine = useMediaQuery('(pointer: fine)')
   const browserPreviewOpen = state(false)
+  const browserPreviewFloating = state(false)
+  const browserPreviewFloatPosition = state(null)
+  const browserPreviewFloatStyle = derived(() => {
+    const position = browserPreviewFloatPosition()
+    return position ? `--preview-float-left:${position.x}px;--preview-float-top:${position.y}px` : null
+  })
+  const previewFloatHandle = useRef('previewFloatHandleBox')
+  const previewFloatToggle = useRef('previewFloatToggleBox')
+  let previewFloatDrag = null
+  effect(() => {
+    if (!wideWorkspace() && browserPreviewFloating()) {
+      const pane = browserPreviewPane.current
+      dockBrowserPreview(Boolean(pane?.contains(pane.ownerDocument.activeElement)))
+    }
+  })
   const browserPreviewTools = state(null)
+  const hostPreviewEnabled = state(false)
+  const hostPreviewPhase = state('idle')
+  const hostPreviewAddress = state('')
+  const hostPreviewDraft = state('')
+  const hostPreviewNavigation = state(null)
+  const hostPreviewNavigating = state(false)
+  const hostPreviewError = state('')
+  const hostPreviewReturnLabel = state(previewDiscoveryAllowed ? 'Direct preview' : 'Back to previews')
+  const previewServerListTitle = state(previewDiscoveryAllowed ? 'Local servers' : 'Host development servers')
+  const hostPreviewCanvas = useRef('hostPreviewCanvasBox')
+  const hostPreviewStart = useRef('hostPreviewStartBox')
+  const hostPreviewDirect = useRef('hostPreviewDirectBox')
+  const hostPreviewInteract = useRef('hostPreviewInteractBox')
+  const hostPreviewInteractive = state(false)
+  const hostPreviewResizing = state(false)
+  const hostPreviewInputError = state('')
+  const hostPreviewText = state('')
+  const hostPreviewSelected = derived(() => hostPreviewPhase() !== 'idle')
+  const hostPreviewOffered = derived(() => previewDiscoveryAllowed && hostPreviewEnabled() && Boolean(browserPreviewTools()
+    ?.terminalPreviewAddress(activePreviewUrl(), previewOwnerOrigin())))
+  let hostPreviewRequest = null
+  let hostPreviewFill = undefined
+  let sendHostPreviewInput = null
+  let hostPreviewControl = null
+  let hostPreviewTouchStart = null
+  let hostPreviewIgnoreClickUntil = 0
+  const previewWindowOpen = state(false)
+  const previewWindowPending = state(false)
+  const previewPictureInPicture = state(null)
+  const previewPictureInPictureButton = useRef('previewPictureInPictureButtonBox')
+  const previewWindowMode = derived(() => {
+    const pane = browserPreviewPane.current
+    const tools = browserPreviewTools()
+    if (!browserPreviewOpen() || !pane || !tools) return null
+    if (hostPreviewSelected()) {
+      const canvas = hostPreviewCanvas.current
+      if (!canvas || !['live', 'reconnecting'].includes(hostPreviewPhase())) return null
+      if (tools.canOpenPreviewWindow(desktop()?.window)) return 'host-native'
+      return tools.canPrepareHostPreviewPictureInPicture(canvas) ? 'host-browser' : null
+    }
+    if (!browserPreviewEmbedded()) return null
+    if (browserPreviewCaptureAvailable() && tools.canOpenPreviewWindow(desktop()?.window)) return 'native'
+    return tools.canPreparePreviewPictureInPicture(pane.ownerDocument) ? 'browser' : null
+  })
+  const previewWindowLabel = derived(() => {
+    if (previewWindowMode() === 'native' || previewWindowMode() === 'host-native')
+      return previewWindowOpen() ? 'Close separate preview window' : 'Open separate preview window'
+    if (previewWindowMode() === 'host-browser')
+      return previewWindowOpen() ? 'Close picture-in-picture' : 'Open host picture-in-picture'
+    return previewWindowOpen() ? 'Close picture-in-picture' : 'Share preview for picture-in-picture'
+  })
+  let previewWindow = null
   const browserPreviewEmbedded = state(false)
   const browserPreviewCaptureAvailable = state(false)
+  const previewStillCaptureAvailable = derived(() => hostPreviewSelected() || (browserPreviewCaptureAvailable() && browserPreviewEmbedded()))
+  const previewStillCaptureReady = derived(() => Boolean(shownPreviewUrl()) && previewStillCaptureAvailable()
+    && (!hostPreviewSelected() || (hostPreviewPhase() === 'live' && !hostPreviewNavigating() && !hostPreviewResizing()))
+    && !previewElementPicking() && !browserPreviewCapturing() && previewRecordingPhase() === 'idle'
+    && Boolean(composerFileActions()) && !startPending() && !editingFollowUp() && !threadNavigation().archivedAt)
   const browserPreviewCapturing = state(false)
   const previewRecordingPhase = state('idle')
   let activePreviewRecording = null
-  const previewRecordingAvailable = derived(() => browserPreviewCaptureAvailable() && Boolean(browserPreviewTools()?.canRecordBrowserPreview()))
+  const previewRecordingAvailable = derived(() => previewStillCaptureAvailable() && Boolean(browserPreviewTools()?.canRecordBrowserPreview()))
   const browserPreviewCaptureStatus = state('')
   let browserPreviewCaptureGeneration = 0
   const browserPreviewCrop = state(null)
@@ -3285,6 +3602,9 @@ defineClientPayload({
   let previewCropDrag = null
   onDestroy(() => {
     browserPreviewCaptureGeneration++
+    previewWindow?.abort()
+    hostPreviewRequest?.abort()
+    hostPreviewControl?.abort()
     cancelPreviewRecording()
     releaseBrowserPreviewCrop()
   })
@@ -3301,11 +3621,15 @@ defineClientPayload({
   const browserPreviewTabs = derived(() => browserPreview()?.tabs || [])
   const activePreviewTab = derived(() => browserPreviewTabs().find(tab => tab.id === browserPreview()?.active))
   const activePreviewUrl = derived(() => activePreviewTab()?.history[activePreviewTab().index] || '')
+  const shownPreviewUrl = derived(() => hostPreviewAddress() || activePreviewUrl())
   const previewDevicePresets = derived(() => browserPreviewTools()?.PREVIEW_DEVICE_PRESETS || [])
   const previewViewport = derived(() => activePreviewTab()?.viewport)
   const previewResizeDraft = state(null)
   const effectivePreviewViewport = derived(() => previewResizeDraft() || previewViewport())
+  const previewResizeAvailable = derived(() => Boolean(previewViewport()) && !browserPreviewFloating()
+    && (hostPreviewSelected() ? hostPreviewPhase() === 'live' : Boolean(activePreviewUrl()) && browserPreviewEmbedded()))
   let previewResize = null
+  let previewResizeKeys = null
   const previewResizeHandles = [
     { direction: 'west', label: 'Resize preview from left edge' },
     { direction: 'east', label: 'Resize preview from right edge' },
@@ -3328,18 +3652,69 @@ defineClientPayload({
   onDestroy(() => { stopPreviewArea?.(); cancelPreviewResize() })
   const previewServers = state(null)
   const previewServerRows = derived(() => previewServers()?.servers || [])
+  effect(() => {
+    const tools = browserPreviewTools()
+    if (!sessionId || !browserPreviewOpen() || !tools) return
+    const check = new AbortController()
+    void tools.hostPreviewAvailable(sessionId, check.signal).then(available => {
+      if (!check.signal.aborted) hostPreviewEnabled.set(available)
+    })
+    return () => { check.abort(); hostPreviewEnabled.set(false) }
+  })
   const browserPreviewReload = useRef('browserPreviewReloadBox')
   const browserPreviewExternal = useRef('browserPreviewExternalBox')
   let stopPreviewScan = null
   effect(() => {
     const tools = browserPreviewTools()
-    const shouldWatch = previewDiscoveryAllowed && sessionId && browserPreviewOpen() && !activePreviewUrl()
+    const paired = !previewDiscoveryAllowed && hostPreviewEnabled()
+    const shouldWatch = (previewDiscoveryAllowed || paired) && sessionId && browserPreviewOpen()
+      && !activePreviewUrl() && !hostPreviewSelected()
     stopPreviewScan?.()
     stopPreviewScan = null
-    if (tools && shouldWatch) stopPreviewScan = tools.watchPreviewServers(sessionId, snapshot => previewServers.set(snapshot))
+    if (tools && shouldWatch) stopPreviewScan = tools.watchPreviewServers(sessionId, snapshot => previewServers.set(snapshot), paired)
     else previewServers.set(null)
   })
   onDestroy(() => stopPreviewScan?.())
+  const desktopPreviewPorts = state(null)
+  const desktopForwardPreference = state(null)
+  const desktopForwardPending = state(0)
+  const desktopForwardMessage = state('')
+  const desktopForwardPanel = derived(() => !hostPreviewSelected() && Boolean(desktopPreviewPorts())
+    && (desktopForwardPreference() ?? !activePreviewUrl()))
+  const desktopForwardOpensExternally = derived(() => previewOwnerOrigin().startsWith('https://'))
+  effect(() => {
+    const tools = browserPreviewTools()
+    if (!tools || !sessionId || previewDiscoveryAllowed || !browserPreviewOpen()
+      || !tools.desktopPreviewAvailable(previewOwnerOrigin())) return
+    const stop = tools.watchDesktopPreviewForwards(sessionId, snapshot => {
+      if (!desktopForwardPending() && JSON.stringify(desktopPreviewPorts()) !== JSON.stringify(snapshot)) desktopPreviewPorts.set(snapshot)
+    })
+    return () => stop()
+  })
+  async function changeDesktopPreviewForward(port, method, event) {
+    if (desktopForwardPending()) return
+    const row = event.currentTarget.parentElement
+    desktopForwardPending.set(port)
+    desktopForwardMessage.set('')
+    try {
+      const snapshot = desktopPreviewPorts()
+      const result = await browserPreviewTools().desktopPreviewRequest(sessionId, method, port)
+      const body = await result.json().catch(() => null)
+      if (!result.ok) throw new Error(body?.error || 'Could not manage the preview forward.')
+      desktopPreviewPorts.set({ ...snapshot, ports: snapshot.ports.map(entry => entry.port === port ? { ...entry, url: body?.url || null } : entry) })
+      desktopForwardMessage.set(method === 'POST' ? 'Port forwarded.' : 'Forward stopped.')
+      void nextTick(() => row?.querySelector(method === 'POST' ? '[data-forward-open]:not([hidden])' : '[data-forward-start]')?.focus())
+    }
+    catch (error) { desktopForwardMessage.set(error.message || 'Could not manage the preview forward.') }
+    finally { desktopForwardPending.set(0) }
+  }
+  function showForwardedPreview(url) {
+    desktopForwardPreference.set(false)
+    openListedPreview(url)
+  }
+  function copyForwardedPreview(url, event) {
+    return shareLink(event.currentTarget, url, 'Forwarded preview address copied.')
+  }
   const previewAddressDraft = state('')
   const previewError = state('')
   const browserPreviewPane = useRef('browserPreviewPaneBox')
@@ -4086,7 +4461,7 @@ defineClientPayload({
     sidebarDrag = null
   }
   function toggleWorkspaceActions() {
-    if (browserPreviewOpen()) closeBrowserPreview(false)
+    if (browserPreviewOpen() && !browserPreviewFloating()) closeBrowserPreview(false)
     if (!wideWorkspace()) {
       if (workspaceFilesOpen()) closeWorkspaceFiles(false)
       workspaceActionsOpen.update(open => !open)
@@ -4113,11 +4488,13 @@ defineClientPayload({
   }
 
   async function toggleBrowserPreview(event) {
+    if (browserPreviewFloating()) { dockBrowserPreview(); return }
     if (browserPreviewOpen()) { closeBrowserPreview(); return }
     await showBrowserPreview(event)
   }
 
   async function showBrowserPreview(event, focusAddress = true) {
+    if (browserPreviewFloating()) { dockBrowserPreview(focusAddress); return }
     if (browserPreviewOpen()) return
     browserPreviewTrigger = workspaceActionsOpen() ? workspaceActionsToggle.current : event?.currentTarget
     workspaceActionsOpen.set(false)
@@ -4141,13 +4518,338 @@ defineClientPayload({
   }
 
   function closeBrowserPreview(restoreFocus = true) {
+    previewWindow?.abort()
+    stopHostPreview()
     cancelPreviewElementPick()
     cancelPreviewRecording()
-    cancelPreviewResize()
+    browserPreviewFloating.set(false)
+    previewFloatDrag = null
     browserPreviewOpen.set(false)
     const trigger = browserPreviewTrigger
     browserPreviewTrigger = null
     if (restoreFocus) void nextTick(() => [trigger, browserPreviewToggle.current, workspaceActionsToggle.current].find(element => element?.getClientRects().length)?.focus())
+  }
+
+  function stopHostPreview(restoreFocus = false) {
+    if (hostPreviewSelected()) {
+      previewWindow?.abort()
+      discardHostPreviewCapture()
+    }
+    stopHostPreviewControl()
+    cancelPreviewResize()
+    hostPreviewRequest?.abort()
+    hostPreviewRequest = null
+    sendHostPreviewInput = null
+    hostPreviewResizing.set(false)
+    hostPreviewPhase.set('idle')
+    hostPreviewAddress.set('')
+    hostPreviewDraft.set('')
+    hostPreviewNavigation.set(null)
+    hostPreviewNavigating.set(false)
+    hostPreviewError.set('')
+    if (restoreFocus) void nextTick(() => [browserPreviewFloating() ? previewFloatHandle.current : null,
+      hostPreviewStart.current, browserPreviewAddress.current].find(element => element?.getClientRects().length)?.focus())
+  }
+
+  function stopHostPreviewControl(restoreFocus = false) {
+    hostPreviewControl?.abort()
+    hostPreviewControl = null
+    hostPreviewTouchStart = null
+    hostPreviewIgnoreClickUntil = 0
+    hostPreviewInteractive.set(false)
+    hostPreviewInputError.set('')
+    hostPreviewText.set('')
+    if (restoreFocus) void nextTick(() => hostPreviewInteract.current?.focus())
+  }
+
+  function toggleHostPreviewControl() {
+    if (hostPreviewInteractive()) { stopHostPreviewControl(true); return }
+    if (hostPreviewPhase() !== 'live' || hostPreviewResizing() || !sendHostPreviewInput) return
+    hostPreviewControl = new AbortController()
+    hostPreviewInteractive.set(true)
+    void nextTick(() => hostPreviewCanvas.current?.focus({ preventScroll: true }))
+  }
+
+  function sendHostInput(input) {
+    const control = hostPreviewControl
+    if (!control || !sendHostPreviewInput || hostPreviewPhase() !== 'live') return
+    void sendHostPreviewInput(input, control.signal).then(() => {
+      if (hostPreviewControl === control) hostPreviewInputError.set('')
+    }).catch(error => {
+      if (hostPreviewControl === control) hostPreviewInputError.set(error?.message || 'Could not send input to the preview.')
+    })
+  }
+
+  function clickHostPreview(event) {
+    if (!hostPreviewInteractive() || Date.now() < hostPreviewIgnoreClickUntil) return
+    const point = browserPreviewTools()?.hostPreviewPoint(event.currentTarget, event.clientX, event.clientY)
+    if (!point) return
+    event.currentTarget.focus({ preventScroll: true })
+    sendHostInput({ type: 'click', ...point })
+  }
+
+  function scrollHostPreview(event) {
+    if (!hostPreviewInteractive()) return
+    const point = browserPreviewTools()?.hostPreviewPoint(event.currentTarget, event.clientX, event.clientY)
+    if (!point) return
+    event.preventDefault()
+    const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? event.currentTarget.height : 1
+    const bound = delta => Math.max(-2400, Math.min(2400, delta * factor))
+    sendHostInput({ type: 'scroll', ...point, dx: bound(event.deltaX), dy: bound(event.deltaY) })
+  }
+
+  function beginHostPreviewTouch(event) {
+    if (!hostPreviewInteractive() || event.pointerType !== 'touch' || !event.isPrimary) return
+    const point = browserPreviewTools()?.hostPreviewPoint(event.currentTarget, event.clientX, event.clientY)
+    if (point) hostPreviewTouchStart = { id: event.pointerId, x: event.clientX, y: event.clientY, point }
+  }
+
+  function endHostPreviewTouch(event) {
+    const start = hostPreviewTouchStart
+    hostPreviewTouchStart = null
+    if (!start || start.id !== event.pointerId) return
+    const dx = start.x - event.clientX
+    const dy = start.y - event.clientY
+    if (Math.hypot(dx, dy) < 8) return
+    hostPreviewIgnoreClickUntil = Date.now() + 500
+    sendHostInput({ type: 'scroll', ...start.point, dx, dy })
+  }
+
+  function cancelHostPreviewTouch() {
+    hostPreviewTouchStart = null
+  }
+
+  function hostPreviewKeydown(event) {
+    if (!hostPreviewInteractive()) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      stopHostPreviewControl(true)
+      return
+    }
+    const input = browserPreviewTools()?.hostPreviewKeyInput(event)
+    if (!input) return
+    event.preventDefault()
+    event.stopPropagation()
+    sendHostInput(input)
+  }
+
+  function submitHostPreviewText() {
+    const text = hostPreviewText()
+    if (!hostPreviewInteractive() || !text) return
+    sendHostInput({ type: 'text', text })
+    hostPreviewText.set('')
+  }
+
+  async function startHostPreview(url = shownPreviewUrl()) {
+    const tools = browserPreviewTools()
+    const canvas = hostPreviewCanvas.current
+    const listed = !previewDiscoveryAllowed && previewServerRows().some(server => server.url === url)
+    if (!canvas || !url || !tools || hostPreviewRequest || !hostPreviewEnabled()
+      || (!listed && !hostPreviewOffered() && hostPreviewAddress() !== url)) return
+    previewWindow?.abort()
+    cancelPreviewElementPick()
+    cancelPreviewRecording()
+    cancelPreviewResize()
+    const request = new AbortController()
+    hostPreviewRequest = request
+    hostPreviewFill = wideWorkspace() ? undefined : { width: 390, height: 844 }
+    hostPreviewError.set('')
+    previewError.set('')
+    hostPreviewAddress.set(url)
+    hostPreviewDraft.set(url)
+    hostPreviewNavigation.set(null)
+    hostPreviewPhase.set('starting')
+    void nextTick(() => hostPreviewDirect.current?.focus())
+    try {
+      await tools.followHostPreview(canvas, sessionId, url, request.signal, phase => {
+        if (hostPreviewRequest === request) {
+          if (phase === 'reconnecting') {
+            stopHostPreviewControl()
+            cancelPreviewResize()
+          }
+          hostPreviewPhase.set(phase)
+        }
+      }, send => {
+        if (hostPreviewRequest === request) sendHostPreviewInput = send
+      }, previewViewport() || hostPreviewFill, navigation => {
+        if (hostPreviewRequest !== request) return
+        const previous = hostPreviewAddress()
+        if (navigation.url !== previous) {
+          hostPreviewAddress.set(navigation.url)
+          if (hostPreviewDraft() === previous || hostPreviewNavigating()) hostPreviewDraft.set(navigation.url)
+        }
+        const last = hostPreviewNavigation()
+        if (last?.back !== navigation.back || last?.forward !== navigation.forward)
+          hostPreviewNavigation.set({ back: navigation.back, forward: navigation.forward })
+      })
+    }
+    catch (error) {
+      if (hostPreviewRequest === request) {
+        previewWindow?.abort()
+        discardHostPreviewCapture()
+        stopHostPreviewControl()
+        cancelPreviewResize()
+        hostPreviewResizing.set(false)
+        sendHostPreviewInput = null
+        hostPreviewError.set(error?.message || 'Could not render this preview on the host.')
+        hostPreviewPhase.set('failed')
+      }
+    }
+    finally {
+      if (hostPreviewRequest === request) hostPreviewRequest = null
+    }
+  }
+
+  async function togglePreviewWindow() {
+    if (previewWindow) {
+      const ready = previewPictureInPicture()
+      if (ready && !previewWindowOpen() && !previewWindowPending()) {
+        const request = previewWindow
+        previewWindowPending.set(true)
+        try {
+          await ready.open()
+          if (previewWindow === request) previewWindowOpen.set(true)
+        }
+        catch {
+          if (previewWindow === request) {
+            request.abort()
+            previewError.set('Could not open picture-in-picture. Try again from the Browser pane.')
+          }
+        }
+        finally {
+          if (previewWindow === request) previewWindowPending.set(false)
+        }
+        return
+      }
+      previewWindow.abort()
+      return
+    }
+    const tools = browserPreviewTools()
+    const platform = desktop()
+    const bridge = platform?.window
+    const pane = browserPreviewPane.current
+    const tab = activePreviewTab()
+    const url = shownPreviewUrl()
+    const mode = previewWindowMode()
+    if (!pane || !tab || !url || !mode || !tools) return
+    const request = new AbortController()
+    previewWindow = request
+    previewWindowPending.set(true)
+    previewError.set('')
+    const clear = () => {
+      if (previewWindow !== request) return
+      const focused = pane.ownerDocument.activeElement
+      const restoreFocus = focused?.closest('[data-preview-pip-actions]')
+      previewWindow = null
+      previewWindowOpen.set(false)
+      previewWindowPending.set(false)
+      previewPictureInPicture.set(null)
+      if (restoreFocus) void nextTick(() => [...pane.querySelectorAll('[data-preview-window-trigger]')]
+        .find(button => button.getClientRects().length)?.focus())
+    }
+    try {
+      const canvas = hostPreviewCanvas.current
+      if (mode.startsWith('host-') && !canvas) throw new Error('Open a visible host preview first.')
+      if (mode === 'native' || mode === 'host-native') {
+        await tools.openPreviewWindow(bridge, url, previewOwnerOrigin(),
+          () => mode === 'host-native'
+            ? Promise.resolve(canvas.toDataURL('image/png'))
+            : tools.captureBrowserPreviewImage(pane, tab.id, rect => platform.screenCapture.captureWebView(rect), true),
+          request.signal, clear, mode === 'host-native')
+        if (previewWindow === request) previewWindowOpen.set(true)
+      }
+      else {
+        const frame = pane.querySelector('iframe[data-preview-frame="' + tab.id + '"]')
+        if (mode === 'browser' && (!frame || frame.hidden)) throw new Error('Open a visible preview first.')
+        const ready = mode === 'host-browser'
+          ? await tools.prepareHostPreviewPictureInPicture(canvas, request.signal, clear)
+          : await tools.preparePreviewPictureInPicture(frame, request.signal, clear)
+        if (previewWindow === request) {
+          if (mode === 'host-browser' && pane.ownerDocument.defaultView?.navigator.userActivation?.isActive) {
+            await ready.open()
+            if (previewWindow === request) previewWindowOpen.set(true)
+          }
+          else {
+            previewPictureInPicture.set(ready)
+            void nextTick(() => previewPictureInPictureButton.current?.focus())
+          }
+        }
+      }
+    }
+    catch (error) {
+      const cancelled = request.signal.aborted
+      request.abort()
+      clear()
+      if (!cancelled && error?.name !== 'AbortError')
+        previewError.set(mode.endsWith('native') ? 'Could not open a separate preview window.'
+          : error?.name === 'NotAllowedError' && mode === 'browser' ? 'Preview sharing was cancelled.' : error?.message || 'Could not open picture-in-picture.')
+    }
+    finally {
+      if (previewWindow === request) previewWindowPending.set(false)
+    }
+  }
+
+  function floatBrowserPreview() {
+    if (!wideWorkspace() || (!hostPreviewSelected() && !browserPreviewEmbedded()) || !shownPreviewUrl()) return
+    cancelPreviewElementPick()
+    cancelPreviewResize()
+    workspaceDetailsOpen.set(false)
+    browserPreviewFloating.set(true)
+    void nextTick(() => previewFloatHandle.current?.focus())
+  }
+
+  function dockBrowserPreview(restoreFocus = true) {
+    previewFloatDrag = null
+    browserPreviewFloating.set(false)
+    if (workspaceFilesOpen()) closeWorkspaceFiles(false)
+    diffOpen.set(false)
+    diffTrigger = null
+    if (restoreFocus) void nextTick(() => [previewFloatToggle.current, browserPreviewAddress.current]
+      .find(element => element?.getClientRects().length)?.focus())
+  }
+
+  function beginPreviewFloatDrag(event) {
+    const pane = browserPreviewPane.current
+    if (!pane || event.button !== 0) return
+    const bounds = pane.getBoundingClientRect()
+    previewFloatDrag = {
+      pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      left: bounds.left, top: bounds.top, position: browserPreviewFloatPosition(),
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function movePreviewFloatDrag(event) {
+    const drag = previewFloatDrag
+    if (drag?.pointerId !== event.pointerId) return
+    browserPreviewFloatPosition.set({ x: drag.left + event.clientX - drag.startX, y: drag.top + event.clientY - drag.startY })
+  }
+
+  function endPreviewFloatDrag(event) {
+    if (previewFloatDrag?.pointerId === event.pointerId) previewFloatDrag = null
+  }
+
+  function cancelPreviewFloatDrag(event) {
+    if (previewFloatDrag?.pointerId !== event.pointerId) return
+    browserPreviewFloatPosition.set(previewFloatDrag.position)
+    previewFloatDrag = null
+  }
+
+  function movePreviewFloatByKey(event) {
+    if (event.key === 'Escape' && previewFloatDrag) {
+      browserPreviewFloatPosition.set(previewFloatDrag.position)
+      previewFloatDrag = null
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
+    const bounds = browserPreviewPane.current?.getBoundingClientRect()
+    if (!direction || !bounds) return
+    event.preventDefault()
+    const step = event.shiftKey ? 48 : 12
+    browserPreviewFloatPosition.set({ x: bounds.left + direction[0] * step, y: bounds.top + direction[1] * step })
   }
 
   async function previewProjectScript(url, starting = false) {
@@ -4373,7 +5075,7 @@ defineClientPayload({
   }
 
   function previewTabLabel(tab) {
-    const address = tab.history[tab.index]
+    const address = tab.id === activePreviewTab()?.id ? shownPreviewUrl() : tab.history[tab.index]
     if (!address) return 'New tab'
     const url = new URL(address)
     return url.pathname === '/' ? url.host : url.host + url.pathname
@@ -4385,6 +5087,11 @@ defineClientPayload({
   }
 
   function setBrowserPreview(tabs, active) {
+    const nextTab = tabs.find(tab => tab.id === active)
+    if (active !== activePreviewTab()?.id || nextTab?.history[nextTab.index] !== activePreviewUrl()) {
+      previewWindow?.abort()
+      stopHostPreview()
+    }
     cancelPreviewElementPick()
     cancelPreviewRecording()
     cancelPreviewResize()
@@ -4395,18 +5102,41 @@ defineClientPayload({
     previewError.set('')
   }
 
-  function setPreviewViewport(viewport) {
+  function savePreviewViewport(id, viewport) {
+    const tabs = browserPreviewTabs().map(tab => tab.id === id ? { ...tab, viewport } : tab)
+    storeBrowserPreview({ tabs, active: id })
+  }
+
+  async function setPreviewViewport(viewport) {
+    const tab = activePreviewTab()
+    if (!tab || hostPreviewResizing()) return
+    const request = hostPreviewRequest
+    const send = sendHostPreviewInput
+    const host = hostPreviewSelected()
+    if (host && (hostPreviewPhase() !== 'live' || !request || !send)) return
     cancelPreviewElementPick()
     cancelPreviewRecording()
-    const id = activePreviewTab()?.id
-    if (!id) return
     cancelPreviewResize()
     browserPreviewCaptureGeneration++
     browserPreviewCapturing.set(false)
     browserPreviewCaptureStatus.set('')
     previewSizeError.set('')
-    const tabs = browserPreviewTabs().map(tab => tab.id === id ? { ...tab, viewport } : tab)
-    storeBrowserPreview({ tabs, active: id })
+    savePreviewViewport(tab.id, viewport)
+    if (!host || (tab.viewport?.width === viewport?.width && tab.viewport?.height === viewport?.height)) return
+    stopHostPreviewControl()
+    hostPreviewResizing.set(true)
+    try {
+      await send({ type: 'viewport', size: viewport || hostPreviewFill }, request.signal)
+    }
+    catch (error) {
+      if (hostPreviewRequest === request) {
+        savePreviewViewport(tab.id, tab.viewport)
+        previewSizeError.set(error?.message || 'Could not resize the host preview.')
+      }
+    }
+    finally {
+      if (hostPreviewRequest === request) hostPreviewResizing.set(false)
+    }
   }
 
   function togglePreviewViewport() {
@@ -4414,8 +5144,7 @@ defineClientPayload({
       setPreviewViewport(undefined)
       return
     }
-    setPreviewViewport({ width: 390, height: 844 })
-    void nextTick(() => previewViewportPreset.current?.focus())
+    void setPreviewViewport({ width: 390, height: 844 }).then(() => nextTick(() => previewViewportPreset.current?.focus()))
   }
 
   function selectPreviewViewport(event) {
@@ -4468,7 +5197,8 @@ defineClientPayload({
 
   function startPreviewResize(direction, event) {
     const viewport = previewViewport()
-    if (!viewport || event.button !== 0 || previewResize) return
+    if (!viewport || !previewResizeAvailable() || hostPreviewResizing() || event.button !== 0 || previewResize) return
+    cancelPreviewResize()
     const scale = browserPreviewTools().previewViewportScale(viewport, previewArea())
     if (!scale) return
     const target = event.currentTarget
@@ -4494,10 +5224,12 @@ defineClientPayload({
 
   function cancelPreviewResize(event) {
     const drag = previewResize
-    if (!drag || (event && event.pointerId !== drag.pointerId)) return
+    if (event && event.pointerId !== drag?.pointerId) return
+    previewResizeKeys?.stop()
+    previewResizeKeys = null
     previewResize = null
     previewResizeDraft.set(null)
-    if (drag.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId)
+    if (drag?.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId)
   }
 
   function finishPreviewResize(event) {
@@ -4510,15 +5242,26 @@ defineClientPayload({
   }
 
   function resizePreviewWithKeys(direction, event) {
-    const viewport = previewViewport()
-    if (!viewport || previewResize) return
+    const viewport = effectivePreviewViewport()
+    if (!viewport || !previewResizeAvailable() || previewResize || hostPreviewResizing()) return
     const step = event.shiftKey ? 50 : 10
     const deltaX = direction !== 'south' ? ({ ArrowLeft: -step, ArrowRight: step })[event.key] || 0 : 0
     const deltaY = direction.startsWith('south') ? ({ ArrowUp: -step, ArrowDown: step })[event.key] || 0 : 0
     if (!deltaX && !deltaY) return
     event.preventDefault()
     const next = browserPreviewTools().resizePreviewFromHandle(viewport, direction, deltaX, deltaY)
-    if (next.width !== viewport.width || next.height !== viewport.height) setPreviewViewport(next)
+    if (next.width === viewport.width && next.height === viewport.height) return
+    if (!hostPreviewSelected()) {
+      void setPreviewViewport(next)
+      return
+    }
+    // Key repeats extend the same draft before requesting a host resize.
+    previewResizeDraft.set(next)
+    previewResizeKeys?.stop()
+    previewResizeKeys = useTimeout(() => {
+      previewResizeKeys = null
+      void setPreviewViewport(next)
+    }, 180)
   }
 
   function selectPreviewTab(id) {
@@ -4548,7 +5291,34 @@ defineClientPayload({
     if (event.key === 'Enter' && (event.isComposing || event.keyCode === 229)) event.preventDefault()
   }
 
+  async function changeHostPreviewPage(input) {
+    const request = hostPreviewRequest
+    const send = sendHostPreviewInput
+    if (!request || !send || hostPreviewPhase() !== 'live' || hostPreviewResizing() || hostPreviewNavigating()) return
+    stopHostPreviewControl()
+    cancelPreviewResize()
+    previewError.set('')
+    hostPreviewNavigating.set(true)
+    const submitted = hostPreviewDraft()
+    try {
+      await send(input, request.signal)
+      if (hostPreviewRequest === request && input.type === 'navigate' && hostPreviewDraft() === submitted)
+        hostPreviewDraft.set(hostPreviewAddress())
+    }
+    catch (error) {
+      if (hostPreviewRequest === request) previewError.set(error?.message || 'Could not open the preview page.')
+    }
+    finally {
+      if (hostPreviewRequest === request) hostPreviewNavigating.set(false)
+    }
+  }
+
   function openPreviewAddress() {
+    if (hostPreviewSelected()) {
+      const url = hostPreviewDraft().trim()
+      if (url) void changeHostPreviewPage(url === hostPreviewAddress() ? { type: 'reload' } : { type: 'navigate', url })
+      return
+    }
     const tab = activePreviewTab()
     const origin = previewOwnerOrigin()
     if (!tab || !origin || !browserPreviewTools()) return
@@ -4567,6 +5337,11 @@ defineClientPayload({
     void nextTick(() => {
       if (activePreviewUrl()) (browserPreviewEmbedded() ? browserPreviewReload.current : browserPreviewExternal.current)?.focus()
     })
+  }
+
+  function openListedPreviewServer(url) {
+    if (previewDiscoveryAllowed) openListedPreview(url)
+    else void startHostPreview(url)
   }
 
   function removePreviewRecent(url, event) {
@@ -4617,13 +5392,15 @@ defineClientPayload({
     const platform = desktop()?.screenCapture
     const tab = activePreviewTab()
     const pane = browserPreviewPane.current
-    if (!previewRecordingAvailable() || !platform || !tab || !pane || !activePreviewUrl()
-      || !composerFileActions() || browserPreviewCapturing() || previewResize || browserPreviewCropDialog.current?.open) return
+    const canvas = hostPreviewSelected() ? hostPreviewCanvas.current : null
+    if (!previewRecordingAvailable() || !previewStillCaptureReady() || !tab || !pane || previewResize || browserPreviewCropDialog.current?.open) return
+    if (hostPreviewSelected() ? !canvas : !platform?.captureWebView) return
     previewError.set('')
     browserPreviewCaptureStatus.set('')
     let recording
     try {
-      recording = browserPreviewTools().recordBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect))
+      const tools = browserPreviewTools()
+      recording = canvas ? tools.recordHostPreview(canvas) : tools.recordBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect))
       activePreviewRecording = recording
       previewRecordingPhase.set('recording')
       const file = await recording.result
@@ -4660,6 +5437,7 @@ defineClientPayload({
       previewElementPicking.set(false)
       return
     }
+    if (hostPreviewSelected()) stopHostPreviewControl()
     previewError.set('')
     previewElementCursor.set({ x: 0.5, y: 0.5 })
     previewElementPicking.set(true)
@@ -4685,19 +5463,45 @@ defineClientPayload({
     })
   }
 
+  function previewElementOverlayStyle() {
+    if (!hostPreviewSelected()) return previewViewport() ? previewHandleStyle() : null
+    const canvas = hostPreviewCanvas.current
+    const area = previewDocuments.current
+    if (canvas && area && previewArea().width) return browserPreviewTools()?.hostPreviewElementStyle(canvas, area)
+  }
+
   function pickPreviewElement(event) {
     if (event.detail) movePreviewElementCursor(event)
     const point = previewElementCursor()
+    if (hostPreviewSelected()) {
+      void attachBrowserPreview('element', event, point)
+      return
+    }
     const rect = browserPreviewTools()?.previewEmbeddedPoint(event.currentTarget, point.x, point.y)
     if (rect) void attachBrowserPreview('element', event, rect)
+  }
+
+  function discardHostPreviewCapture() {
+    cancelPreviewRecording()
+    cancelPreviewElementPick()
+    browserPreviewCaptureGeneration++
+    browserPreviewCapturing.set(false)
+    if (browserPreviewCrop()?.host) browserPreviewCropDialog.current?.close()
   }
 
   async function attachBrowserPreview(mode, event, point) {
     const platform = desktop()?.screenCapture
     const tab = activePreviewTab()
     const pane = browserPreviewPane.current
-    const url = activePreviewUrl()
-    if (activePreviewRecording || previewResize || !platform?.captureWebView || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
+    const host = hostPreviewSelected() ? hostPreviewRequest : null
+    const canvas = host && hostPreviewCanvas.current
+    const url = shownPreviewUrl()
+    if (activePreviewRecording || previewResize || !tab || !pane || !composerFileActions() || !url || browserPreviewCapturing()) return
+    if (hostPreviewSelected()) {
+      if (!host || !canvas || hostPreviewPhase() !== 'live' || hostPreviewResizing() || hostPreviewNavigating()) return
+      if (mode === 'element' ? !previewElementPicking() : !previewStillCaptureReady()) return
+    }
+    else if (!platform?.captureWebView) return
     const generation = ++browserPreviewCaptureGeneration
     const trigger = mode === 'element' ? previewElementButton.current : event?.currentTarget
     if (mode === 'element') previewElementResolving.set(true)
@@ -4707,16 +5511,28 @@ defineClientPayload({
     browserPreviewCapturing.set(true)
     try {
       const currentPreview = () => generation === browserPreviewCaptureGeneration && browserPreviewOpen()
-        && activePreviewTab()?.id === tab.id && activePreviewUrl() === url
+        && activePreviewTab()?.id === tab.id && shownPreviewUrl() === url
+        && (host ? hostPreviewRequest === host && hostPreviewPhase() === 'live' : !hostPreviewSelected())
       let selectedElement = null
+      let selectedImage = null
       if (mode === 'element') {
         await nextTick()
         if (!currentPreview()) return
-        selectedElement = browserPreviewTools().normalizePreviewElement(await platform.pickEmbeddedElement(point))
+        if (host && canvas) {
+          const selection = await sendHostPreviewInput?.({
+            type: 'element', ...point, frame: { width: canvas.width, height: canvas.height }, url,
+          }, host.signal)
+          selectedElement = selection?.element
+          selectedImage = selection?.image
+        }
+        else selectedElement = browserPreviewTools().normalizePreviewElement(await platform.pickEmbeddedElement(point))
         if (!selectedElement) throw new Error('No visible preview element was selected.')
         if (!currentPreview()) return
       }
-      const screenshot = await browserPreviewTools().captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect), mode !== 'capture' && mode !== 'crop')
+      const tools = browserPreviewTools()
+      const screenshot = selectedImage ?? (canvas
+        ? await tools.captureHostPreview(canvas)
+        : await tools.captureBrowserPreview(pane, tab.id, rect => platform.captureWebView(rect), mode !== 'capture' && mode !== 'crop'))
       if (!currentPreview()) return
       if (mode !== 'capture') {
         const dialog = browserPreviewCropDialog.current
@@ -4725,7 +5541,7 @@ defineClientPayload({
         browserPreviewCropError.set('')
         previewSelectedElement.set(selectedElement)
         previewAnnotationMode.set(selectedElement ? 'region' : mode === 'annotate' ? 'draw' : '')
-        browserPreviewCrop.set({ url: URL.createObjectURL(screenshot), width: 0, height: 0, rect: null })
+        browserPreviewCrop.set({ host: Boolean(host), url: URL.createObjectURL(screenshot), width: 0, height: 0, rect: null })
         dialog.showModal()
       }
       else addPreviewAttachment(screenshot)
@@ -4913,6 +5729,10 @@ defineClientPayload({
   }
 
   function reloadBrowserPreview() {
+    if (hostPreviewSelected()) {
+      void changeHostPreviewPage({ type: 'reload' })
+      return
+    }
     cancelPreviewElementPick()
     cancelPreviewRecording()
     previewError.set('')
@@ -5254,6 +6074,7 @@ defineClientPayload({
   let reconnectLiveSession = () => {}
   onUnmounted(() => disconnectLiveSession())
   useEventListener('online', () => reconnectLiveSession())
+  function retryThreadConnection() { reconnectLiveSession() }
 
   /**
    * Dispatch a command that is not about the open session.
@@ -7665,7 +8486,7 @@ defineClientPayload({
     const controller = new AbortController()
     const active = () => !controller.signal.aborted && diffTools.workspaceDiffContextKey(diffHunks().get(path)) === key
     const promise = diffTools.loadWorkspaceDiffContext(sessionId, path, hunks[0].beforeObject, {
-      mode: diffReviewMode(), target: diffComparisonTarget, repository: diffRepository(),
+      mode: diffReviewMode(), target: diffComparisonTarget, repository: diffRepository(), ignoreWhitespace: diffIgnoreWhitespace(),
     }, controller.signal).then(lines => {
       if (!active()) return
       const value = { lines, revealed: new Map() }
@@ -7696,7 +8517,11 @@ defineClientPayload({
     pendingTurnFile = null
     diffComparisonTarget = undefined
     batch(() => {
+      diffRequestedFile.set(null)
+      diffTreeSelection.set('')
+      diffTreeFocus.set('')
       diffStatus.set('Loading comparison…')
+      diffTotals.set(null)
       diffFiles.set([])
       diffPatch.set('')
       diffHunks.set(new Map())
@@ -7781,7 +8606,14 @@ defineClientPayload({
   }
   useEventListener('resize', revealSelectedDiffLine)
 
+  effect(() => {
+    const linked = diffLineReveal()
+    if (!diffOpen() || !linked) return
+    return diffTools?.observeWorkspaceDiffLineLayout(changesPane.current, linked)
+  })
+
   function changeDiffLayout(layout) {
+    if (layout !== 'stacked' && layout !== 'split') return
     diffLayout.set(layout)
     revealSelectedDiffLine()
   }
@@ -7791,12 +8623,31 @@ defineClientPayload({
     revealSelectedDiffLine()
   }
 
+  function resetDiffWhitespaceContext() {
+    stopDiffContextRequests()
+    diffContexts.set(new Map())
+    diffLineReveal.set(null)
+  }
+
+  function toggleDiffWhitespace() {
+    resetDiffWhitespaceContext()
+    diffWhitespaceOverride.set(!diffIgnoreWhitespace())
+  }
+
+  function updateDiffWhitespacePreference(event) {
+    resetDiffWhitespaceContext()
+    batch(() => {
+      storedDiffIgnoreWhitespace.set(event.target.checked)
+      diffWhitespaceOverride.set(null)
+    })
+  }
+
   async function copyDiffLineLink(event) {
     const line = diffLineSelection()
     if (!line) return
     try {
       await diffTools.copyWorkspaceDiffLink(event.currentTarget, {
-        ...line, mode: diffReviewMode(), target: diffComparisonTarget, repository: diffRepository(),
+        ...line, mode: diffReviewMode(), target: diffComparisonTarget, repository: diffRepository(), ignoreWhitespace: diffIgnoreWhitespace(),
       }, desktop()?.clipboard)
       diffLineNotice.set('Line link copied.')
     }
@@ -7809,6 +8660,7 @@ defineClientPayload({
     clearDiffComparison()
     pendingDiffLineLink = link
     batch(() => {
+      diffWhitespaceOverride.set(Boolean(link.ignoreWhitespace))
       if (diffRepository() !== (link.repository || '')) diffReviewOptions.set(null)
       diffRepository.set(link.repository || '')
       diffReviewMode.set(link.mode)
@@ -7848,7 +8700,7 @@ defineClientPayload({
   }
 
   function showWorkspaceChanges(diff) {
-    const files = diff.error ? [] : diff.files
+    const files = diff.error ? [] : diff.files.map(file => ({ ...file, testFile: diffTools.isTestChangedFile(file.path) }))
     const count = `${diff.files.length} changed file${diff.files.length === 1 ? '' : 's'}`
     const scopes = {
       session: 'since this session started',
@@ -7860,16 +8712,30 @@ defineClientPayload({
     const scope = scopes[diff.scope]
     const insertions = files.reduce((total, file) => total + file.insertions, 0)
     const deletions = files.reduce((total, file) => total + file.deletions, 0)
+    const empty = diff.scope === 'working-tree' ? 'No uncommitted changes' : `No changes ${scope}`
     const status = diff.error ? diff.error
       : !diff.isRepository ? 'This workspace is not a git repository.'
-      : files.length ? `${count} ${scope} · +${insertions} −${deletions}`
-      : diff.scope === 'working-tree' ? 'No uncommitted changes.' : `No changes ${scope}.`
+      : files.length ? `${count} ${scope}`
+      : diffIgnoreWhitespace() ? `${empty} with whitespace hidden.` : `${empty}.`
     diffComparisonTarget = diff.comparisonTarget
     const linked = pendingDiffLineLink
     const selectedFile = pendingTurnFile
+    if (selectedFile && !diff.error && diffIgnoreWhitespace() && !files.some(file => file.path === selectedFile)) {
+      diffWhitespaceOverride.set(false)
+      return
+    }
     pendingTurnFile = null
     batch(() => {
+      if (selectedFile || linked) {
+        const path = selectedFile || linked.path
+        diffRequestedFile.set(path)
+        diffTreeSelection.set(path)
+        const collapsed = new Set(collapsedDiffDirectories())
+        for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) collapsed.delete(path.slice(0, slash))
+        collapsedDiffDirectories.set(collapsed)
+      }
       diffStatus.set(status)
+      diffTotals.set(files.length ? { insertions, deletions } : null)
       const patch = diff.error ? '' : diff.patch
       const hunks = diffTools.parseWorkspacePatch(patch)
       const previousFiles = diffFiles()
@@ -7877,9 +8743,16 @@ defineClientPayload({
       const paths = new Set(files.map(file => file.path))
       for (const path of limits.keys()) if (!paths.has(path)) limits.delete(path)
       if (!previousFiles.length) {
-        const first = selectedFile ? files.find(file => file.path === selectedFile) : files.find(file => hunks.has(file.path))
-        if (first) limits.set(first.path, diffPageSize)
+        const opening = diffFileOpening()
+        if (opening === 'expanded') {
+          for (const file of files) limits.set(file.path, diffPageSize)
+        }
+        else if (opening === 'first' && !selectedFile) {
+          const first = files.find(file => isDiffFileVisible(file) && hunks.has(file.path))
+          if (first) limits.set(first.path, diffPageSize)
+        }
       }
+      if (selectedFile && paths.has(selectedFile)) limits.set(selectedFile, diffPageSize)
       const selection = diffLineSelection()
       const selectionHunks = selection && hunks.get(selection.path)
       if (selection && !diffTools.hasWorkspaceDiffLine(selectionHunks, selection, matchingDiffContext(selection.path, selectionHunks)?.value)) {
@@ -7893,7 +8766,12 @@ defineClientPayload({
       diffHunks.set(hunks)
       diffFileLimits.set(limits)
     })
-    for (const [path] of diffFileLimits()) void loadDiffContext(path)
+    // Expanding the full patch must not fetch a base document for every file.
+    if (diffFileOpening() !== 'expanded') {
+      for (const [path] of diffFileLimits()) void loadDiffContext(path)
+    }
+    else if (selectedFile && diffFileLimits().has(selectedFile)) void loadDiffContext(selectedFile)
+    if (selectedFile || linked) revealDiffTreeSelection()
     if (linked) void selectLinkedDiffLine(linked)
     if (selectedFile && diffOpen()) void nextTick(() => diffTools.focusWorkspaceDiffFile(changesPane.current, selectedFile))
   }
@@ -7974,8 +8852,11 @@ defineClientPayload({
       }
       target = diffTurn()
     }
-    const comparison = mode === 'session' ? undefined : { mode, target, repository }
-    return watchChanges(sessionId, showWorkspaceChanges, error => diffStatus.set(error || 'Could not refresh changes.'), comparison)
+    const comparison = { mode, target, repository, ignoreWhitespace: diffIgnoreWhitespace() }
+    return watchChanges(sessionId, showWorkspaceChanges, error => batch(() => {
+      diffStatus.set(error || 'Could not refresh changes.')
+      diffTotals.set(null)
+    }), comparison)
   })
 
   let diffTrigger = null
@@ -8144,7 +9025,7 @@ defineClientPayload({
   }
 
   function showWorkspaceFiles(trigger, terminalHost = null) {
-    if (browserPreviewOpen()) closeBrowserPreview(false)
+    if (browserPreviewOpen() && !browserPreviewFloating()) closeBrowserPreview(false)
     workspaceFilesTrigger = trigger
     workspaceFilesTerminalHost = terminalHost
     workspaceActionsOpen.set(false)
@@ -8297,10 +9178,11 @@ defineClientPayload({
   }
 
   function openDiffPane(trigger) {
+    diffWhitespaceOverride.set(null)
     diffTrigger = trigger
     closeWorkspaceActions()
     if (workspaceFilesOpen()) closeWorkspaceFiles(false)
-    if (browserPreviewOpen()) closeBrowserPreview(false)
+    if (browserPreviewOpen() && !browserPreviewFloating()) closeBrowserPreview(false)
     diffOpen.set(true)
     void nextTick(() => diffClose.current?.focus())
   }
@@ -9111,7 +9993,7 @@ defineClientPayload({
     composerFileActions.set(composerDraftTools.createComposerFileActions({
       files: composerFiles, upload: () => composerDraft()?.upload, setFiles: setComposerFiles,
       setError: message => composerFilesError.set(message), inputBlocked: () => startPending() || Boolean(editingFollowUp()),
-      newKey: newCommandId, focusEditor: () => promptRef.current?.focus(),
+      newKey: composerDraftTools.newComposerDraftId, focusEditor: () => promptRef.current?.focus(),
       sources: composerUploadSources, scope: uploadScope,
     }))
     const sidebar = sidebarRef.current
@@ -9125,6 +10007,7 @@ defineClientPayload({
     }
     draftToolsReady.set(true)
     if (deferredCitationRestore) restorePrompt()
+    void composerFileActions()?.retryPending()
     if (sessionId) {
       try {
         const droppedFiles = await composerDraftTools.takeThreadFileDrop(sessionId)
@@ -9232,11 +10115,6 @@ defineClientPayload({
     if (!current?.text && !current?.files?.length && !current?.terminalExcerpts?.length) return
     sharedPromptNotice.set(current.linkNotice || '')
     if (current === first && (first.files?.length || first.terminalExcerpts?.length)) composerDraft.set(first)
-    if (current.files?.some(file => file.status === 'uploading' && !composerUploadSources.has(file.key))) {
-      const files = current.files.map(file => file.status === 'uploading' && !composerUploadSources.has(file.key)
-        ? { ...file, status: 'failed', error: 'Upload interrupted. Attach this file again.' } : file)
-      composerDraft.set({ ...current, files })
-    }
     if (typeof current.provider === 'string' && KNOWN_DRIVERS.includes(agentChoice(current.provider).driverKind)) {
       draftProvider.set(current.provider)
       draftModel.set(typeof current.model === 'string' ? current.model : '')
@@ -9259,6 +10137,7 @@ defineClientPayload({
     const end = Number.isInteger(current.end) ? current.end : start
     box.setSelectionRange(start, end, current.direction)
     rememberPrompt()
+    void composerFileActions()?.retryPending()
     if (current === first) void sendPrompt()
   }
 
@@ -9414,7 +10293,8 @@ defineClientPayload({
     const raw = box?.value ?? ''
     const plainText = raw.trim()
     const text = citedComposerText(plainText)
-    if (!hasComposerMessage() || startPending() || composerFilesPending() || conversationRewind()) return
+    const deferUploads = composerFilesPending() && !background && canQueueOfflineAttachments()
+    if (!hasComposerMessage() || startPending() || (composerFilesPending() && !deferUploads) || conversationRewind()) return
     const files = editingFollowUp() ? [] : composerFiles()
     const terminalExcerpts = composerTerminalExcerpts()
     const approval = approvalFeedbackTarget()
@@ -9477,7 +10357,7 @@ defineClientPayload({
     rememberPrompt()
     const draft = composerDraft()
     const commandId = draft?.commandId ?? newCommandId()
-    const uploads = files.length ? { ...draft.upload, ids: files.map(file => file.id) } : null
+    const uploads = files.length && !deferUploads ? { ...draft.upload, ids: files.map(file => file.id) } : null
     const attachmentInput = { ...(uploads ? { uploads } : {}), ...(terminalExcerpts.length ? { terminalExcerpts } : {}) }
     if (draft) composerDraft.set({ ...draft, commandId })
 
@@ -9528,7 +10408,7 @@ defineClientPayload({
       return
     }
 
-    if (canSteerDraft() && mode === 'steer') {
+    if (!deferUploads && canSteerDraft() && mode === 'steer') {
       if (steeringPending()) return
       startPending.set(true)
       try {
@@ -9555,7 +10435,19 @@ defineClientPayload({
       || (freshContext.freshContext && followUps().entries.length))) {
       const actions = followUpActions()
       if (!actions) return
-      const accepted = actions.stage({ id: commandId, text, ...attachmentInput, ...(uploads ? { fileNames: files.map(file => file.name) } : {}), ...(codexSelection ? { codexSelection } : {}), ...(modelSelection ? { modelSelection } : {}), ...freshContext })
+      let accepted
+      try {
+        accepted = actions.stage({
+          id: commandId, text, ...attachmentInput, ...(files.length ? { fileNames: files.map(file => file.name) } : {}),
+          ...(deferUploads ? { deferredUploads: { source: draft.upload, files } } : {}),
+          ...(codexSelection ? { codexSelection } : {}), ...(modelSelection ? { modelSelection } : {}), ...freshContext,
+        })
+      }
+      catch {
+        composerFilesError.set('Could not save the queued message on this device. Your draft is still here.')
+        return
+      }
+      if (deferUploads) for (const file of files) composerUploadSources.delete(file.key)
       if (freshArm && storedFreshSession() === freshArm) storedFreshSession.set('')
       box.value = ''
       composerText.set('')
@@ -10216,7 +11108,8 @@ defineClientPayload({
     menu.style.top = Math.max(8, Math.min(y, viewport.clientHeight - height - 8)) + 'px'
     menu.focus({ preventScroll: true })
     void nextTick(() => {
-      if (menu.matches(':popover-open')) (menu.querySelector('button:not(:disabled)') || menu).focus({ preventScroll: true })
+      if (menu.matches(':popover-open') && menu.ownerDocument.activeElement === menu)
+        menu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true })
     })
   }
 
@@ -10526,7 +11419,7 @@ defineClientPayload({
       previewElementButton.current?.focus({ preventScroll: true })
       return
     }
-    if (previewResize && event.key === 'Escape') {
+    if ((previewResize || previewResizeKeys) && event.key === 'Escape') {
       event.preventDefault()
       cancelPreviewResize()
       return
@@ -10629,9 +11522,10 @@ defineClientPayload({
         event.preventDefault()
         closeWorkspaceFiles()
       }
-      else if (browserPreviewOpen()) {
+      else if (browserPreviewOpen() && (!browserPreviewFloating() || browserPreviewPane.current?.contains(event.target))) {
         event.preventDefault()
-        closeBrowserPreview()
+        if (browserPreviewFloating()) dockBrowserPreview()
+        else closeBrowserPreview()
       }
       else if (diffOpen()) {
         event.preventDefault()
@@ -11025,6 +11919,7 @@ defineClientPayload({
         restorePrompt()
       },
       editing: editingFollowUp, local: localFollowUps, sending: outboxSending, pending: queueActionPending,
+      persistLocal: entries => localStorage.setItem(localFollowUpsKey, JSON.stringify(entries)),
       send: sendCommand, alert: stxAlert,
       transcript: () => transcriptRef.current, steeringMessage: () => steeringMessage.current,
     }))

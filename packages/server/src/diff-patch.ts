@@ -6,6 +6,33 @@ export interface DiffLine {
   newlineNote?: string
 }
 
+/** Pair each contiguous run of removals and additions for a split view. */
+export function* splitPatchRows<T extends { kind: string }>(lines: T[]): Generator<[T, null] | [T | null, T]> {
+  let index = 0
+  while (index < lines.length) {
+    const line = lines[index++]!
+    if (line.kind !== 'deletion' && line.kind !== 'addition') {
+      yield [line, null]
+      continue
+    }
+    const before: T[] = []
+    const after: T[] = []
+    const add = (change: T) => (change.kind === 'deletion' ? before : after).push(change)
+    add(line)
+    while (index < lines.length) {
+      const change = lines[index]!
+      if (change.kind !== 'deletion' && change.kind !== 'addition') break
+      add(change)
+      index++
+    }
+    for (let offset = 0; offset < Math.max(before.length, after.length); offset++) {
+      const right = after[offset]
+      if (right) yield [before[offset] ?? null, right]
+      else yield [before[offset]!, null]
+    }
+  }
+}
+
 export interface DiffHunk {
   beforeStart: number
   afterStart: number

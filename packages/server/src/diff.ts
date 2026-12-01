@@ -220,13 +220,16 @@ function parseNameStatus(raw: string): FileChange[] {
 export const MAX_PATCH_BYTES = 512 * 1024
 
 /** The comparison inputs that can change without reopening the Changes pane. */
-export async function workspaceDiffRevision(workspacePath: string, baseline?: string): Promise<string> {
-  const head = await git(workspacePath, ['rev-parse', '--verify', '--quiet', 'HEAD'])
-  return Bun.hash(JSON.stringify([workspacePath, baseline ?? '', head.ok ? head.out.trim() : ''])).toString(36)
+export async function workspaceDiffRevision(workspacePath: string, baseline?: string, ignoreWhitespace = false): Promise<string> {
+  const [head, workingState] = await Promise.all([
+    git(workspacePath, ['rev-parse', '--verify', '--quiet', 'HEAD']),
+    reviewWorkingState(workspacePath),
+  ])
+  return Bun.hash(JSON.stringify([workspacePath, baseline, head.out.trim(), workingState, ignoreWhitespace])).toString(36)
 }
 
 /** Read the workspace's uncommitted changes. */
-export async function workspaceDiff(workspacePath: string, baseline?: string): Promise<WorkspaceDiff> {
+export async function workspaceDiff(workspacePath: string, baseline?: string, ignoreWhitespace = false): Promise<WorkspaceDiff> {
   const inside = await git(workspacePath, ['rev-parse', '--is-inside-work-tree'])
   if (!inside.ok || inside.out.trim() !== 'true')
     return { isRepository: false, scope: 'working-tree', files: [], patch: '' }
@@ -243,24 +246,30 @@ export async function workspaceDiff(workspacePath: string, baseline?: string): P
   const scope = scoped ? 'session' as const : 'working-tree' as const
   const range = scoped ? [baseline!, now!] : ['HEAD']
 
-  return readWorkspaceDiff(workspacePath, scope, range, scoped)
+  return readWorkspaceDiff(workspacePath, scope, range, scoped, ignoreWhitespace)
 }
 
-async function readFileChanges(workspacePath: string, range: string[], againstTree: boolean): Promise<FileChange[] | null> {
+async function readFileChanges(workspacePath: string, range: string[], againstTree: boolean, ignoreWhitespace: boolean): Promise<FileChange[] | null> {
+  const diff = ['diff', '--no-ext-diff', '--no-textconv', ...(ignoreWhitespace ? ['--ignore-all-space'] : [])]
   const [status, numstat] = await Promise.all([
-    git(workspacePath, againstTree ? ['diff', '--name-status', '-z', ...range] : ['status', '--porcelain=v1', '-z']),
-    git(workspacePath, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', ...range]),
+    git(workspacePath, againstTree ? [...diff, '--name-status', '-z', ...range] : ['status', '--porcelain=v1', '-z']),
+    git(workspacePath, [...diff, '--numstat', '-z', ...range]),
   ])
   if (!status.ok || (againstTree && !numstat.ok)) return null
   const counts = parseNumstat(numstat.out)
   const listed = againstTree ? parseNameStatus(status.out) : parseStatus(status.out)
-  return listed.map(file => ({ ...file, ...(counts.get(file.path) ?? {}) }))
+  // When listing against the index, Git status still includes whitespace-only
+  // modifications. Untracked and structural changes must remain reviewable.
+  const files = ignoreWhitespace && !againstTree && numstat.ok
+    ? listed.filter(file => file.status !== 'modified' || counts.has(file.path))
+    : listed
+  return files.map(file => ({ ...file, ...(counts.get(file.path) ?? {}) }))
 }
 
-async function readTurnFileChanges(path: string, before: string, after: string) {
+async function readTurnFileChanges(path: string, before: string, after: string, ignoreWhitespace = false) {
   if (!commitId.test(before) || !commitId.test(after)) return null
   const [all, authored] = await Promise.all([
-    readFileChanges(path, [before, after], true),
+    readFileChanges(path, [before, after], true, ignoreWhitespace),
     listTurnAuthoredPaths(git, path, before, after),
   ])
   if (!all) return null
@@ -281,9 +290,9 @@ export async function summarizeTurnFiles(path: string, turn: Pick<WorkspaceRevie
   }
 }
 
-async function readPatch(path: string, range: string[], selected?: FileChange[]) {
+async function readPatch(path: string, range: string[], ignoreWhitespace: boolean, selected?: FileChange[]) {
   const args = ['-c', 'diff.suppressBlankEmpty=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--full-index',
-    '--src-prefix=a/', '--dst-prefix=b/', '--output-indicator-old=-', '--output-indicator-new=+', '--output-indicator-context= ', ...range]
+    ...(ignoreWhitespace ? ['--ignore-all-space'] : []), '--src-prefix=a/', '--dst-prefix=b/', '--output-indicator-old=-', '--output-indicator-new=+', '--output-indicator-context= ', ...range]
   if (!selected) return git(path, args)
   let out = ''
   let paths = new Set<string>()
@@ -313,11 +322,11 @@ async function readPatch(path: string, range: string[], selected?: FileChange[])
   return { ok, out }
 }
 
-async function readWorkspaceDiff(workspacePath: string, scope: WorkspaceDiff['scope'], range: string[], againstTree: boolean, comparisonLabel?: string,
+async function readWorkspaceDiff(workspacePath: string, scope: WorkspaceDiff['scope'], range: string[], againstTree: boolean, ignoreWhitespace: boolean, comparisonLabel?: string,
   recorded?: { files: FileChange[], filtered: boolean }): Promise<WorkspaceDiff> {
   const [files, patch] = await Promise.all([
-    recorded?.files ?? readFileChanges(workspacePath, range, againstTree),
-    readPatch(workspacePath, range, recorded?.filtered ? recorded.files : undefined),
+    recorded?.files ?? readFileChanges(workspacePath, range, againstTree, ignoreWhitespace),
+    readPatch(workspacePath, range, ignoreWhitespace, recorded?.filtered ? recorded.files : undefined),
   ])
 
   if (!files || (againstTree && !patch.ok))
@@ -454,6 +463,7 @@ export async function reviewWorkspaceDiff(
   target: string | undefined,
   turns: WorkspaceReviewTurn[],
   knownRevision?: string,
+  ignoreWhitespace = false,
 ): Promise<(WorkspaceDiff & { revision?: string }) | null> {
   const scope = mode === 'uncommitted' ? 'working-tree' : mode
   const unavailable = (error: string): WorkspaceDiff => ({ isRepository: true, scope, files: [], patch: '', error })
@@ -492,7 +502,7 @@ export async function reviewWorkspaceDiff(
     if (!turn) return unavailable('This turn has no recorded Git comparison.')
     const [before, after] = await Promise.all([resolveCommit(path, turn.before), resolveCommit(path, turn.after)])
     if (!before || !after) return unavailable('The checkpoints for this turn are unavailable.')
-    const review = await readTurnFileChanges(path, before, after)
+    const review = await readTurnFileChanges(path, before, after, ignoreWhitespace)
     if (!review) return unavailable('Could not read this Git comparison.')
     recorded = review
     base = before
@@ -504,12 +514,12 @@ export async function reviewWorkspaceDiff(
   const workingState = tip ? '' : await reviewWorkingState(path)
   if (workingState === null) return unavailable('Could not check the working tree for changes.')
   const revision = Bun.hash(JSON.stringify([path, mode, label, comparisonTarget, base, tip ?? head, workingState,
-    recorded?.filtered ? recorded.files : null])).toString(36)
+    recorded?.filtered ? recorded.files : null, ignoreWhitespace])).toString(36)
   if (revision === knownRevision) return null
   // Branch and uncommitted review both include untracked files. The existing
   // checkpoint mechanism uses a temporary index and leaves the real one alone.
   const current = tip ?? await snapshotTree(path)
   if (!current) return unavailable('Could not read the current working tree.')
-  const diff = await readWorkspaceDiff(path, scope, [base, current], true, label, recorded)
+  const diff = await readWorkspaceDiff(path, scope, [base, current], true, ignoreWhitespace, label, recorded)
   return diff.error ? diff : { ...diff, revision, ...(comparisonTarget && { comparisonTarget }) }
 }

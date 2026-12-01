@@ -1,23 +1,43 @@
 import type { CLI } from '@stacksjs/types'
 import process from 'node:process'
 import { isLoopbackHost, readLocalToken } from '@harness/server'
-import { openPreviewForward, pairPreviewForward, previewHost } from '../Support/preview-forward'
+import { listPreviewForwards, openPreviewForward, pairPreviewForward, previewHost } from '../Support/preview-forward'
 
 export default function (cli: CLI) {
-  cli.command('harness:forward <session> <port>', 'Forward a running thread preview to this machine')
+  cli.command('harness:forward <session> [port]', 'List preview ports or forward one to this machine')
     .option('--url <url>', 'Harness host origin', { default: 'http://127.0.0.1:3789' })
     .option('--local-port <port>', 'Local port, or 0 to select a free port', { default: '0' })
     .option('--token-file <path>', 'File containing an existing Harness device token')
-    .option('--pair', 'Enter a one-time code and pair for this forward')
-    .action(async (session: string, port: string, options: { url: string, localPort: string, tokenFile?: string, pair?: boolean }) => {
+    .option('--pair', 'Enter a one-time code from the Harness host')
+    .option('--pick', 'Choose a port from the discovered list')
+    .action(async (session: string, port: string | undefined, options: { url: string, localPort: string, tokenFile?: string, pair?: boolean, pick?: boolean }) => {
       try {
         const origin = previewHost(options.url)
         if (options.tokenFile && options.pair) throw new Error('Choose either --pair or --token-file.')
+        if (port !== undefined && options.pick) throw new Error('Omit the port to use --pick.')
         const token = options.pair ? await pairPreviewForward(origin, prompt('Harness pairing code') ?? '')
           : options.tokenFile || isLoopbackHost(new URL(origin).hostname) ? await readLocalToken(options.tokenFile) : null
         if (!token) throw new Error('Use --pair or provide a Harness token file.')
-        const forward = await openPreviewForward({ origin, sessionId: Number(session), port: Number(port), token, localPort: Number(options.localPort) })
-        console.log(`Forwarding thread ${session} port ${port} at ${forward.url}. Press Ctrl+C to stop.`)
+        let selectedPort = port
+        if (selectedPort === undefined) {
+          const inventory = await listPreviewForwards({ origin, sessionId: Number(session), token })
+          if (inventory.status === 'unavailable') throw new Error('Preview discovery is unavailable on this host.')
+          if (!inventory.ports.length) {
+            console.log('No running dev server in this thread.')
+            return
+          }
+          for (const entry of inventory.ports) {
+            // Remote process labels can contain terminal escape characters.
+            // eslint-disable-next-line no-control-regex
+            console.log(`${entry.port}\t${entry.label.replace(/[\u0000-\u001f\u007f-\u009f]/gu, '')}`)
+          }
+          if (!options.pick) return
+          selectedPort = prompt('Port to forward (Enter to cancel)')?.trim()
+          if (!selectedPort) return
+          if (!inventory.ports.some(entry => String(entry.port) === selectedPort)) throw new Error('Choose a port from the discovered list.')
+        }
+        const forward = await openPreviewForward({ origin, sessionId: Number(session), port: Number(selectedPort), token, localPort: Number(options.localPort) })
+        console.log(`Forwarding thread ${session} port ${selectedPort} at ${forward.url}. Press Ctrl+C to stop.`)
         const stop = async () => {
           process.removeListener('SIGINT', stop)
           process.removeListener('SIGTERM', stop)

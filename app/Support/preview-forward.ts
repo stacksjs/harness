@@ -1,10 +1,8 @@
 import type { AddressInfo, Socket } from 'node:net'
+import type { PreviewForwardInventory } from '@harness/server'
 import { createServer } from 'node:net'
 import { isLoopbackHost, PREVIEW_TUNNEL_FRAME_BYTES, PREVIEW_TUNNEL_QUEUE_BYTES } from '@harness/server'
 import { directOrigin } from '@harness/server/direct-environment'
-
-// The app also loads DOM types, which hide Bun's header-aware constructor.
-const ForwardWebSocket = WebSocket as unknown as new (url: string, options: Bun.WebSocketOptions) => WebSocket
 
 export function previewHost(value: string): string {
   const origin = directOrigin(value)
@@ -27,12 +25,37 @@ export async function pairPreviewForward(origin: string, code: string): Promise<
   return decodeURIComponent(token)
 }
 
+function previewTunnelUrl(origin: string, sessionId: number): URL {
+  if (!Number.isSafeInteger(sessionId) || sessionId < 1) throw new Error('Enter a valid thread ID.')
+  return new URL(`/s/${sessionId}/preview-tunnel`, previewHost(origin))
+}
+
+export class PreviewForwardInventoryError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
+export async function listPreviewForwards(options: { origin: string, sessionId: number, token: string }): Promise<PreviewForwardInventory> {
+  const response = await fetch(previewTunnelUrl(options.origin, options.sessionId), {
+    headers: { authorization: `Bearer ${options.token}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+  })
+  if (response.status === 401 || response.status === 403)
+    throw new PreviewForwardInventoryError(response.status, 'Pair with the Harness host to list preview ports.')
+  if (response.status === 404)
+    throw new PreviewForwardInventoryError(404, 'The thread is unavailable for forwarding. Check the thread ID and project trust.')
+  if (!response.ok) throw new Error('The Harness host could not list preview ports.')
+  return await response.json() as PreviewForwardInventory
+}
+
 export async function openPreviewForward(options: { origin: string, sessionId: number, port: number, token: string, localPort?: number }) {
   const { sessionId, port, token, localPort = 0 } = options
-  if (!Number.isSafeInteger(sessionId) || sessionId < 1) throw new Error('Enter a valid thread ID.')
+  const url = previewTunnelUrl(options.origin, sessionId)
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !Number.isInteger(localPort) || localPort < 0 || localPort > 65535)
     throw new Error('Enter valid port numbers.')
-  const url = new URL(`/s/${sessionId}/preview-tunnel?port=${port}`, previewHost(options.origin))
+  url.searchParams.set('port', String(port))
   const headers = { authorization: `Bearer ${token}` }
   const probe = await fetch(url, { redirect: 'error', headers, signal: AbortSignal.timeout(5000) })
   if (probe.status !== 204) {
@@ -48,7 +71,8 @@ export async function openPreviewForward(options: { origin: string, sessionId: n
       return
     }
     clients.add(local)
-    const remote = new ForwardWebSocket(url.href, { headers })
+    // The browser types hide Bun's WebSocket constructor overload for headers.
+    const remote = Reflect.construct(WebSocket, [url.href, { headers } satisfies Bun.WebSocketOptions]) as WebSocket
     remote.binaryType = 'arraybuffer'
     const deadline = setTimeout(() => local.destroy(), 8000)
     let buffered: ReturnType<typeof setTimeout> | undefined

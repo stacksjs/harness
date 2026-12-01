@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { canEmbedBrowserPreview, captureBrowserPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewElement, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewEmbeddedPoint, previewInkPath, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
+import { canEmbedBrowserPreview, captureBrowserPreview, captureHostPreview, clipPreviewCrop, navigatePreviewTab, normalizePreviewElement, normalizePreviewViewport, previewAddress, previewCaptureRectangle, previewCropFromPoints, previewCropPoint, previewEmbeddedPoint, previewInkPath, previewViewportStyle, recentPreviewAddresses, resizePreviewFromHandle, resizePreviewViewport, restoreBrowserPreview, terminalPreviewAddress } from '../src/browser-preview'
 
 const local = 'http://localhost:3973'
 
@@ -48,6 +48,24 @@ describe('workspace browser addresses', () => {
       .toEqual({ width: 3840, height: 2160, aspectRatio: 16 / 9 })
   })
 
+  it('encodes a visible host frame directly as a PNG draft file', async () => {
+    const canvas = {
+      hidden: false,
+      width: 390,
+      height: 844,
+      toBlob: (encode: BlobCallback, type: string) => {
+        expect(type).toBe('image/png')
+        encode(new Blob(['frame'], { type }))
+      },
+    } as HTMLCanvasElement
+    const snapshot = await captureHostPreview(canvas)
+    expect(snapshot.name).toBe('browser-preview.png')
+    expect(snapshot.type).toBe('image/png')
+    expect(await snapshot.text()).toBe('frame')
+    canvas.hidden = true
+    await expect(captureHostPreview(canvas)).rejects.toThrow('Open a visible host preview')
+  })
+
   it('clips a preview capture to the visible webview and normalizes its coordinates', () => {
     expect(previewCaptureRectangle({ left: 500, top: 100, right: 1000, bottom: 640 }, 1000, 600))
       .toEqual({ x: 0.5, y: 1 / 6, width: 0.5, height: 5 / 6 })
@@ -61,8 +79,13 @@ describe('workspace browser addresses', () => {
       getBoundingClientRect: () => ({ left: 20, top: 20, right: 280, bottom: 200 }),
     }
     let covered = true
+    let modal = false
     const pane = {
-      ownerDocument: { defaultView: { innerWidth: 300, innerHeight: 240 }, elementFromPoint: () => covered ? null : frame },
+      ownerDocument: {
+        defaultView: { innerWidth: 300, innerHeight: 240 },
+        elementFromPoint: () => covered ? null : frame,
+        querySelector: () => modal ? {} : null,
+      },
       querySelector: () => frame,
     } as unknown as HTMLElement
     let called = false
@@ -74,6 +97,11 @@ describe('workspace browser addresses', () => {
     covered = false
     await expect(captureBrowserPreview(pane, 1, async () => {
       covered = true
+      return 'data:image/png;base64,'
+    }, true)).rejects.toThrow('Recording stopped because the preview was covered.')
+    covered = false
+    await expect(captureBrowserPreview(pane, 1, async () => {
+      modal = true
       return 'data:image/png;base64,'
     }, true)).rejects.toThrow('Recording stopped because the preview was covered.')
   })

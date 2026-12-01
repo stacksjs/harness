@@ -55,7 +55,7 @@ export class QuestionAttachments {
     }
   }
 
-  async upload(request: Request, sessionId: number, requestId: string, questionId: string, owner: string, name: string): Promise<QuestionAttachment> {
+  async upload(request: Request, sessionId: number, requestId: string, questionId: string, owner: string, name: string, idempotencyKey?: string): Promise<QuestionAttachment> {
     const directory = requestFolder(this.root, sessionId, requestId)
     const type = request.headers.get('content-type')?.split(';', 1)[0]?.toLowerCase() ?? ''
     const image = imageTypes.has(type)
@@ -64,9 +64,30 @@ export class QuestionAttachments {
     if (advertised !== null && Number(advertised) > limit) throw new AttachmentError('This file exceeds the attachment size limit.', 413)
     if (!request.body) throw new AttachmentError('Select a file to attach.')
 
-    const id = crypto.randomUUID()
-    const slot = join(directory, id)
     const filename = readableName(name)
+    if (!idempotencyKey)
+      return this.writeUpload(request.body, sessionId, requestId, questionId, owner, filename, image, limit, crypto.randomUUID())
+
+    const digest = new Bun.CryptoHasher('sha256').update(JSON.stringify([requestId, questionId, owner, idempotencyKey])).digest('hex')
+    const id = [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20), digest.slice(20, 32)].join('-')
+    const body = request.body
+    return this.serialize(sessionId, JSON.stringify([requestId, id]), async () => {
+      const existing = await this.draftFile(sessionId, requestId, id, owner)
+      if (existing) {
+        void body.cancel().catch(() => {})
+        if (existing.name !== filename || existing.image !== image || (advertised !== null && Number(advertised) !== existing.size))
+          throw new AttachmentError('This upload key was already used for a different attachment.', 409)
+        return existing
+      }
+      // A host restart can leave a reserved slot without a completed receipt.
+      await rm(join(directory, id), { recursive: true, force: true })
+      return this.writeUpload(body, sessionId, requestId, questionId, owner, filename, image, limit, id)
+    })
+  }
+
+  private async writeUpload(body: ReadableStream<Uint8Array>, sessionId: number, requestId: string, questionId: string, owner: string, filename: string, image: boolean, limit: number, id: string): Promise<QuestionAttachment> {
+    const directory = requestFolder(this.root, sessionId, requestId)
+    const slot = join(directory, id)
     await this.serialize(sessionId, requestId, async () => {
       if ((await names(directory)).length >= MAX_QUESTION_ATTACHMENTS)
         throw new AttachmentError(`${this.subject} can contain up to 100 files.`, 409)
@@ -77,7 +98,7 @@ export class QuestionAttachments {
     let saved = false
     try {
       const file = await open(join(slot, filename), 'wx', 0o600)
-      const reader = request.body.getReader()
+      const reader = body.getReader()
       let size = 0
       try {
         for (;;) {

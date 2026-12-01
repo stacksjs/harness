@@ -247,7 +247,7 @@ try {
   assert.equal(await dialog.getByLabel('Show in-app notifications for other threads').isChecked(), true)
   await preference.selectOption('notifications')
   await dialog.getByRole('button', { name: 'Allow notifications' }).click()
-  await dialog.getByText('Desktop notifications are allowed.', { exact: true }).waitFor()
+  await dialog.getByText('Notifications are allowed.', { exact: true }).waitFor()
   await dialog.getByRole('button', { name: 'Close settings' }).click()
   await page.evaluate(() => sessionStorage.setItem('simulate-background', 'true'))
   await dispatch({ type: 'session.turn.start', sessionId: foreground, text: 'Fail fixture' })
@@ -351,6 +351,69 @@ try {
   await wait(watching.promise, 'the feed after opening the same page again')
   assert.equal(await card.isVisible(), false)
   assert.deepEqual(errors, [])
+
+  const mobileTarget = derivedId('mobile-notification-thread')
+  await host.engine.dispatch({ id: 'mobile-notification-thread', at: Date.now(), command: { type: 'session.create', workspaceId, driverKind: 'codex' } })
+  const mobile = await browser.newPage({ colorScheme: scheme, reducedMotion: 'reduce', viewport: { width: 390, height: 844 } })
+  const mobileErrors: string[] = []
+  mobile.on('pageerror', error => mobileErrors.push(error.message))
+  await mobile.addInitScript(() => {
+    const fixture = window as Window & { craft?: unknown, installFixtureCraft?: () => void }
+    fixture.installFixtureCraft = () => {
+      fixture.craft = {
+        platform: 'ios',
+        capabilities: { localNotifications: true },
+        permissions: {
+          async check() { return sessionStorage.getItem('fixture-notification-permission') ?? 'undetermined' },
+          async request() {
+            sessionStorage.setItem('fixture-notification-permission', 'granted')
+            return 'granted'
+          },
+        },
+        notifications: {
+          supportsSilent: true,
+          async schedule(notice: unknown) { sessionStorage.setItem('fixture-mobile-notice', JSON.stringify(notice)) },
+          onTap(callback: (data: unknown) => void) {
+            const listener = (event: Event) => callback((event as CustomEvent).detail)
+            window.addEventListener('craftNotificationResponse', listener)
+            setTimeout(() => {
+              const pending = sessionStorage.getItem('fixture-launch-tap')
+              if (!pending) return
+              sessionStorage.removeItem('fixture-launch-tap')
+              callback(JSON.parse(pending))
+            }, 0)
+            return () => window.removeEventListener('craftNotificationResponse', listener)
+          },
+        },
+      }
+      window.dispatchEvent(new CustomEvent('craftReady'))
+    }
+    if (sessionStorage.getItem('fixture-launch-tap')) fixture.installFixtureCraft()
+  })
+  await mobile.goto(settingsAddress(foreground), { waitUntil: 'domcontentloaded' })
+  const mobileSettings = mobile.getByRole('dialog', { name: 'Settings' })
+  await mobileSettings.getByLabel('Thread notifications', { exact: true }).selectOption('notifications')
+  await mobile.evaluate(() => (window as Window & { installFixtureCraft?: () => void }).installFixtureCraft?.())
+  await mobileSettings.getByRole('button', { name: 'Allow notifications' }).click()
+  await mobileSettings.getByText('Notifications are allowed.', { exact: true }).waitFor()
+  await mobileSettings.getByRole('button', { name: 'Close settings' }).click()
+  await mobile.waitForURL(base + '/s/' + foreground)
+  await mobile.evaluate(() => { Object.defineProperty(document, 'hasFocus', { value: () => false }) })
+  const mobilePrompt = 'Open the mobile notification thread'
+  await dispatch({ type: 'session.turn.start', sessionId: mobileTarget, text: mobilePrompt })
+  await mobile.waitForFunction(id => JSON.parse(sessionStorage.getItem('fixture-mobile-notice') ?? 'null')?.id === id, 'harness-thread-' + mobileTarget)
+  const posted = await mobile.evaluate(() => JSON.parse(sessionStorage.getItem('fixture-mobile-notice') ?? 'null'))
+  assert.equal(posted.silent, true)
+  assert.deepEqual(posted.data, { kind: 'harness-thread', origin: base, notificationId: 'harness-thread-' + mobileTarget })
+  await mobile.evaluate(data => window.dispatchEvent(new CustomEvent('craftNotificationResponse', { detail: { ...data, origin: 'https://outside.example.test' } })), posted.data)
+  assert.equal(mobile.url(), base + '/s/' + foreground)
+  await mobile.evaluate(data => sessionStorage.setItem('fixture-launch-tap', JSON.stringify(data)), posted.data)
+  await mobile.reload({ waitUntil: 'domcontentloaded' })
+  await mobile.waitForURL(base + '/s/' + mobileTarget)
+  await mobile.locator('[data-user-prompt]').getByText(mobilePrompt, { exact: true }).waitFor()
+  if (destination) await mobile.screenshot({ path: join(destination, `${browserKind.name()}-${scheme}-mobile-notification-thread-390x844.png`), animations: 'disabled' })
+  assert.deepEqual(mobileErrors, [])
+  await mobile.close()
   console.log('PASS thread notifications', browserKind.name(), scheme)
 }
 finally {

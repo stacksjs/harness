@@ -12,7 +12,9 @@ import { Database } from 'bun:sqlite'
 import { Terminal } from '@harness/ansi'
 import { decode, encode, environmentDescriptorPath } from '@harness/contract'
 import { derivedId } from '@harness/engine'
-import { openPreviewForward, pairPreviewForward } from '../../../app/Support/preview-forward'
+import { listPreviewForwards, openPreviewForward, pairPreviewForward } from '../../../app/Support/preview-forward'
+import { openDesktopSshRoute } from '../../../app/Support/desktop-ssh-route'
+import { openDesktopSsh, sshDestination } from '../../../app/Support/desktop-ssh'
 import * as clientBundle from '../src/client-bundle'
 import { describeEnvironment } from '../src/environment-identity'
 import { issueWorkspace } from '../src/issue-workspace'
@@ -3452,16 +3454,29 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
   const databasePath = join(dir, 'preview-forward.sqlite')
   prepareDatabase(databasePath)
   const remote = await serve({ port: 0, remote: true, databasePath, localTokenPath: join(dir, 'preview-forward-token') })
+  const desktop = await openDesktopSshRoute()
   const external = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('Unrelated listener') })
   let admin: TestClient | undefined
   let local: Awaited<ReturnType<typeof openPreviewForward>> | undefined
   let hotReload: WebSocket | undefined
+  let ssh: Awaited<ReturnType<typeof openDesktopSsh>> | undefined
+  const fixtureAlias = process.env.HARNESS_TEST_PREVIEW_SSH_ALIAS
+  const origin = `http://127.0.0.1:${remote.server.port}`
+  async function connectDesktop() {
+    if (fixtureAlias !== undefined) {
+      const alias = sshDestination(fixtureAlias)
+      if (!alias) throw new Error('HARNESS_TEST_PREVIEW_SSH_ALIAS must name the local OpenSSH fixture.')
+      ssh = await openDesktopSsh(alias, remote.server.port, AbortSignal.timeout(15_000))
+    }
+    desktop.setTunnel(ssh?.origin ?? origin)
+  }
+
   try {
-    const origin = `http://127.0.0.1:${remote.server.port}`
+    await connectDesktop()
     const token = remote.access!.localToken
     const code = await fetch(origin + '/pair/new', { method: 'POST', headers: { authorization: `Bearer ${token}` } })
       .then(response => response.json()).then(result => result.code)
-    const paired = await pairPreviewForward(origin, code)
+    const paired = await pairPreviewForward(desktop.origin, code)
     const deviceId = [...remote.engine.current.devices.keys()][0]!
     const workspaceId = derivedId('forward-project')
     const sessionId = derivedId('forward-thread')
@@ -3493,13 +3508,43 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
     const deadline = Date.now() + 12_000
     while (!existsSync(portFile) && Date.now() < deadline) await Bun.sleep(100)
     const port = Number(readFileSync(portFile, 'utf8'))
-    const endpoint = (thread: number, target: number) => `${origin}/s/${thread}/preview-tunnel?port=${target}`
+    const tunnelRoute = (thread: number) => `${origin}/s/${thread}/preview-tunnel`
+    const endpoint = (thread: number, target: number) => `${tunnelRoute(thread)}?port=${target}`
     const headers = { authorization: `Bearer ${paired}` }
+    const inventory = (thread: number) => listPreviewForwards({ origin, sessionId: thread, token: paired })
+    expect(await inventory(sessionId)).toEqual({ status: 'ready', ports: [{ port, label: expect.any(String) }] })
+    expect(await inventory(siblingId)).toEqual({ status: 'ready', ports: [] })
+    expect((await fetch(tunnelRoute(sessionId), { headers: { cookie: `harness_token=${paired}` } })).status).toBe(403)
+    expect((await fetch(tunnelRoute(sessionId) + '?port=', { headers })).status).toBe(400)
     expect((await fetch(endpoint(sessionId, port))).status).toBe(401)
     expect((await fetch(endpoint(sessionId, port), { headers: { cookie: `harness_token=${paired}` } })).status).toBe(403)
     expect((await fetch(endpoint(sessionId, port), { headers: { ...headers, origin: 'https://outside.invalid' } })).status).toBe(403)
     expect((await fetch(endpoint(siblingId, port), { headers })).status).toBe(404)
     expect((await fetch(endpoint(sessionId, external.port), { headers })).status).toBe(404)
+    const desktopUrl = `${desktop.origin}/__harness/preview-forwards?session=${sessionId}`
+    const desktopHeaders = { 'x-harness-desktop-preview': '1', cookie: `harness_token=${paired}`, origin: desktop.origin }
+    const managed = (method: string) => fetch(desktopUrl + '&port=' + port, { method, headers: desktopHeaders })
+    expect((await fetch(desktopUrl, { headers: { ...desktopHeaders, origin: 'https://outside.invalid' } })).status).toBe(403)
+    expect((await fetch(desktopUrl)).status).toBe(403)
+    const started = await managed('POST')
+    expect(started.status).toBe(201)
+    const forwarded = await started.json() as { url: string }
+    const managedOrigin = 'http://127.0.0.1:' + new URL(forwarded.url).port
+    expect(await (await fetch(managedOrigin)).text()).toBe('Dev service from the paired thread')
+    expect(await (await managed('GET')).json()).toMatchObject({ ports: [{ port, url: forwarded.url }] })
+    const otherDevice = await pairPreviewForward(desktop.origin, remote.access!.openPairing().code)
+    const otherHeaders = { ...desktopHeaders, cookie: `harness_token=${otherDevice}` }
+    expect(await (await fetch(desktopUrl, { headers: otherHeaders })).json()).toMatchObject({ ports: [{ port, url: null }] })
+    expect((await fetch(desktopUrl + '&port=' + port, { method: 'DELETE', headers: otherHeaders })).status).toBe(204)
+    expect(await (await fetch(managedOrigin)).text()).toBe('Dev service from the paired thread')
+    expect((await managed('DELETE')).status).toBe(204)
+    expect(await fetch(managedOrigin).then(() => true, () => false)).toBe(false)
+    const reconnected = await (await managed('POST')).json() as { url: string }
+    desktop.setTunnel()
+    await ssh?.close()
+    expect(await fetch('http://127.0.0.1:' + new URL(reconnected.url).port).then(() => true, () => false)).toBe(false)
+    await connectDesktop()
+    const activeDesktop = await (await managed('POST')).json() as { url: string }
     local = await openPreviewForward({ origin, sessionId, port, token: paired })
     expect(new URL(local.url).hostname.endsWith('.localhost')).toBe(true)
     const localOrigin = `http://127.0.0.1:${local.port}`
@@ -3518,18 +3563,23 @@ it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('forwar
     expect(await admin.until('dispatched')).toMatchObject({ id: 'forward-revoke' })
     expect(await disconnected).toBeDefined()
     expect((await fetch(endpoint(sessionId, port), { headers })).status).toBe(401)
+    await expect(inventory(sessionId)).rejects.toThrow('Pair with the Harness host')
+    expect((await managed('GET')).status).toBe(401)
+    expect(await fetch('http://127.0.0.1:' + new URL(activeDesktop.url).port).then(() => true, () => false)).toBe(false)
     expect(await fetch(localOrigin).then(() => true, () => false)).toBe(false)
     await local.close()
     expect(await fetch(localOrigin).then(() => true, () => false)).toBe(false)
   }
   finally {
     await local?.close()
+    await desktop.close()
+    await ssh?.close()
     hotReload?.close()
     admin?.close()
     external.stop(true)
     remote.stop()
   }
-}, 40_000)
+}, process.env.HARNESS_TEST_PREVIEW_SSH_ALIAS ? 90_000 : 40_000)
 
 describe('harness serve — HTTP', () => {
   it('exports an allowlisted, host-only diagnostics report', async () => {
@@ -7457,7 +7507,6 @@ describe('terminals over the socket', () => {
       }
       client.send(other)
       const otherTab = await client.until('term-opened')
-      await print(otherTab.termId, 'printf "keep-%d\\n" $((40+2))\n', 'keep-42')
       client.send(open)
       const { termId } = await client.until('term-opened')
       await print(termId, 'export HARNESS_CLEAR_FIXTURE=43; printf "discard-%d\\n" "$HARNESS_CLEAR_FIXTURE"\n', 'discard-43')
@@ -7471,6 +7520,9 @@ describe('terminals over the socket', () => {
       using writer = new Database(join(dir, 'test.sqlite'))
       writer.exec('BEGIN IMMEDIATE')
       try {
+        await print(otherTab.termId, 'printf "keep-%d\\n" $((40+2))\n', 'keep-42')
+        // Let the other pane's 500 ms checkpoint run while writes are locked.
+        await Bun.sleep(550)
         peer.send({ t: 'term-clear', termId })
         expect(await peer.until('term-clear-error', 'term-cleared')).toMatchObject({ t: 'term-clear-error', termId })
       }

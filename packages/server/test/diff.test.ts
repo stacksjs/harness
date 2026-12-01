@@ -1,13 +1,36 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { expandWorkspaceDiffGap, parseWorkspacePatch, revealWorkspaceDiffContext, workspaceDiffContextKey, workspaceDiffLink, workspaceDiffLinkedRows, workspaceDiffLocation, workspaceDiffRows } from '../src/browser-diff'
+import { expandWorkspaceDiffGap, isTestChangedFile, parseWorkspacePatch, revealWorkspaceDiffContext, workspaceDiffContextKey, workspaceDiffLink, workspaceDiffLinkedRows, workspaceDiffLocation, workspaceDiffRows, workspaceDiffTreeRows } from '../src/browser-diff'
 import { capture } from '../src/checkpoint'
-import { MAX_PATCH_BYTES, parseNumstat, parseStatus, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff } from '../src/diff'
+import { MAX_PATCH_BYTES, parseNumstat, parseStatus, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision } from '../src/diff'
 import type { ReviewConversation } from '../src/pull-request-conversations'
-import { placeReviewConversations, reviewLineAnchor, reviewLineSelection } from '../src/pull-request-conversations'
+import { assignReviewSplitRows, placeReviewConversations, reviewLineAnchor, reviewLineSelection } from '../src/pull-request-conversations'
+
+it('classifies test and support paths while keeping generated and production files visible', () => {
+  const testFiles = ['src/notes.spec.ts', 'pkg/rules_test.go', 'src/test_routes.py', 'src/AccountTest.java',
+    'screens/Story.stories.tsx', 'src/MockClock.ts', 'src/notes.snap', 'fixtures/request.json', 'pkg\\TeStS\\cases.json']
+  const otherFiles = ['src/Latest.java', 'src/Mockup.ts', 'docs/README.md', 'tests/bun.lock',
+    'tests/schema.generated.ts', 'generated/Contract.test.ts']
+  expect(testFiles.filter(isTestChangedFile)).toEqual(testFiles)
+  expect(otherFiles.filter(isTestChangedFile)).toEqual([])
+})
+
+it('keeps directory and file identities distinct in a changed-file tree', () => {
+  const paths = ['old', 'old/item [copy].ts', 'old/nested/deep/back\\slash.ts', 'plain.ts']
+  const files = paths.map(path => ({ path, status: 'added' as const, insertions: 1, deletions: 0 }))
+  const tree = workspaceDiffTreeRows(files)
+  expect(tree.map(row => [row.kind, row.path, row.name, row.depth])).toEqual([
+    ['directory', 'old', 'old', 0], ['directory', 'old/nested/deep', 'nested/deep', 1],
+    ['file', 'old/nested/deep/back\\slash.ts', 'back\\slash.ts', 2],
+    ['file', 'old/item [copy].ts', 'item [copy].ts', 1], ['file', 'old', 'old', 0], ['file', 'plain.ts', 'plain.ts', 0],
+  ])
+  expect(tree.map(row => [row.position, row.siblings])).toEqual([
+    [1, 3], [1, 2], [1, 1], [2, 2], [2, 3], [3, 3],
+  ])
+})
 
 it('attaches review conversations to the matching side and preserves unanchored history', () => {
   const patch = [
@@ -44,6 +67,34 @@ it('attaches review conversations to the matching side and preserves unanchored 
   expect(placeReviewConversations(unknown, [])).toEqual([{ patch: unknown, rows: [], conversations: [] }])
 })
 
+it('marks whitespace-only replacement pairs while preserving review anchors and original line positions', () => {
+  const patch = [
+    '@@ -1,5 +1,6 @@',
+    '-  unchanged', '-  reviewed', '-Old content', '+Inserted', '+unchanged', '+reviewed', '+New content',
+    ' Context', '-  EOF', '+EOF', '\\ No newline at end of file',
+  ].join('\n')
+  const comment: ReviewConversation = {
+    id: 'reviewed', anchor: 'thread-reviewed', path: 'fixture.txt', side: 'after', line: 3, outdated: false,
+    location: '', isResolved: false, viewerCanResolve: false, viewerCanUnresolve: false, viewerCanReply: false,
+    replyIntent: '', comments: [], nextComments: null, previousComments: null,
+  }
+  const sections = placeReviewConversations(patch, [comment])
+  const rows = sections.flatMap(section => section.rows)
+  expect(rows.filter(row => row.whitespaceOnly).map(row => row.text)).toEqual(['-  unchanged', '+unchanged'])
+  expect(sections[0]?.rows.at(-1)).toMatchObject({ after: 3, text: '+reviewed' })
+  expect(sections[0]?.conversations).toEqual([comment])
+  const withRange = placeReviewConversations(patch, [{ ...comment, startLine: 2, startSide: 'after' }])
+  expect(withRange.flatMap(section => section.rows).some(row => row.whitespaceOnly)).toBe(false)
+  expect(sections.map(section => section.patch).join('\n')).toBe(patch)
+  assignReviewSplitRows(sections)
+  expect(rows.find(row => row.before === 3)?.splitRow).toBe(rows.find(row => row.after === 3)?.splitRow)
+  expect(sections[0]?.conversations[0]?.splitRow).toBe(rows.find(row => row.after === 3)!.splitRow! + 1)
+  expect(rows.find(row => row.kind === 'note')?.splitRow).toBe(rows.find(row => row.after === 6)!.splitRow! + 1)
+  expect(reviewLineSelection(sections, 'fixture', 'fixture-R4', 'fixture-L1')).toEqual({
+    first: 1, last: 7, line: 'fixture-R4', start: 'fixture-L1',
+  })
+})
+
 it('expands unchanged lines with distinct before and after numbers across an insertion', () => {
   const path = 'sample.txt'
   const object = 'c'.repeat(40)
@@ -69,6 +120,8 @@ describe('linking to a diff line', () => {
     expect(link.pathname).toBe('/s/42')
     expect(link.search).toBe('?profile=7')
     expect(workspaceDiffLocation(link.hash)).toEqual(location)
+    const filtered = { ...location, repository: 'packages/web [fixture]', ignoreWhitespace: true }
+    expect(workspaceDiffLocation(new URL(workspaceDiffLink(link.href, filtered)).hash)).toEqual(filtered)
     expect(workspaceDiffLocation('#diff?file=notes.txt&side=before&line=1e3&mode=session')).toBeNull()
     expect(workspaceDiffLocation('#diff?file=notes.txt&side=after&line=1&mode=commit&target=HEAD~1')).toBeNull()
   })
@@ -253,6 +306,68 @@ describe('turn attribution', () => {
 })
 
 describe('reading a real workspace', () => {
+  it('hides only whitespace changes while preserving structural changes, counts and context', async () => {
+    const dir = repo()
+    try {
+      const git = (...args: string[]) => {
+        const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
+        if (result.status !== 0) throw new Error(result.stderr)
+        return result.stdout.trim()
+      }
+      writeFileSync(join(dir, 'content.txt'), 'one\nold value\nthree\n')
+      writeFileSync(join(dir, 'binary.dat'), Buffer.from([0, 1]))
+      writeFileSync(join(dir, 'mode.txt'), 'mode\n')
+      writeFileSync(join(dir, 'rename.txt'), 'rename\n')
+      git('add', '.')
+      git('commit', '-qm', 'Add mixed fixture')
+      const before = git('rev-parse', 'HEAD')
+      git('branch', 'fixture-base', before)
+      const revision = await workspaceDiffRevision(dir, before, true)
+      writeFileSync(join(dir, 'tracked.txt'), 'one\n  two\nthree\n')
+      writeFileSync(join(dir, 'content.txt'), ' one\nnew value\nthree\n')
+      writeFileSync(join(dir, 'binary.dat'), Buffer.from([0, 2]))
+      chmodSync(join(dir, 'mode.txt'), 0o755)
+      git('mv', 'rename.txt', 'renamed.txt')
+      writeFileSync(join(dir, 'untracked.txt'), 'new\n')
+      const index = readFileSync(join(dir, '.git/index'))
+      const filtered = await workspaceDiff(dir, undefined, true)
+      expect(filtered.files.map(file => file.path).sort()).toEqual(['binary.dat', 'content.txt', 'mode.txt', 'renamed.txt', 'untracked.txt'])
+      expect(filtered.files.find(file => file.path === 'content.txt')).toMatchObject({ insertions: 1, deletions: 1 })
+      expect(filtered.patch).toContain('+new value')
+      expect(filtered.patch).toContain('new mode 100755')
+      expect(filtered.patch).not.toContain('tracked.txt')
+      expect((await workspaceDiff(dir)).files.map(file => file.path)).toContain('tracked.txt')
+      expect(await workspaceDiffRevision(dir, before, true)).not.toBe(revision)
+
+      const regular = await reviewWorkspaceDiff(dir, 'uncommitted', undefined, [])
+      const review = await reviewWorkspaceDiff(dir, 'uncommitted', undefined, [], regular?.revision, true)
+      expect(review?.files.map(file => file.path)).not.toContain('tracked.txt')
+      expect(review?.revision).not.toBe(regular?.revision)
+      expect(await reviewWorkspaceDiff(dir, 'uncommitted', undefined, [], review?.revision, true)).toBeNull()
+      const beforeObject = parseWorkspacePatch(review!.patch).get('content.txt')?.[0]?.beforeObject
+      const context = await workspaceDiffContext(dir, review!, 'content.txt', beforeObject!)
+      expect(await context.json()).toEqual({ text: 'one\nold value\nthree\n' })
+      expect(readFileSync(join(dir, '.git/index'))).toEqual(index)
+
+      git('add', '.')
+      git('commit', '-qm', 'Record the turn')
+      const after = git('rev-parse', 'HEAD')
+      const turns = [{ id: 1, number: 1, before, after }]
+      const comparisons = await Promise.all([
+        workspaceDiff(dir, before, true),
+        reviewWorkspaceDiff(dir, 'branch', 'refs/heads/fixture-base', [], undefined, true),
+        reviewWorkspaceDiff(dir, 'commit', after, [], undefined, true),
+        reviewWorkspaceDiff(dir, 'turn', '1', turns, undefined, true),
+      ])
+      for (const comparison of comparisons) {
+        expect(comparison?.files.map(file => file.path)).not.toContain('tracked.txt')
+        expect(comparison?.patch).toContain('+new value')
+      }
+      expect((await summarizeTurnFiles(dir, turns[0]!))?.files.map(file => file.path)).toContain('tracked.txt')
+    }
+    finally { rmSync(dir, { recursive: true, force: true }) }
+  }, 20_000)
+
   it('keeps totals for the entire checkpoint comparison while bounding the transcript preview', async () => {
     const dir = repo()
     try {

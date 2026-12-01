@@ -14,6 +14,7 @@ import { directOrigin } from '@harness/server/direct-environment'
 import { ExitCode } from '@stacksjs/types'
 import { desktopSshConnection, openDesktopSsh, sshDestination, sshHarnessPort, sshProjectPath } from '../Support/desktop-ssh'
 import { openDesktopSshRoute } from '../Support/desktop-ssh-route'
+import { openDesktopPreviewRelay } from '../Support/desktop-preview-relay'
 import { readDesktopStartup, saveDesktopStartup } from '../Support/desktop-startup'
 import { readDesktopTailnetPort, saveDesktopTailnetPort } from '../Support/desktop-tailnet'
 import { lanAddress } from '../Support/network'
@@ -71,7 +72,7 @@ function openWindow(craftBin: string, args: string[]) {
 // Craft reserves this result for the configured native menu action.
 const returnFromRemote = 42
 
-function openRemoteWindow(craftBin: string, origin: string, dimensions: string[], canReturn: boolean, environment?: { key: string, label: string }) {
+function openRemoteWindow(craftBin: string, origin: string, dimensions: string[], canReturn: boolean, environment?: { key: string, label: string }, relayPath?: string) {
   const storeKey = createHash('sha256').update(environment?.key ?? origin).digest('hex').slice(0, 32)
   return openWindow(craftBin, [
     '--external-webview', `harness-remote-${storeKey}`,
@@ -80,17 +81,34 @@ function openRemoteWindow(craftBin: string, origin: string, dimensions: string[]
     '--app-name', 'Harness Remote',
     '--frame-autosave', 'harness-remote',
     ...(canReturn ? ['--external-return-label', 'Open Local Environment'] : []),
+    ...(relayPath ? ['--external-cookie-relay', relayPath, 'harness_token'] : []),
     ...dimensions,
   ])
 }
 
-function checkRemoteWindow(craftBin: string): boolean {
+function checkRemoteWindow(craftBin: string) {
   if (process.platform !== 'darwin' || Number.parseInt(release(), 10) < 23) throw new Error('Isolated Craft desktop connections require macOS 14 or later.')
   // Older Craft binaries ignore unknown switches.
   const help = spawnSync(craftBin, ['--help'], { encoding: 'utf8', timeout: 5000 })
   if (help.status !== 0 || !/^\s*--external-webview <NAME>/mu.test(help.stdout))
     throw new Error('Set CRAFT_BIN to a Craft build that supports --external-webview.')
-  return /^\s*--external-return-label <LABEL>/mu.test(help.stdout)
+  return {
+    canReturn: /^\s*--external-return-label <LABEL>/mu.test(help.stdout),
+    canRelay: /^\s*--external-cookie-relay <SOCKET> <COOKIE>/mu.test(help.stdout),
+  }
+}
+
+async function runDirectWindow(craftBin: string, origin: string, dimensions: string[], capabilities: ReturnType<typeof checkRemoteWindow>) {
+  const relay = capabilities.canRelay && origin.startsWith('https://')
+    ? await openDesktopPreviewRelay(origin).catch((error) => {
+        console.error('Could not start the desktop preview relay.', error instanceof Error ? error.message : error)
+        return undefined
+      })
+    : undefined
+  try {
+    return await openRemoteWindow(craftBin, origin, dimensions, capabilities.canReturn, undefined, relay?.path).exited
+  }
+  finally { await relay?.close() }
 }
 
 async function runSshWindow(
@@ -221,12 +239,12 @@ export default function (cli: CLI) {
       const dimensions = ['--width', String(options.width ?? 1280), '--height', String(options.height ?? 820)]
       for (;;) {
         if (startup) {
-          const canReturn = preparedSsh?.canReturn ?? checkRemoteWindow(craftBin)
+          const capabilities = preparedSsh ? { canReturn: preparedSsh.canReturn, canRelay: false } : checkRemoteWindow(craftBin)
           const code = startup.kind === 'ssh'
-            ? await runSshWindow(craftBin, startup, dimensions, canReturn, preparedSsh?.tunnel)
-            : await openRemoteWindow(craftBin, startup.origin, dimensions, canReturn).exited
+            ? await runSshWindow(craftBin, startup, dimensions, capabilities.canReturn, preparedSsh?.tunnel)
+            : await runDirectWindow(craftBin, startup.origin, dimensions, capabilities)
           preparedSsh = undefined
-          if (!canReturn || code !== returnFromRemote) process.exit(code)
+          if (!capabilities.canReturn || code !== returnFromRemote) process.exit(code)
           if (!oneShot) await rm(preferencePath, { force: true })
           oneShot = false
           startup = undefined
@@ -289,7 +307,7 @@ export default function (cli: CLI) {
             sshSwitch = (async () => {
               let tunnel: Awaited<ReturnType<typeof openDesktopSsh>> | undefined
               try {
-                const canReturn = checkRemoteWindow(craftBin)
+                const { canReturn } = checkRemoteWindow(craftBin)
                 tunnel = await openDesktopSsh(target.host, target.port, signal, target.project)
                 signal.throwIfAborted()
                 await saveDesktopStartup(preferencePath, target)

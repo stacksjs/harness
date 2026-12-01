@@ -1472,6 +1472,29 @@ declare module '@stacksjs/database' {
       resolved_home: string
       version: string
     }
+    quarantined_files: {
+      // columns
+      id: number
+      uuid: string
+      created_at: string
+      updated_at: string | null
+      quarantine_id: string
+      original_disk: string
+      original_path: string
+      original_name: string
+      quarantine_disk: string
+      storage_key: string
+      size: number
+      sha256: string
+      signature: string
+      verdict: string
+      driver: string
+      surface: string
+      uploader: string
+      status: string
+      quarantined_at: string
+      restored_at: string
+    }
     query_logs: {
       // columns
       id: number

@@ -1,8 +1,13 @@
 import type { ClientCommand, ComposerUploads, QueuedFollowUp, TerminalExcerpt } from '@harness/contract'
+import type { ComposerUploadSource } from './browser-composer-file-cache'
+import type { ComposerDraftFile } from './browser-composer-files'
 import { assistantPromptText, composeWithAssistantCitations, splitAssistantCitations, terminalExcerptLabel } from '@harness/contract'
+import { composerFileCache } from './browser-composer-file-cache'
+import { ComposerUploadConnectionError, releaseComposerUploads, uploadComposerFile } from './browser-composer-files'
 
 interface LocalFollowUp extends QueuedFollowUp {
   uploads?: ComposerUploads
+  deferredUploads?: { source: ComposerUploadSource, files: ComposerDraftFile[] }
   fileNames?: string[]
   attempted?: boolean
   error?: string
@@ -25,6 +30,7 @@ interface FollowUpOptions {
   hasDraft: () => boolean
   editing: Writable<QueuedFollowUp | null>
   local: Writable<LocalFollowUp[]>
+  persistLocal: (entries: LocalFollowUp[]) => void
   sending: Writable<string>
   pending: Writable<boolean>
   send: (command: ClientCommand, id?: string) => Promise<void>
@@ -136,27 +142,58 @@ export function createFollowUpActions(options: FollowUpOptions) {
     history.append(fragment)
   }
 
+  function updateLocal(id: string, changes: Partial<LocalFollowUp>, durable = false): void {
+    const entries = local().map(item => item.id === id ? { ...item, ...changes } : item)
+    if (durable) options.persistLocal(entries)
+    local.set(entries)
+  }
+
+  async function prepareUploads(entry: LocalFollowUp): Promise<ComposerUploads | undefined> {
+    if (!entry.deferredUploads) return entry.uploads
+    const { source, files } = entry.deferredUploads
+    const prepared = [...files]
+    for (const [index, file] of files.entries()) {
+      if (file.id) continue
+      if (disposed || !online()) throw new ComposerUploadConnectionError('The host is disconnected.')
+      const cached = await composerFileCache.get(source, file.key)
+      if (!cached) throw new Error(`Could not recover ${file.name}. Remove this queued message and attach the file again.`)
+      const uploaded = await uploadComposerFile(source, file.key, cached)
+      prepared[index] = { ...file, ...uploaded, status: 'ready' }
+      if (!disposed) updateLocal(entry.id, { deferredUploads: { source, files: [...prepared] } }, true)
+    }
+    const uploads = { ...source, ids: prepared.map(file => file.id!) }
+    if (!disposed) {
+      updateLocal(entry.id, { deferredUploads: undefined, uploads }, true)
+      for (const file of prepared) {
+        if (file.durable) void composerFileCache.remove(source, file.key).catch(() => {})
+      }
+    }
+    return uploads
+  }
+
   async function flushPending(retryFailed: boolean): Promise<Set<string>> {
     const accepted = new Set<string>()
     if (disposed || !online()) return accepted
     clearTimeout(retry)
     let entry = local()?.[0]
     while (entry && !disposed && online() && (!entry.error || retryFailed)) {
-      const { id, text, codexSelection, modelSelection, freshContext, uploads, terminalExcerpts } = entry
+      const { id, text, codexSelection, modelSelection, freshContext, terminalExcerpts } = entry
       sending.set(id)
-      local.set(local().map(item => item.id === id ? { ...item, attempted: true } : item))
       try {
+        const uploads = await prepareUploads(entry)
+        if (disposed || !online()) return accepted
+        updateLocal(id, { attempted: true, error: undefined })
         await send({ type: 'session.queue.add', sessionId, text, ...(terminalExcerpts?.length ? { terminalExcerpts } : {}), ...(uploads ? { uploads } : {}), ...(codexSelection ? { codexSelection } : {}), ...(modelSelection ? { modelSelection } : {}), ...(freshContext ? { freshContext } : {}) }, id)
         accepted.add(id)
         local.set(local().filter(item => item.id !== id))
       }
       catch (error) {
-        if (error instanceof Error && error.name === 'CommandConnectionError') {
+        if (error instanceof ComposerUploadConnectionError || (error instanceof Error && error.name === 'CommandConnectionError')) {
           if (!disposed && online()) retry = setTimeout(() => void flush(), 1500)
         }
         else {
           const message = error instanceof Error ? error.message : 'Could not queue the message.'
-          local.set(local().map(item => item.id === id ? { ...item, error: message } : item))
+          if (!disposed) updateLocal(id, { error: message })
         }
         return accepted
       }
@@ -176,16 +213,33 @@ export function createFollowUpActions(options: FollowUpOptions) {
     return flushing
   }
 
-  async function stage(entry: QueuedFollowUp): Promise<boolean> {
+  function stage(entry: LocalFollowUp): Promise<boolean> {
     const entries = local() || []
-    if (!entries.some(item => item.id === entry.id)) local.set([...entries, entry])
-    return (await flush()).has(entry.id)
+    if (!entries.some(item => item.id === entry.id)) {
+      const staged = [...entries, entry]
+      if (entry.deferredUploads) options.persistLocal(staged)
+      local.set(staged)
+    }
+    return flush().then(accepted => accepted.has(entry.id))
   }
 
   function removeLocal(id: string): void {
     const entry = local().find(item => item.id === id)
     if (!entry || sending() === id || (entry.attempted && !entry.error)) return
-    local.set(local().filter(item => item.id !== id))
+    const remaining = local().filter(item => item.id !== id)
+    if (entry.deferredUploads || entry.uploads) {
+      try { options.persistLocal(remaining) }
+      catch {
+        options.alert('Could not save the change to the queue. The message is still there.')
+        return
+      }
+    }
+    local.set(remaining)
+    if (entry.deferredUploads) releaseComposerUploads(entry.deferredUploads.source, entry.deferredUploads.files)
+    else if (entry.uploads) {
+      const files = entry.uploads.ids.map(id => ({ key: id, id, status: 'ready' as const }))
+      releaseComposerUploads(entry.uploads, files)
+    }
     void flush()
   }
 

@@ -6,7 +6,7 @@
       <p data-approval-tool :text="request.toolName" class="break-words text-[13px] text-neutral-700 dark:text-neutral-300"></p>
     </div>
     <pre data-approval-detail :hidden="!request.detail"
-      tabindex="0" aria-label="Requested action"
+      role="group" tabindex="0" :aria-label="request.detail ? 'Requested action. ' + request.detail : null"
       class="overflow-y-auto mb-2 px-2.5 py-2 max-h-32 leading-relaxed text-[12px] whitespace-pre-wrap bg-white/70 dark:bg-black/20 border border-black/10 rounded-md dark:border-white/15 [overflow-wrap:anywhere]"
       :text="request.detail"></pre>
     <div class="flex flex-wrap gap-2" :hidden="Boolean(request.choices)">

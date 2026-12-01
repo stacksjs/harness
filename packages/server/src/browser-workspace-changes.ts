@@ -83,11 +83,12 @@ export function observeTurnFiles(root: HTMLElement, sessionId: number, show: (tu
 }
 
 export async function loadWorkspaceDiffContext(sessionId: number, file: string, object: string,
-  comparison: { mode: WorkspaceReviewMode | 'session', target?: string, repository?: string }, signal: AbortSignal): Promise<string[]> {
+  comparison: { mode: WorkspaceReviewMode | 'session', target?: string, repository?: string, ignoreWhitespace?: boolean }, signal: AbortSignal): Promise<string[]> {
   const query = new URLSearchParams({ file, object })
   if (comparison.mode !== 'session') query.set('comparison', comparison.mode)
   if (comparison.target) query.set('target', comparison.target)
   if (comparison.repository) query.set('repository', comparison.repository)
+  if (comparison.ignoreWhitespace) query.set('ignoreWhitespace', '1')
   const response = await fetch(`/s/${sessionId}/diff/context?${query}`, { cache: 'no-store', signal })
   const result = await response.json()
   if (!response.ok || typeof result.text !== 'string') throw new Error(result.error || 'Could not load unchanged lines.')
@@ -115,7 +116,7 @@ export async function loadRepositoryStatus(sessionId: number, repository: string
 
 /** Refresh a visible Changes pane without asking Git to rebuild an unchanged patch. */
 export function watchWorkspaceChanges(sessionId: number, show: (diff: WorkspaceDiff) => void, unavailable: (error?: string) => void,
-  comparison?: { mode: WorkspaceReviewMode, target?: string, repository?: string }): () => void {
+  comparison?: { mode: WorkspaceReviewMode | 'session', target?: string, repository?: string, ignoreWhitespace?: boolean }): () => void {
   let controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let knownRevision: string | undefined
@@ -127,7 +128,8 @@ export function watchWorkspaceChanges(sessionId: number, show: (diff: WorkspaceD
     const params = new URLSearchParams()
     if (knownRevision) params.set('knownRevision', knownRevision)
     if (comparison) {
-      params.set('comparison', comparison.mode)
+      if (comparison.mode !== 'session') params.set('comparison', comparison.mode)
+      if (comparison.ignoreWhitespace) params.set('ignoreWhitespace', '1')
       if (comparison.target) params.set('target', comparison.target)
       if (comparison.repository) params.set('repository', comparison.repository)
     }

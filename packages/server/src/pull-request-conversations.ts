@@ -1,5 +1,6 @@
+import type { DiffLine } from './diff-patch'
 import { createHash } from 'node:crypto'
-import { parseFilePatch } from './diff-patch'
+import { parseFilePatch, splitPatchRows } from './diff-patch'
 import { repositoryGitHubRequest } from './repository-pull-request'
 
 type Page<T> = { nodes?: (T | null)[], pageInfo?: { endCursor?: string, hasNextPage?: boolean, startCursor?: string, hasPreviousPage?: boolean } }
@@ -114,12 +115,13 @@ function reviewConversation(node: ThreadNode | null, address: string) {
   const rangeOnSameSide = !node.startDiffSide || node.startDiffSide === node.diffSide
   const location = line ? start && start < line && rangeOnSameSide ? 'Lines ' + start + ' to ' + line : 'Line ' + line : ''
   return { ...state, anchor: reviewConversationAnchor(state.id), path: node.path, outdated, line, side,
+    ...(start && start !== line && { startLine: start, startSide: node.startDiffSide === 'LEFT' ? 'before' as const : node.startDiffSide === 'RIGHT' ? 'after' as const : side }),
     replyIntent: crypto.randomUUID(),
     location: location && side ? location + (side === 'before' ? ' before changes' : ' after changes') : location,
     ...reviewCommentPage(node.comments ?? {}, state.id, address) }
 }
 
-export type ReviewConversation = NonNullable<ReturnType<typeof reviewConversation>>
+export type ReviewConversation = NonNullable<ReturnType<typeof reviewConversation>> & { splitRow?: number }
 export type ReviewPatchRow = {
   kind: 'header' | 'context' | 'addition' | 'deletion' | 'note'
   text: string
@@ -127,8 +129,10 @@ export type ReviewPatchRow = {
   position: number
   before?: number
   after?: number
+  whitespaceOnly?: boolean
+  splitRow?: number
 }
-export type ReviewPatchSection = { patch: string, rows: ReviewPatchRow[], conversations: ReviewConversation[] }
+export type ReviewPatchSection = { patch: string, rows: ReviewPatchRow[], conversations: ReviewConversation[], splitRawRow?: number }
 const patchPrefixes = { context: ' ', addition: '+', deletion: '-' } as const
 
 export function reviewLineAnchor(file: string, side: 'before' | 'after', line: number): string {
@@ -158,9 +162,68 @@ export function reviewLineSelection(sections: ReviewPatchSection[], file: string
   return range && line ? { first: range.first.row.position, last: range.last.row.position, line, start: start || line } : null
 }
 
+function whitespaceOnlyLines(lines: DiffLine[], anchored: (line: DiffLine) => boolean): Set<DiffLine> {
+  const matched = new Set<DiffLine>()
+  let start = 0
+  for (let end = 0; end <= lines.length; end++) {
+    if (end < lines.length && lines[end]!.kind !== 'context') continue
+    const changes = lines.slice(start, end)
+    start = end + 1
+    const before = changes.filter(line => line.kind === 'deletion')
+    const after = changes.filter(line => line.kind === 'addition')
+    if (!before.length || !after.length) continue
+    const key = (line: DiffLine) => line.text.replace(/[ \t\r\v\f]/gu, '')
+    const oldKeys = before.map(key)
+    const newKeys = after.map(key)
+    const pair = (left: number, right: number) => {
+      const oldLine = before[left]!
+      const newLine = after[right]!
+      return !oldLine.newlineNote && !newLine.newlineNote && oldKeys[left] === newKeys[right]
+    }
+    const mark = (left: number, right: number) => {
+      const oldLine = before[left]!
+      const newLine = after[right]!
+      if (oldLine.text !== newLine.text && !anchored(oldLine) && !anchored(newLine)) {
+        matched.add(oldLine)
+        matched.add(newLine)
+      }
+    }
+    // Match in order so differing line counts or adjacent content changes do
+    // not shift an unrelated replacement onto the wrong GitHub anchor.
+    const columns = after.length + 1
+    const cells = (before.length + 1) * columns
+    if (cells > 64 * 1024) {
+      // Keep unmatched lines visible in large generated patches.
+      if (before.length === after.length)
+        for (let line = 0; line < before.length; line++) if (pair(line, line)) mark(line, line)
+      continue
+    }
+    const matches = new Uint16Array(cells)
+    for (let left = before.length - 1; left >= 0; left--) {
+      for (let right = after.length - 1; right >= 0; right--) {
+        const offset = left * columns + right
+        matches[offset] = pair(left, right) ? 1 + matches[offset + columns + 1]!
+          : Math.max(matches[offset + columns]!, matches[offset + 1]!)
+      }
+    }
+    let left = 0
+    let right = 0
+    while (left < before.length && right < after.length) {
+      if (pair(left, right)) mark(left++, right++)
+      else if (matches[(left + 1) * columns + right]! >= matches[left * columns + right + 1]!) left++
+      else right++
+    }
+  }
+  return matched
+}
+
 export function placeReviewConversations(patch: string, conversations: ReviewConversation[]): ReviewPatchSection[] {
   const pending = new Set(conversations)
-  const byLine = Map.groupBy(conversations.filter(thread => !thread.outdated && thread.line && thread.side), thread => thread.side + ':' + thread.line)
+  const current = conversations.filter(thread => !thread.outdated && thread.line && thread.side)
+  const byLine = Map.groupBy(current, thread => thread.side + ':' + thread.line)
+  const protectedLines = new Set(byLine.keys())
+  for (const thread of current)
+    if (thread.startSide && thread.startLine) protectedLines.add(thread.startSide + ':' + thread.startLine)
   const sections: ReviewPatchSection[] = []
   const rows: ReviewPatchRow[] = []
   let position = 0
@@ -169,9 +232,10 @@ export function placeReviewConversations(patch: string, conversations: ReviewCon
   }
   for (const [index, hunk] of parseFilePatch(patch).entries()) {
     rows.push({ kind: 'header', text: hunk.header, hunk: index, position: position++ })
+    const whitespace = whitespaceOnlyLines(hunk.lines, line => protectedLines.has('before:' + line.before) || protectedLines.has('after:' + line.after))
     for (const line of hunk.lines) {
       rows.push({ kind: line.kind, text: patchPrefixes[line.kind] + line.text, hunk: index, position: position++,
-        before: line.before ?? undefined, after: line.after ?? undefined })
+        before: line.before ?? undefined, after: line.after ?? undefined, ...(whitespace.has(line) && { whitespaceOnly: true }) })
       if (line.newlineNote) rows.push({ kind: 'note', text: '\\ ' + line.newlineNote, hunk: index, position: position++ })
       const attached = [...(byLine.get('before:' + line.before) ?? []), ...(byLine.get('after:' + line.after) ?? [])]
         .filter(thread => pending.delete(thread))
@@ -187,6 +251,40 @@ export function placeReviewConversations(patch: string, conversations: ReviewCon
   }
   if (pending.size) sections.push({ patch: '', rows: [], conversations: [...pending] })
   return sections
+}
+
+export function assignReviewSplitRows(sections: ReviewPatchSection[]): void {
+  const lines: ReviewPatchRow[] = []
+  const notes = new Map<ReviewPatchRow, ReviewPatchRow>()
+  const conversations = new Map<ReviewPatchRow, ReviewPatchSection>()
+  for (const section of sections) {
+    let last: ReviewPatchRow | undefined
+    for (const row of section.rows) {
+      if (row.kind === 'note' && last) notes.set(last, row)
+      else { lines.push(row); last = row }
+    }
+    if (last && section.conversations.length) conversations.set(last, section)
+  }
+
+  // The first grid row names the two sides. Original patch positions stay intact.
+  let rowNumber = 2
+  for (const pair of splitPatchRows(lines)) {
+    for (const row of pair) if (row) row.splitRow = rowNumber
+    rowNumber++
+    for (const row of pair) {
+      if (!row) continue
+      const note = notes.get(row)
+      if (note) note.splitRow = rowNumber++
+      const section = conversations.get(row)
+      if (section) for (const thread of section.conversations) thread.splitRow = rowNumber++
+    }
+  }
+
+  for (const section of sections) {
+    if (section.rows.length) continue
+    if (section.patch) section.splitRawRow = rowNumber++
+    for (const thread of section.conversations) thread.splitRow = rowNumber++
+  }
 }
 
 export async function readReviewConversations(path: string, repository: string, number: number, head: string, address: string, signal: AbortSignal, credential: string) {

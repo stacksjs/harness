@@ -9,6 +9,12 @@
     <button type="button" @click="refreshWorkspaceDiff" aria-label="Refresh changes" title="Refresh changes" class="harness-icon-button">
       <span class="inline-block size-4 i-hugeicons-refresh" aria-hidden="true"></span>
     </button>
+    <button type="button" data-diff-tree-toggle hidden :hidden="!diffVisibleFiles().length" class="harness-icon-button"
+      :aria-expanded="diffTreeShown() ? 'true' : 'false'" :aria-label="diffTreeShown() ? 'Hide file tree' : 'Show file tree'"
+      :title="diffTreeShown() ? 'Hide file tree' : 'Show file tree'" aria-controls="harness-diff-file-tree"
+      @click="toggleDiffTree">
+      <span class="inline-block size-4 i-hugeicons-folder-01" aria-hidden="true"></span>
+    </button>
     <button type="button" ref="diffCloseBox" @click="toggleDiff" aria-label="Close changes" title="Close changes" class="harness-icon-button">
       <span class="inline-block size-4 i-hugeicons-cancel-01" aria-hidden="true"></span>
     </button>
@@ -69,6 +75,12 @@
         </template>
       </select>
     </label>
+    <div class="flex gap-1.5 items-center" role="group" aria-label="Diff filters">
+      <button type="button" data-diff-whitespace-control @click="toggleDiffWhitespace" :aria-pressed="diffIgnoreWhitespace() ? 'true' : 'false'" aria-label="Hide whitespace changes" :title="diffIgnoreWhitespace() ? 'Show whitespace changes' : 'Hide whitespace changes'">Whitespace</button>
+      <button type="button" data-diff-test-control hidden :hidden="!diffTestCount()" @click="toggleDiffTests"
+        :aria-pressed="hideDiffTests() ? 'true' : 'false'" aria-label="Hide test files"
+        :title="hideDiffTests() ? 'Show test files' : 'Hide test files'">Tests</button>
+    </div>
   </div>
   <section data-diff-git-status hidden :hidden="!diffGitStatus()" aria-label="Repository status"
     class="flex flex-wrap gap-x-3 gap-y-1 items-baseline px-3 py-1.5 min-w-0 text-neutral-600 text-xs dark:text-neutral-300">
@@ -121,88 +133,127 @@
       <span data-pull-request-checks-summary :hidden="!repositoryChecksSummary()" :text="repositoryChecksSummary()"></span>
     @endif
   </div>
-  <div data-diff-body>
-    @includeWhen(workspaceEditorAllowed, '../partials/harness-pull-request-checks')
-    <div data-diff-overview>
-      <p data-diff-status role="status" :text="diffStatus()">Loading…</p>
-      <button type="button" hidden :hidden="!diffFiles().length" :aria-disabled="diffFileLimits().size ? 'false' : 'true'" @click="collapseDiffFiles">Collapse all</button>
-    </div>
-    <p data-diff-empty-patch role="status" hidden :hidden="!diffReviewError()" :text="diffReviewError()"></p>
-    <div data-diff-patch>
-      <p data-diff-empty-patch hidden :hidden="!diffTruncated()">This patch was truncated because it is too large.</p>
-      <ul data-diff-files class="list-none">
-        <template :for="file in diffDisplayFiles()" :key="file.path">
-          <li :data-diff-file="file.path">
-            <div data-diff-file-heading>
-            <button type="button" data-diff-file-toggle :aria-expanded="file.open ? 'true' : 'false'" :title="file.path" @click="toggleDiffFile(file)">
-              <span class="shrink-0 size-4" :class="file.open ? 'i-hugeicons-arrow-down-01' : 'i-hugeicons-arrow-right-01'" aria-hidden="true"></span>
-              <span data-diff-file-kind :data-status="file.status" :text="file.status"></span>
-              <span class="min-w-0 font-mono truncate" :text="file.path"></span>
-              <span class="shrink-0 ml-auto font-mono text-[11px]" :text="file.status === 'untracked' ? '' : '+' + file.insertions + ' −' + file.deletions"></span>
+  <div data-diff-content :data-diff-tree-open="diffTreeShown()" :style="'--diff-tree-width:' + diffTreeWidth() + '%'">
+    <nav id="harness-diff-file-tree" data-diff-tree hidden :hidden="!diffTreeShown()" aria-label="Changed files">
+      <div data-diff-tree-header>
+        <span>Files</span>
+        <span data-diff-tree-count :text="diffVisibleFiles().length"></span>
+        <button type="button" hidden :hidden="!diffTreeFolders().length" class="harness-icon-button"
+          :aria-label="diffTreeHasCollapsed() ? 'Expand all folders' : 'Collapse all folders'"
+          :title="diffTreeHasCollapsed() ? 'Expand all folders' : 'Collapse all folders'" @click="toggleDiffTreeFolders">
+          <span class="inline-block size-4" :class="diffTreeHasCollapsed() ? 'i-hugeicons-arrow-expand-01' : 'i-hugeicons-arrow-shrink-01'" aria-hidden="true"></span>
+        </button>
+      </div>
+      <ul role="tree" aria-label="Changed files" @keydown="diffTools?.moveWorkspaceDiffTreeFocus($event)">
+        <template :for="row in diffTreeRows()" :key="row.kind + ':' + row.path">
+          <li role="none">
+            <button type="button" role="treeitem" data-diff-tree-node :data-diff-tree-kind="row.kind" :style="'--diff-tree-depth:' + row.depth"
+              :aria-expanded="row.kind === 'directory' ? String(!collapsedDiffDirectories().has(row.path)) : null"
+              :aria-level="String(row.depth + 1)"
+              :aria-posinset="String(row.position)" :aria-setsize="String(row.siblings)"
+              :aria-selected="row.kind === 'file' ? String(diffTreeSelection() === row.path) : null"
+              :tabindex="diffTreeTabStop() === row.kind + ':' + row.path ? '0' : '-1'"
+              @focus="diffTreeFocus.set(row.kind + ':' + row.path)"
+              :aria-label="row.path" :aria-description="row.file?.status || null" :title="row.path" @click="selectDiffTreeRow(row)">
+              <span class="shrink-0 size-3.5" :class="row.kind === 'file' ? 'i-hugeicons-file-01' : collapsedDiffDirectories().has(row.path) ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'" aria-hidden="true"></span>
+              <span data-diff-tree-name :text="row.name"></span>
+              <span data-diff-tree-status :hidden="row.kind !== 'file'" :text="row.file?.status || ''"></span>
             </button>
-            @if(workspaceEditorAllowed)
-              <button type="button" data-diff-file-editor :hidden="file.status === 'deleted'" class="harness-icon-button" :aria-label="'Open ' + file.path + ' in editor'" title="Open working file in editor" aria-haspopup="dialog" @click="chooseWorkspaceEditor($event, diffWorkingFile(file.path))">
-                <span class="size-4 i-hugeicons-source-code" aria-hidden="true"></span>
-              </button>
-            @endif
-            </div>
-            <template :if="file.open">
-              <div data-diff-file-content>
-                <p data-diff-empty-patch :hidden="file.rows.length > 0" :text="file.status === 'untracked' ? 'Untracked file' : 'No text patch available.'"></p>
-                <p data-diff-empty-patch role="status" :hidden="!file.contextError" :text="file.contextError"></p>
-                <button type="button" data-diff-more :hidden="!file.contextError" @click="loadDiffContext(file.path, true)">Retry context</button>
-                <button type="button" data-diff-more :hidden="!file.earlier" @click="diffLineReveal.set(null)">Show from beginning</button>
-                <div data-diff-lines role="region" :aria-label="'Patch for ' + file.path" :data-diff-path="file.path" tabindex="0" :hidden="!file.rows.length" @keydown="navigateDiffLines">
-                  <div data-diff-grid>
-                    <div data-diff-side-headings hidden :hidden="diffLayout() !== 'split'"><span>Before</span><span>After</span></div>
-                    <template :for="row in file.rows" :key="row.key">
-                      <template :if="row.gap">
-                        <div data-diff-gap>
-                          <button type="button" :hidden="!row.gap?.above" aria-label="Show unchanged lines above" title="Show unchanged lines above" @click="expandDiffContext(file.path, row.gap, 'above', $event)">
-                            <span class="size-3.5 i-hugeicons-arrow-up-01" aria-hidden="true"></span>
-                          </button>
-                          <button type="button" :hidden="!row.gap?.below" aria-label="Show unchanged lines below" title="Show unchanged lines below" @click="expandDiffContext(file.path, row.gap, 'below', $event)">
-                            <span class="size-3.5 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
-                          </button>
-                          <button type="button" :aria-label="'Show all ' + row.gap?.count + ' unchanged lines'" :text="row.gap?.count + (row.gap?.count === 1 ? ' unchanged line' : ' unchanged lines')" @click="expandDiffContext(file.path, row.gap, 'all', $event)"></button>
-                        </div>
-                      </template>
-                      <div data-diff-hunk :hidden="!row.header" :text="row.header || ''"></div>
-                      <div data-diff-row :hidden="Boolean(row.header || row.gap)">
-                        <template :for="(cell, side) in row.cells">
-                          <div data-diff-cell :data-kind="cell?.kind || 'empty'">
-                            <button type="button" data-diff-line-number data-diff-side="before" tabindex="-1"
-                              :hidden="diffLayout() === 'split'" :disabled="cell?.before == null" :aria-hidden="cell?.before == null"
-                              :data-diff-number="cell?.before" :aria-label="'Before line ' + cell?.before"
-                              :aria-pressed="isDiffLineSelected(file.path, 'before', cell?.before) ? 'true' : 'false'"
-                              :text="cell?.before ?? ''" @click="selectDiffLine(file.path, 'before', cell.before)"></button>
-                            <button type="button" data-diff-line-number :data-diff-side="diffGutterSide(side)" tabindex="-1"
-                              :disabled="cell?.[diffGutterSide(side)] == null" :aria-hidden="cell?.[diffGutterSide(side)] == null"
-                              :data-diff-number="cell?.[diffGutterSide(side)]" :aria-label="(diffGutterSide(side) === 'before' ? 'Before line ' : 'After line ') + cell?.[diffGutterSide(side)]"
-                              :aria-pressed="isDiffLineSelected(file.path, diffGutterSide(side), cell?.[diffGutterSide(side)]) ? 'true' : 'false'"
-                              :text="cell?.[diffGutterSide(side)] ?? ''" @click="selectDiffLine(file.path, diffGutterSide(side), cell[diffGutterSide(side)])"></button>
-                            <span data-diff-mark aria-hidden="true" :text="cell?.kind === 'addition' ? '+' : cell?.kind === 'deletion' ? '−' : ''"></span>
-                            <div data-diff-line-content>
-                              <span class="sr-only" :text="diffLineLabel(cell, side)"></span>
-                              <code :text="cell?.text ?? ''"></code>
-                              <span data-diff-newline-note :hidden="!cell?.newlineNote" :text="cell?.newlineNote ?? ''"></span>
-                            </div>
-                          </div>
-                        </template>
-                      </div>
-                    </template>
-                  </div>
-                </div>
-                <button type="button" data-diff-more :hidden="!file.more" @click="showMoreDiffRows(file.path)">Show more lines</button>
-              </div>
-            </template>
           </li>
         </template>
       </ul>
-      <details data-diff-raw hidden :hidden="!diffPatch()">
-        <summary>Raw patch</summary>
-        <pre :text="diffPatch()"></pre>
-      </details>
+    </nav>
+    <div data-diff-tree-resize hidden :hidden="!diffTreeShown()" role="separator" tabindex="0" aria-orientation="vertical"
+      aria-controls="harness-diff-file-tree" aria-label="Resize Changes files" aria-valuemin="25" aria-valuemax="55"
+      :aria-valuenow="String(Math.round(diffTreeWidth()))"
+      @pointerdown="startDiffTreeResize" @pointermove="moveDiffTreeResize" @pointerup="finishDiffTreeResize"
+      @pointercancel="finishDiffTreeResize" @lostpointercapture="finishDiffTreeResize" @keydown="resizeDiffTreeByKey"></div>
+    <div data-diff-body>
+      @includeWhen(workspaceEditorAllowed, '../partials/harness-pull-request-checks')
+      <div data-diff-overview>
+        <p data-diff-status role="status"><span :text="diffStatus()">Loading…</span><span hidden :hidden="!diffTotals()"> · <span data-diff-count="addition" :text="'+' + (diffTotals()?.insertions ?? 0)"></span> <span data-diff-count="deletion" :text="'−' + (diffTotals()?.deletions ?? 0)"></span></span></p>
+        <button type="button" hidden :hidden="!diffFiles().length" :aria-disabled="diffFileLimits().size ? 'false' : 'true'" @click="collapseDiffFiles">Collapse all</button>
+      </div>
+      <p data-diff-empty-patch role="status" hidden :hidden="!diffHiddenTestCount()"
+        :text="diffHiddenTestCount() + (diffHiddenTestCount() === 1 ? ' test file hidden' : ' test files hidden')"></p>
+      <p data-diff-empty-patch role="status" hidden :hidden="!diffReviewError()" :text="diffReviewError()"></p>
+      <div data-diff-patch>
+        <p data-diff-empty-patch hidden :hidden="!diffTruncated()">This patch was truncated because it is too large.</p>
+        <ul data-diff-files class="list-none">
+          <template :for="file in diffDisplayFiles()" :key="file.path">
+            <li :data-diff-file="file.path">
+              <div data-diff-file-heading>
+              <button type="button" data-diff-file-toggle :aria-expanded="file.open ? 'true' : 'false'" :title="file.path" @click="toggleDiffFile(file)">
+                <span class="shrink-0 size-4" :class="file.open ? 'i-hugeicons-arrow-down-01' : 'i-hugeicons-arrow-right-01'" aria-hidden="true"></span>
+                <span data-diff-file-kind :data-status="file.status" :text="file.status"></span>
+                <span class="min-w-0 font-mono truncate" :text="file.path"></span>
+                <span class="shrink-0 ml-auto font-mono text-[11px]" :hidden="file.status === 'untracked'"><span data-diff-count="addition" :text="'+' + file.insertions"></span> <span data-diff-count="deletion" :text="'−' + file.deletions"></span></span>
+              </button>
+              @if(workspaceEditorAllowed)
+                <button type="button" data-diff-file-editor :hidden="file.status === 'deleted'" class="harness-icon-button" :aria-label="'Open ' + file.path + ' in editor'" title="Open working file in editor" aria-haspopup="dialog" @click="chooseWorkspaceEditor($event, diffWorkingFile(file.path))">
+                  <span class="size-4 i-hugeicons-source-code" aria-hidden="true"></span>
+                </button>
+              @endif
+              </div>
+              <template :if="file.open">
+                <div data-diff-file-content>
+                  <p data-diff-empty-patch :hidden="file.rows.length > 0" :text="file.status === 'untracked' ? 'Untracked file' : 'No text patch available.'"></p>
+                  <p data-diff-empty-patch role="status" :hidden="!file.contextError" :text="file.contextError"></p>
+                  <button type="button" data-diff-more :hidden="!file.contextUnavailable" @click="loadDiffContext(file.path)">Load unchanged lines</button>
+                  <button type="button" data-diff-more :hidden="!file.contextError" @click="loadDiffContext(file.path, true)">Retry context</button>
+                  <button type="button" data-diff-more :hidden="!file.earlier" @click="diffLineReveal.set(null)">Show from beginning</button>
+                  <div data-diff-lines role="region" :aria-label="'Patch for ' + file.path" :data-diff-path="file.path" tabindex="0" :hidden="!file.rows.length" @keydown="navigateDiffLines">
+                    <div data-diff-grid>
+                      <div data-diff-side-headings hidden :hidden="diffLayout() !== 'split'"><span>Before</span><span>After</span></div>
+                      <template :for="row in file.rows" :key="row.key">
+                        <template :if="row.gap">
+                          <div data-diff-gap>
+                            <button type="button" :hidden="!row.gap?.above" aria-label="Show unchanged lines above" title="Show unchanged lines above" @click="expandDiffContext(file.path, row.gap, 'above', $event)">
+                              <span class="size-3.5 i-hugeicons-arrow-up-01" aria-hidden="true"></span>
+                            </button>
+                            <button type="button" :hidden="!row.gap?.below" aria-label="Show unchanged lines below" title="Show unchanged lines below" @click="expandDiffContext(file.path, row.gap, 'below', $event)">
+                              <span class="size-3.5 i-hugeicons-arrow-down-01" aria-hidden="true"></span>
+                            </button>
+                            <button type="button" :aria-label="'Show all ' + row.gap?.count + ' unchanged lines'" :text="row.gap?.count + (row.gap?.count === 1 ? ' unchanged line' : ' unchanged lines')" @click="expandDiffContext(file.path, row.gap, 'all', $event)"></button>
+                          </div>
+                        </template>
+                        <div data-diff-hunk :hidden="!row.header" :text="row.header || ''"></div>
+                        <div data-diff-row :hidden="Boolean(row.header || row.gap)">
+                          <template :for="(cell, side) in row.cells">
+                            <div data-diff-cell :data-kind="cell?.kind || 'empty'">
+                              <button type="button" data-diff-line-number data-diff-side="before" tabindex="-1"
+                                :hidden="diffLayout() === 'split'" :disabled="cell?.before == null" :aria-hidden="cell?.before == null"
+                                :data-diff-number="cell?.before" :aria-label="'Before line ' + cell?.before"
+                                :aria-pressed="isDiffLineSelected(file.path, 'before', cell?.before) ? 'true' : 'false'"
+                                :text="cell?.before ?? ''" @click="selectDiffLine(file.path, 'before', cell.before)"></button>
+                              <button type="button" data-diff-line-number :data-diff-side="diffGutterSide(side)" tabindex="-1"
+                                :disabled="cell?.[diffGutterSide(side)] == null" :aria-hidden="cell?.[diffGutterSide(side)] == null"
+                                :data-diff-number="cell?.[diffGutterSide(side)]" :aria-label="(diffGutterSide(side) === 'before' ? 'Before line ' : 'After line ') + cell?.[diffGutterSide(side)]"
+                                :aria-pressed="isDiffLineSelected(file.path, diffGutterSide(side), cell?.[diffGutterSide(side)]) ? 'true' : 'false'"
+                                :text="cell?.[diffGutterSide(side)] ?? ''" @click="selectDiffLine(file.path, diffGutterSide(side), cell[diffGutterSide(side)])"></button>
+                              <span data-diff-mark aria-hidden="true" :text="cell?.kind === 'addition' ? '+' : cell?.kind === 'deletion' ? '−' : ''"></span>
+                              <div data-diff-line-content>
+                                <span class="sr-only" :text="diffLineLabel(cell, side)"></span>
+                                <code :text="cell?.text ?? ''"></code>
+                                <span data-diff-newline-note :hidden="!cell?.newlineNote" :text="cell?.newlineNote ?? ''"></span>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                  <button type="button" data-diff-more :hidden="!file.more" @click="showMoreDiffRows(file.path)">Show more lines</button>
+                </div>
+              </template>
+            </li>
+          </template>
+        </ul>
+        <details data-diff-raw hidden :hidden="!diffPatch() || Boolean(diffHiddenTestCount())">
+          <summary :text="diffIgnoreWhitespace() ? 'Filtered patch' : 'Raw patch'">Raw patch</summary>
+          <pre :text="diffPatch()"></pre>
+        </details>
+      </div>
     </div>
   </div>
   <footer data-diff-line-actions hidden :hidden="!diffLineSelection() && !diffLineNotice()">

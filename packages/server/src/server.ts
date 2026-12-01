@@ -20,13 +20,14 @@ import { CborError, decode, encode, environmentDescriptorPath, issueReference, i
 import { findDenShell } from './pty'
 import type { EventLogCursor, HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, effectiveClaudeCompaction, Engine, forkResponsePoint, inactivityDeadline, InvalidCommand, isTurnActive, isVisiblePin, profilePinnedThreads, reduce, sharesCheckout, SqliteStore, threadUndoOffer, workspaceSettings } from '@harness/engine'
-import { AccessControl, isLoopbackHost, sessionCookie, writeLocalToken } from './access'
+import { AccessControl, isLoopbackHost, matchesLoopbackTlsOrigin, sessionCookie, writeLocalToken } from './access'
 import { toSvg } from 'ts-qr-codes'
 import type { DesktopTailnetState, EnvironmentRouteFailure } from './direct-environment'
 import { desktopEnvironmentSwitchPath, desktopSshSwitchPath, desktopTailnetPath, directOrigin, environmentOpenPath, environmentProbePath, environmentReturnPath, environmentsPath, environmentVerifyPath, isEnvironmentId, tailnetHttpsOrigin } from './direct-environment'
 import { describeEnvironment, environmentLabel } from './environment-identity'
 import { ASSET_PREFIX, AssetCache, respondStxAsset } from './assets'
 import type { WorkspaceReviewTurn } from './diff'
+import { diffColorSchemeFromCookie } from './diff-colors'
 import { isWorkspaceGitRoot, reviewWorkspaceDiff, summarizeTurnFiles, workspaceDiff, workspaceDiffContext, workspaceDiffRevision, workspaceReviewOptions } from './diff'
 import { workspaceGitEnvironment } from './git-environment'
 import { AttachmentError, QuestionAttachments } from './question-attachments'
@@ -41,8 +42,10 @@ import { trustedGitHubRepositories } from './github-workspace-repositories'
 import { trustedIssueRepositories } from './issue-repositories'
 import { ComposerAttachments } from './composer-attachments'
 import { buildClientCodec, buildNativeProbe } from './client-bundle'
+import { PreviewBrowser, PreviewBrowserError, previewBrowserDestination } from './preview-browser'
+import { parsePreviewBrowserInput, parsePreviewBrowserSize } from './preview-browser-input'
 import { readPreviewServers } from './preview-servers'
-import type { PreviewTunnelTarget } from './preview-tunnel'
+import type { PreviewForwardInventory, PreviewTunnelTarget } from './preview-tunnel'
 import { PreviewTunnels, previewTunnelDestination } from './preview-tunnel'
 import { ProjectClones } from './project-clones'
 import type { ProjectScript } from './project-scripts'
@@ -106,6 +109,8 @@ export interface ServeOptions {
   hostname?: string
   /** Executable explicitly selected by the local Craft desktop launcher. */
   craftExecutable?: string
+  /** Chromium executable selected by the host for isolated browser previews. */
+  previewBrowserExecutable?: string
   switchDesktopEnvironment?: (origin: string) => Promise<void>
   switchDesktopSsh?: (input: unknown, signal: AbortSignal) => Promise<void>
   desktopTailnet?: {
@@ -1447,6 +1452,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
       const baseline = checkpointRef(session?.checkpoints[0], repository || '')
       const context = operation === 'context'
+      const ignoreWhitespace = url.searchParams.get('ignoreWhitespace') === '1'
       const readContext = (diff: NonNullable<Awaited<ReturnType<typeof reviewWorkspaceDiff>>>) =>
         workspaceDiffContext(path, diff, url.searchParams.get('file') ?? '', url.searchParams.get('object') ?? '')
       if (mode) {
@@ -1454,16 +1460,16 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return Response.json({ error: 'Unknown Git comparison.' }, { status: 400, headers })
         if (repository && mode === 'turn' && !turns.length)
           return Response.json({ error: 'There are no recorded turns for this repository.' }, { status: 404, headers })
-        const diff = await reviewWorkspaceDiff(path, mode, target, turns, context ? undefined : url.searchParams.get('knownRevision') ?? undefined)
+        const diff = await reviewWorkspaceDiff(path, mode, target, turns, context ? undefined : url.searchParams.get('knownRevision') ?? undefined, ignoreWhitespace)
         if (!diff) return new Response(null, { status: 204, headers })
         return context ? await readContext(diff) : Response.json(diff, { headers })
       }
-      if (context) return await readContext(await workspaceDiff(path, baseline))
+      if (context) return await readContext(await workspaceDiff(path, baseline, ignoreWhitespace))
 
       // Preserve the first-checkpoint comparison for older clients.
-      const revision = await workspaceDiffRevision(path, baseline)
+      const revision = await workspaceDiffRevision(path, baseline, ignoreWhitespace)
       if (url.searchParams.get('knownRevision') === revision) return new Response(null, { status: 204, headers })
-      return Response.json({ ...await workspaceDiff(path, baseline), revision }, { headers })
+      return Response.json({ ...await workspaceDiff(path, baseline, ignoreWhitespace), revision }, { headers })
     }
     catch {
       if (operation) return Response.json({ error: operation === 'options' ? 'Could not load Git review options.' : 'Could not load unchanged lines.' }, { status: 503, headers })
@@ -1500,6 +1506,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const terminals = new WorkspaceTerminals<HarnessSocket>(send, new TerminalHistoryStore(databasePath))
   const previewScans = new Map<string, ReturnType<typeof readPreviewServers>>()
   const previewTunnels = new PreviewTunnels<HarnessSocket>()
+  const previewExecutable = options.previewBrowserExecutable ?? process.env.HARNESS_PREVIEW_CHROMIUM
+  const previewBrowser = previewExecutable && isAbsolute(previewExecutable) ? new PreviewBrowser(previewExecutable) : null
 
   function previewScopeAvailable(workspaceId: number, sessionId: number): boolean {
     const session = engine.current.sessions.get(sessionId)
@@ -1900,6 +1908,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
     if (events.length > 0) {
       invalidateRenders()
       previewTunnels.endMatching(target => !previewScopeAvailable(target.workspaceId, target.sessionId), 'Preview scope closed.')
+      previewBrowser?.endMatching(target => !previewScopeAvailable(target.workspaceId, target.sessionId))
     }
     const changedProfiles = new Set<number>()
     let reschedule = false
@@ -1928,6 +1937,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const { deviceId } = event.payload
         const reason = event.payload.type === 'device.revoked' ? 'access revoked' : 'access renewed'
         previewTunnels.endMatching(target => target.deviceId === deviceId, reason)
+        previewBrowser?.endMatching(target => target.deviceId === deviceId)
         for (const socket of sockets) {
           if (socket.data.deviceId !== deviceId) continue
           attentionSockets.delete(socket)
@@ -2972,7 +2982,10 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
 
       if (url.pathname === '/composer-attachments' || url.pathname.startsWith('/composer-attachments/')) {
         if (!access && !canUseHostPrivileges(request, url)) return new Response(null, { status: 403 })
-        return composerAttachments.respond(request, url, access?.authenticate(request).deviceId ?? 'local')
+        const owner = access ? access.authenticate(request).deviceId : 'local'
+        if (!owner) return new Response(null, { status: 401 })
+        const relayed = Boolean(access && matchesLoopbackTlsOrigin(request, url, srv.requestIP(request)?.address ?? ''))
+        return composerAttachments.respond(request, url, owner, relayed)
           .then(response => response ?? new Response(null, { status: 404 }))
       }
 
@@ -3101,6 +3114,99 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         })
       }
 
+      const previewBrowserRoute = /^\/s\/([1-9]\d*)\/preview-browser(?:\/([0-9a-f-]{36}))?$/u.exec(url.pathname)
+      if (previewBrowserRoute) {
+        const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' }
+        const error = (status: number, message: string) => Response.json({ error: message }, { status, headers })
+        const origin = request.headers.get('origin')
+        const site = request.headers.get('sec-fetch-site')
+        const relayed = matchesLoopbackTlsOrigin(request, url, srv.requestIP(request)?.address ?? '')
+        if (site === 'cross-site' || site === 'same-site' || (origin !== null && origin !== url.origin && !relayed))
+          return error(403, 'Open this preview from the Harness Browser pane.')
+        const deviceId = access ? access.authenticate(request).deviceId : 'local'
+        if (!deviceId) return error(401, 'Pair with the Harness host to view a preview.')
+        if (deviceId === 'local' && !canManageDevices(request, url, srv.requestIP(request)?.address ?? ''))
+          return error(403, 'Open this preview from the Harness host or a paired device.')
+        const tokenHash = deviceId === 'local' ? undefined : engine.current.devices.get(deviceId)?.tokenHash
+        const authorised = () => deviceId === 'local'
+          || Boolean(tokenHash && engine.current.devices.get(deviceId)?.tokenHash === tokenHash)
+        if (!authorised()) return error(401, 'This device has lost access to the preview.')
+        if (!previewBrowser) return error(503, 'Configure Chromium on the Harness host to use server previews.')
+        const session = engine.current.sessions.get(Number(previewBrowserRoute[1]))
+        if (!session || !previewScopeAvailable(session.workspaceId, session.id))
+          return error(404, 'This thread has no trusted preview scope.')
+        const scope = { sessionId: session.id, workspaceId: session.workspaceId, deviceId, tokenHash }
+        const id = previewBrowserRoute[2]
+        try {
+          if (!id && request.method === 'GET') {
+            if (url.searchParams.get('servers') !== '1') return Response.json({ status: 'ready' }, { headers })
+            const inventory = await threadPreviewServers(scope.workspaceId, scope.sessionId)
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
+            return Response.json(inventory, { headers })
+          }
+          if (!id && request.method === 'POST') {
+            srv.timeout(request, 45)
+            const raw = await readRepositoryBody(request, 8192)
+            let form
+            try { form = raw ? JSON.parse(raw) : null }
+            catch { return error(400, 'Enter a preview address.') }
+            const viewport = parsePreviewBrowserSize(form?.viewport)
+            if (form?.viewport !== undefined && !viewport) return error(400, 'Invalid preview dimensions.')
+            const inventory = await threadPreviewServers(scope.workspaceId, scope.sessionId)
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (inventory.status === 'unavailable') return error(503, 'The host could not verify its development servers. Try again.')
+            const destination = previewBrowserDestination(form?.url, inventory.servers)
+            if (!destination || !previewScopeAvailable(scope.workspaceId, scope.sessionId))
+              return error(404, 'Choose a running development server for this thread.')
+            const opened = await previewBrowser.open(scope, destination, viewport)
+            if (!authorised() || !previewScopeAvailable(scope.workspaceId, scope.sessionId) || request.signal.aborted) {
+              await previewBrowser.close(opened, scope)
+              if (!authorised()) return error(401, 'This device has lost access to the preview.')
+              return error(404, 'The preview scope closed.')
+            }
+            return Response.json({ id: opened }, { status: 201, headers })
+          }
+          if (id && request.method === 'GET') {
+            const frame = await previewBrowser.frame(id, scope)
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
+            const navigation = previewBrowser.navigation(id, scope)
+            return new Response(frame, { headers: {
+              ...headers, 'content-type': 'image/jpeg',
+              ...(navigation && { 'x-harness-preview-navigation': JSON.stringify(navigation) }),
+            } })
+          }
+          if (id && request.method === 'PATCH') {
+            const raw = await readRepositoryBody(request, 16_384)
+            let input
+            try { input = raw ? parsePreviewBrowserInput(JSON.parse(raw)) : undefined }
+            catch { return error(400, 'Invalid preview input.') }
+            if (!input) return error(400, 'Invalid preview input.')
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
+            if (request.signal.aborted) return error(400, 'The preview input was cancelled.')
+            const selection = await previewBrowser.interact(id, scope, input)
+            if (!authorised()) return error(401, 'This device has lost access to the preview.')
+            if (!previewScopeAvailable(scope.workspaceId, scope.sessionId)) return error(404, 'The preview scope closed.')
+            if (selection) return new Response(selection.image, { headers: {
+              ...headers, 'content-type': 'image/jpeg', 'x-harness-preview-element': JSON.stringify(selection.element),
+            } })
+            return new Response(null, { status: 204, headers })
+          }
+          if (id && request.method === 'DELETE') {
+            await previewBrowser.close(id, scope)
+            return new Response(null, { status: 204, headers })
+          }
+          return new Response(null, { status: 405, headers: { ...headers, allow: id ? 'GET, PATCH, DELETE' : 'GET, POST' } })
+        }
+        catch (cause) {
+          if (!authorised()) return error(401, 'This device has lost access to the preview.')
+          if (cause instanceof PreviewBrowserError) return error(cause.status, cause.message)
+          throw cause
+        }
+      }
+
       const previewServersRoute = /^\/s\/([1-9]\d*)\/preview-servers$/u.exec(url.pathname)
       if (previewServersRoute) {
         const headers = { 'cache-control': 'private, no-store' }
@@ -3128,16 +3234,28 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
         const deviceId = access.authenticate(request).deviceId
         if (!deviceId) return new Response(null, { status: 401, headers })
         if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
-        const rawPort = url.searchParams.get('port') ?? ''
+        const rawPort = url.searchParams.get('port')
+        const enumerate = rawPort === null && !request.headers.has('upgrade')
         const port = Number(rawPort)
-        if (!/^\d{1,5}$/u.test(rawPort) || port < 1 || port > 65535) return new Response(null, { status: 400, headers })
+        if (!enumerate && (!rawPort || !/^\d{1,5}$/u.test(rawPort) || port < 1 || port > 65535)) return new Response(null, { status: 400, headers })
         const id = Number(previewTunnelRoute[1])
         const session = engine.current.sessions.get(id)
         if (!session || !previewScopeAvailable(session.workspaceId, id)) return new Response(null, { status: 404, headers })
         const result = await threadPreviewServers(session.workspaceId, id)
         if (access.authenticate(request).deviceId !== deviceId) return new Response(null, { status: 401, headers })
         if (!previewScopeAvailable(session.workspaceId, id)) return new Response(null, { status: 404, headers })
-        const target = result.servers.map(server => previewTunnelDestination(server.url, port)).find(Boolean)
+        if (enumerate) {
+          const ports = new Map<number, string>()
+          for (const server of result.servers) {
+            const target = previewTunnelDestination(server.url)
+            if (target && !ports.has(target.port)) ports.set(target.port, server.label)
+          }
+          return Response.json({
+            status: result.status,
+            ports: [...ports].sort(([left], [right]) => left - right).map(([port, label]) => ({ port, label })),
+          } satisfies PreviewForwardInventory, { headers })
+        }
+        const target = result.servers.map(server => previewTunnelDestination(server.url)).find(target => target?.port === port)
         if (!target) return Response.json({ error: 'This port is not a running preview for the selected thread.' }, { status: 404, headers })
         if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response(null, { status: 204, headers })
         const upgraded = srv.upgrade(request, {
@@ -3446,6 +3564,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           srv.timeout(request, 65)
           return loadBrowserAssets().then(({ codecUrl }) => renderHarnessView(viewProps(engine.current, {
             sessionId: id, profileId: profile, workflowThreadPane: true, codecUrl,
+            diffColorScheme: diffColorSchemeFromCookie(request.headers.get('cookie')),
             serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
           }))).then(html => new Response(html ?? 'This workflow thread is unavailable.', { status: html === null ? 404 : 200, headers }))
             .catch(() => new Response('Could not load the workflow thread.', { status: 503, headers }))
@@ -3740,7 +3859,8 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
             const view = await pullRequestWorkspace(engine.current, query, signal)
             if (!signal.aborted && view.selected && 'title' in view.selected)
               await rememberPullRequestTitle(view.profile, view.selected, observedAt)
-            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState, attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
+            const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-pull-requests.stx'), { ...view, ...formState,
+              diffColorScheme: diffColorSchemeFromCookie(request.headers.get('cookie')), attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
             return new Response(renderPullRequestMarkdown(html, view), { status, headers })
           }
           catch { return new Response('Could not load the pull request workspace. Try again.', { status: 503, headers }) }
@@ -3984,6 +4104,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           freshDraft: !id && Boolean(parseFreshDraftId(workspaceUrl.searchParams.get('draft'))),
           promptLinkProfile: sharedDraft ? Number(workspaceUrl.searchParams.get('profile')) || undefined : undefined,
           settingsSection: settings ?? undefined,
+          diffColorScheme: diffColorSchemeFromCookie(request.headers.get('cookie')),
           serverUrl: `${url.protocol === 'https:' ? 'wss' : 'ws'}://${url.host}/ws`,
           ...browser,
           remoteEnabled: access !== null,
@@ -4192,6 +4313,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       settlementAbort.abort()
       terminals.shutdown()
       previewTunnels.endMatching(() => true, 'Host is closing.')
+      previewBrowser?.stop()
       server.stop(true)
       savedProviders.close()
       projectScripts.close()

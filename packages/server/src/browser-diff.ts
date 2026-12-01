@@ -1,7 +1,8 @@
-import type { WorkspaceReviewMode } from './diff'
+import type { FileChange, WorkspaceReviewMode } from './diff'
 import type { DiffHunk, DiffLine } from './diff-patch'
 import type { NativeClipboard } from './browser-clipboard'
 import { writeClipboardText } from './browser-clipboard'
+import { splitPatchRows } from './diff-patch'
 
 export { parseWorkspacePatch } from './diff-patch'
 
@@ -15,6 +16,7 @@ export interface DiffLineLink extends DiffLineLocation {
   mode: WorkspaceReviewMode | 'session'
   target?: string
   repository?: string
+  ignoreWhitespace?: boolean
 }
 
 interface DiffRow {
@@ -37,6 +39,76 @@ interface DiffGap {
 interface VisibleContext {
   lines: string[]
   revealed: ReadonlyMap<number, { start: number, end: number }>
+}
+
+// Test, mock, and generated-file rules adapted from T3 Code's MIT-licensed
+// packages/shared/src/changedFileKind.ts at 431da7f4e55b82b386e68a9f32c543fac2efedf5.
+// Copyright (c) 2026 T3 Tools Inc. See packages/drivers/T3CODE-LICENSE.md.
+const GENERATED_FILES = new Set([
+  'bun.lock',
+  'bun.lockb',
+  'cargo.lock',
+  'composer.lock',
+  'deno.lock',
+  'flake.lock',
+  'gemfile.lock',
+  'go.sum',
+  'gradle.lockfile',
+  'mix.lock',
+  'npm-shrinkwrap.json',
+  'package-lock.json',
+  'packages.lock.json',
+  'pipfile.lock',
+  'pnpm-lock.yaml',
+  'podfile.lock',
+  'poetry.lock',
+  'pubspec.lock',
+  'uv.lock',
+  'yarn.lock',
+])
+const GENERATED_NAME =
+  /(\.generated\.|\.gen\.|\.g\.dart$|\.pb\.go$|_pb2(_grpc)?\.py$|\.pb\.(cc|h)$|\.min\.(js|css)$|\.(js|css)\.map$)/
+const GENERATED_DIRS = new Set(['__generated__', '_generated', 'generated'])
+
+const MOCK_NAME = /(\.snap$|\.(mocks?|fixtures?|stubs?|fakes?)\.[^.]+$)/i
+// Case-sensitive after the prefix: `MockClock.ts` is a mock, `Mockup.ts` is not.
+const MOCK_PREFIX = /^([Mm]ocks?|[Ff]ixtures?|[Ss]tubs?|[Ff]akes?)([-_.A-Z]|$)/
+const MOCK_DIRS = new Set([
+  '__fixtures__',
+  '__mocks__',
+  '__snapshots__',
+  'fakes',
+  'fixture',
+  'fixtures',
+  'mock',
+  'mocks',
+  'stubs',
+  'testdata',
+])
+
+const TEST_NAME =
+  /(\.(test|spec|e2e|eval|stories)\.[^.]+$|_(test|spec)\.[^.]+$|^test_.+\.py$|^conftest\.py$|^(vitest|jest)\.setup\.[^.]+$)/i
+// Case-sensitive: `FooTest.java` is a test class, `Latest.java` is not.
+const CLASS_TEST_NAME = /(Tests?|Spec)\.(java|kt|kts|scala|groovy|cs|php|swift|m)$/
+const TEST_DIRS = new Set([
+  '__tests__',
+  '__test__',
+  'cypress',
+  'e2e',
+  'evals',
+  'spec',
+  'specs',
+  'test',
+  'tests',
+])
+
+export function isTestChangedFile(path: string): boolean {
+  const segments = path.replaceAll('\\', '/').split('/')
+  const name = segments.pop() ?? ''
+  const dirs = segments.map(segment => segment.toLowerCase())
+  if (GENERATED_FILES.has(name.toLowerCase()) || GENERATED_NAME.test(name) || dirs.some(dir => GENERATED_DIRS.has(dir))) return false
+  return MOCK_NAME.test(name) || MOCK_PREFIX.test(name) || dirs.some(dir => MOCK_DIRS.has(dir))
+    || TEST_NAME.test(name) || CLASS_TEST_NAME.test(name) || dirs.some(dir => TEST_DIRS.has(dir))
 }
 
 const CONTEXT_STEP = 20
@@ -118,24 +190,16 @@ function* diffRows(hunks: DiffHunk[], split: boolean, context?: VisibleContext):
     const hunk = hunks[hunkIndex]
     if (!hunk) break
     yield { id: id++, key: `hunk-${hunkIndex}`, header: hunk.header, cells: [] }
-    let index = 0
-    while (index < hunk.lines.length) {
-      const line = hunk.lines[index++]!
-      if (split && (line.kind === 'deletion' || line.kind === 'addition')) {
-        const deletions = line.kind === 'deletion' ? [line] : []
-        const additions = line.kind === 'addition' ? [line] : []
-        while (index < hunk.lines.length) {
-          const next = hunk.lines[index]!
-          if (next.kind === 'deletion') deletions.push(next)
-          else if (next.kind === 'addition') additions.push(next)
-          else break
-          index++
-        }
-        const count = Math.max(deletions.length, additions.length)
-        for (let offset = 0; offset < count; offset++)
-          yield { id: id++, key: `edit-${deletions[offset]?.before ?? ''}-${additions[offset]?.after ?? ''}`, cells: [deletions[offset] ?? null, additions[offset] ?? null] }
+    if (!split) {
+      for (const line of hunk.lines)
+        yield { id: id++, key: `line-${line.before ?? ''}-${line.after ?? ''}`, cells: [line] }
+      continue
+    }
+    for (const [before, after] of splitPatchRows(hunk.lines)) {
+      if (before?.kind === 'context') {
+        yield { id: id++, key: `line-${before.before ?? ''}-${before.after ?? ''}`, cells: [before, before] }
       }
-      else yield { id: id++, key: `line-${line.before ?? ''}-${line.after ?? ''}`, cells: split ? [line, line] : [line] }
+      else yield { id: id++, key: `edit-${before?.before ?? ''}-${after?.after ?? ''}`, cells: [before, after] }
     }
   }
 }
@@ -188,8 +252,9 @@ export function workspaceDiffLocation(hash: string): DiffLineLink | null {
   if (mode === 'branch' && target && !/^refs\/(?:heads|remotes)\/.+/u.test(target)) return null
   if (mode !== 'commit' && mode !== 'turn' && mode !== 'branch' && mode !== 'session' && mode !== 'uncommitted') return null
   const repository = params.get('repository') || undefined
-  if (repository && (mode === 'session' || mode === 'turn')) return null
-  return { path, side, line: Number(line), mode, target, ...(repository && { repository }) }
+  if (repository && (mode === 'session' || repository.includes('\0'))) return null
+  const ignoreWhitespace = params.get('ignoreWhitespace') === '1'
+  return { path, side, line: Number(line), mode, target, ...(repository && { repository }), ...(ignoreWhitespace && { ignoreWhitespace }) }
 }
 
 function positiveInteger(value: string | null | undefined): boolean {
@@ -204,6 +269,7 @@ export function workspaceDiffLink(href: string, location: DiffLineLink): string 
   const params = new URLSearchParams({ file: location.path, side: location.side, line: String(location.line), mode: location.mode })
   if (location.target) params.set('target', location.target)
   if (location.repository) params.set('repository', location.repository)
+  if (location.ignoreWhitespace) params.set('ignoreWhitespace', '1')
   url.hash = `diff?${params}`
   return url.href
 }
@@ -229,6 +295,110 @@ export function revealWorkspaceDiffLine(pane: Element | undefined, location: Dif
     body.scrollTop += lineBounds.top - bodyBounds.top - (body.clientHeight - lineBounds.height) / 2
   if (lineBounds.left < patchBounds.left) patch.scrollLeft += lineBounds.left - patchBounds.left
   else if (lineBounds.right > patchBounds.right) patch.scrollLeft += lineBounds.right - patchBounds.right
+}
+
+export function observeWorkspaceDiffLineLayout(pane: Element | undefined, location: DiffLineLocation): (() => void) | undefined {
+  const body = pane?.querySelector('[data-diff-body]')
+  if (!body) return
+  const observer = new ResizeObserver(() => {
+    const active = body.ownerDocument.activeElement
+    if (active?.getAttribute('data-diff-side') === location.side
+      && active.getAttribute('data-diff-number') === String(location.line)
+      && active.closest('[data-diff-path]')?.getAttribute('data-diff-path') === location.path
+      && body.contains(active))
+      revealWorkspaceDiffLine(pane, location)
+  })
+  observer.observe(body)
+  return () => observer.disconnect()
+}
+
+interface DiffDirectory {
+  directories: Map<string, DiffDirectory>
+  files: FileChange[]
+}
+
+type WorkspaceDiffTreeRow =
+  | { kind: 'directory', path: string, name: string, depth: number, position: number, siblings: number }
+  | { kind: 'file', path: string, name: string, depth: number, position: number, siblings: number, file: FileChange }
+
+export function workspaceDiffTreeRows(files: readonly FileChange[]): WorkspaceDiffTreeRow[] {
+  const root: DiffDirectory = { directories: new Map(), files: [] }
+  for (const file of files) {
+    const parts = file.path.split('/')
+    let directory = root
+    for (const part of parts.slice(0, -1)) {
+      let child = directory.directories.get(part)
+      if (!child) {
+        child = { directories: new Map(), files: [] }
+        directory.directories.set(part, child)
+      }
+      directory = child
+    }
+    directory.files.push(file)
+  }
+
+  const rows: WorkspaceDiffTreeRow[] = []
+  function append(directory: DiffDirectory, parent: string, depth: number) {
+    const siblings = directory.directories.size + directory.files.length
+    let position = 0
+    for (const [name, children] of directory.directories) {
+      let label = name
+      let branch = children
+      while (!branch.files.length && branch.directories.size === 1) {
+        const [segment, child] = branch.directories.entries().next().value!
+        label += '/' + segment
+        branch = child
+      }
+      const path = parent + label
+      rows.push({ kind: 'directory', path, name: label, depth, position: ++position, siblings })
+      append(branch, path + '/', depth + 1)
+    }
+    for (const file of directory.files)
+      rows.push({ kind: 'file', path: file.path, name: file.path.slice(parent.length), depth, position: ++position, siblings, file })
+  }
+  append(root, '', 0)
+  return rows
+}
+
+export function moveWorkspaceDiffTreeFocus(event: KeyboardEvent): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const key = event.key
+  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
+  const nodes = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[data-diff-tree-node]'))
+  const index = nodes.indexOf(event.target as HTMLButtonElement)
+  if (index < 0) return
+  event.preventDefault()
+  const current = nodes[index]
+  const expanded = current.getAttribute('aria-expanded')
+  if ((key === 'ArrowRight' && expanded === 'false') || (key === 'ArrowLeft' && expanded === 'true')) {
+    current.click()
+    return
+  }
+  const depth = Number(current.getAttribute('aria-level'))
+  const next = key === 'ArrowLeft' ? nodes.slice(0, index).findLast(row => Number(row.getAttribute('aria-level')) < depth)
+    : key === 'Home' ? nodes[0]
+      : key === 'End' ? nodes.at(-1)
+        : nodes[index + (key === 'ArrowUp' ? -1 : 1)]
+  if (next) {
+    next.focus({ preventScroll: true })
+    revealWorkspaceDiffTreeRow(next)
+  }
+}
+
+function revealWorkspaceDiffTreeRow(row: Element): void {
+  const tree = row.closest<HTMLElement>('[data-diff-tree]:not([hidden])')
+  const header = tree?.querySelector('[data-diff-tree-header]')
+  if (!tree || !header) return
+  const top = header.getBoundingClientRect().bottom
+  const bottom = tree.getBoundingClientRect().bottom
+  const bounds = row.getBoundingClientRect()
+  if (bounds.top < top) tree.scrollTop += bounds.top - top
+  else if (bounds.bottom > bottom) tree.scrollTop += bounds.bottom - bottom
+}
+
+export function revealWorkspaceDiffTreeSelection(pane: Element | undefined): void {
+  const selected = pane?.querySelector('[data-diff-tree-node][aria-selected="true"]')
+  if (selected) revealWorkspaceDiffTreeRow(selected)
 }
 
 export function focusWorkspaceDiffFile(pane: Element | undefined, path: string): void {

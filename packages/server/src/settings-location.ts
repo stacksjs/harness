@@ -3,6 +3,7 @@ export const settingsSections = [
   { id: 'projects', label: 'Projects', icon: 'i-hugeicons-folder-02' },
   { id: 'threads', label: 'Threads', icon: 'i-hugeicons-bubble-chat' },
   { id: 'chat', label: 'Chat', icon: 'i-hugeicons-message-01' },
+  { id: 'diffs', label: 'Diffs', icon: 'i-hugeicons-git-branch' },
   { id: 'appearance', label: 'Appearance', icon: 'i-hugeicons-paint-brush-02' },
   { id: 'notifications', label: 'Notifications', icon: 'i-hugeicons-notification-02' },
   { id: 'keybindings', label: 'Keyboard', icon: 'i-hugeicons-keyboard' },

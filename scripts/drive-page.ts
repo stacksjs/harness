@@ -29,12 +29,48 @@ import { decode, encode } from '../packages/contract/src/index'
 import { driverKinds, PREVIEW_THREAD_ENV } from '../packages/drivers/src/index'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/index'
+import { PREVIEW_RECORDING_MIME_TYPES } from '../packages/server/src/browser-preview-recording'
 import { settingsSections } from '../packages/server/src/settings-location'
 
 const checks: Array<[string, boolean]> = []
 function check(name: string, ok: boolean): void {
   checks.push([name, ok])
   console.log(`${ok ? '✓' : '✗'} ${name}`)
+}
+
+const browserName = process.env.HARNESS_BROWSER === 'webkit' ? 'webkit' : 'chromium'
+const colorScheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
+const reducedMotion = process.env.HARNESS_REDUCED_MOTION === 'reduce' ? 'reduce' : 'no-preference'
+const screenshotDir = process.env.HARNESS_SCREENSHOT_DIR
+const captures: Array<{ name: string, width: number, height: number }> = []
+let browserVersion: string | null = null
+let completed = false
+
+if (screenshotDir) {
+  mkdirSync(screenshotDir, { recursive: true })
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  const workingTreeModified = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== ''
+  // Use a synchronous exit handler so a timed-out browser action still
+  // publishes the captures and assertions collected before the failure.
+  process.once('exit', (exitCode) => {
+    writeFileSync(join(screenshotDir, 'manifest.json'), JSON.stringify({
+      fixture: 'project-onboarding-and-thread',
+      evidence: 'browser fixture',
+      revision,
+      workingTreeModified,
+      platform: process.platform,
+      osRelease: release(),
+      browser: browserName,
+      browserVersion,
+      colorScheme,
+      reducedMotion,
+      status: completed && exitCode === 0 ? 'passed' : 'failed',
+      completed,
+      exitCode,
+      captures,
+      checks: checks.map(([name, passed]) => ({ name, passed })),
+    }, null, 2) + '\n')
+  })
 }
 
 // Use a stable shell with no user startup files. The provider command exercises
@@ -114,6 +150,7 @@ const connectorGate = Promise.withResolvers<void>()
 const connectorWithdrawal = Promise.withResolvers<void>()
 const followUpGate = Promise.withResolvers<void>()
 const followUpDelivery: string[] = []
+let offlineFollowUpAttachment = ''
 const liveSidebarPrompt = 'Verify the sidebar updates on another client.'
 const liveSidebarTurn = Promise.withResolvers<void>()
 const backgroundLaunches: StartTurnInput[] = []
@@ -243,7 +280,12 @@ const instance: ProviderInstance = {
       return
     }
     if (input.text.startsWith('Follow-up fixture:')) {
-      followUpDelivery.push(input.text)
+      const prompt = input.text.split('\n', 1)[0]!
+      followUpDelivery.push(prompt)
+      if (prompt === 'Follow-up fixture: offline task') {
+        const path = input.text.split('- ')[1]
+        if (path) offlineFollowUpAttachment = await Bun.file(JSON.parse(path)).text()
+      }
       yield { type: 'assistant-delta', text: 'Received the queued message.' }
       yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
       return
@@ -551,31 +593,26 @@ const codexDriver: Driver = {
   },
 }
 
-const port = Number(process.env.HARNESS_DRIVE_PORT ?? 3973)
-const startHarness = () => serve({
+const startHarness = (port: number) => serve({
   port, databasePath, scratchDirectory, chatGptCredentialDirectory: join(driveRoot, 'credentials'),
   usageHistoryHomes: { claude: claudeHistory, codex: codexHistory },
   resolveDriver: kind => kind === 'codex' ? codexDriver : driver,
 })
-let harness = await startHarness()
+let harness = await startHarness(Number(process.env.HARNESS_DRIVE_PORT ?? 0))
+const port = harness.server.port
+if (!port) throw new Error('The browser fixture did not bind a TCP port.')
 const baseUrl = `http://localhost:${port}`
 // Compile the fixture's template before starting the browser's network drive.
 // The performance drive measures cold rendering separately.
 const warmup = await harness.server.fetch(new Request(baseUrl))
 if (!warmup.ok) throw new Error(`Could not render the browser fixture: HTTP ${warmup.status}`)
 await warmup.body?.cancel()
-const screenshotDir = process.env.HARNESS_SCREENSHOT_DIR
-if (screenshotDir) mkdirSync(screenshotDir, { recursive: true })
-
-const browserName = process.env.HARNESS_BROWSER === 'webkit' ? 'webkit' : 'chromium'
-const colorScheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
-const reducedMotion = process.env.HARNESS_REDUCED_MOTION === 'reduce' ? 'reduce' : 'no-preference'
 const browser = browserName === 'webkit'
   ? await webkit.launch()
   : await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM, headless: true })
+browserVersion = browser.version()
 const browserContext = await browser.newContext({ colorScheme, reducedMotion })
 const page = await browserContext.newPage()
-const captures: Array<{ name: string, width: number, height: number }> = []
 
 async function capture(name: string, target = page): Promise<void> {
   if (!screenshotDir) return
@@ -970,12 +1007,152 @@ check('a manual refresh reloads in-place edits and keeps the file expanded', tru
 writeFileSync(join(dir, 'notes.txt'), 'hello from the drive\n')
 const reviewComparison = changesPane.getByRole('combobox', { name: 'Git comparison' })
 await reviewComparison.selectOption('turn')
-await changesPane.getByRole('status').getByText('No changes in turn 1.', { exact: true }).waitFor()
+const recordedTurnStatus = changesPane.getByRole('status')
+await recordedTurnStatus.getByText('No changes in turn 1 with whitespace hidden.', { exact: true }).waitFor()
+const turnWhitespace = changesPane.getByRole('button', { name: 'Hide whitespace changes' })
+await turnWhitespace.click()
+await recordedTurnStatus.getByText('No changes in turn 1.', { exact: true }).waitFor()
+await turnWhitespace.click()
+await recordedTurnStatus.getByText('No changes in turn 1 with whitespace hidden.', { exact: true }).waitFor()
 check('recorded turn review excludes a file edit made after completion', await changedNotes.isHidden())
 check('the comparison picker has a full touch target at phone width', (await reviewComparison.boundingBox())!.height >= 44)
 await capture('changes-recorded-turn-phone')
 await reviewComparison.selectOption('session')
 await changedNotes.getByText('hello from the drive', { exact: true }).waitFor()
+const testPath = 'notes.test.ts'
+const fixtureFolder = 'review-fixture'
+const fixtureNestedPath = fixtureFolder + '/docs/readme.md'
+const fixtureTestFiles = [testPath, 'MockClock.ts', 'schema.generated.spec.ts', 'Latest.java', fixtureNestedPath]
+mkdirSync(join(dir, fixtureFolder, 'docs'), { recursive: true })
+for (const name of fixtureTestFiles) writeFileSync(join(dir, name), 'Fixture change\n')
+try {
+  await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
+  const hideTests = changesPane.getByRole('button', { name: 'Hide test files', exact: true })
+  await hideTests.waitFor()
+  const testFile = changesPane.locator('[data-diff-file="notes.test.ts"]')
+  const mockFile = changesPane.locator('[data-diff-file="MockClock.ts"]')
+  check('the filter starts off and test and mock files are visible', await hideTests.getAttribute('aria-pressed') === 'false'
+    && await testFile.isVisible() && await mockFile.isVisible())
+  await hideTests.click()
+  await changesPane.getByText('2 test files hidden', { exact: true }).waitFor()
+  check('hiding tests keeps code, generated output, and the comparison totals', await testFile.isHidden() && await mockFile.isHidden()
+    && await changesPane.locator('[data-diff-file="schema.generated.spec.ts"]').isVisible()
+    && await changesPane.locator('[data-diff-file="Latest.java"]').isVisible()
+    && await changesPane.locator('[data-diff-raw]').isHidden()
+    && await changesPane.getByText('6 changed files since this session started', { exact: true }).isVisible())
+  check('the test filter has a touch target and does not overflow the phone layout', (await hideTests.boundingBox())!.height >= 44
+    && await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
+  await capture('changes-hide-tests-phone')
+  await changesPane.getByRole('button', { name: 'Show file tree', exact: true }).click()
+  const fileTree = changesPane.getByRole('navigation', { name: 'Changed files', exact: true })
+  const compactFolder = fileTree.getByRole('treeitem', { name: fixtureFolder + '/docs', exact: true })
+  await compactFolder.waitFor()
+  check('folder chains use one row and the count excludes hidden tests',
+    await compactFolder.innerText() === fixtureFolder + '/docs' && await fileTree.locator('[data-diff-tree-count]').innerText() === '4')
+  const nestedEntry = fileTree.getByRole('treeitem', { name: fixtureNestedPath, exact: true })
+  await fileTree.getByRole('button', { name: 'Collapse all folders', exact: true }).press('Enter')
+  await nestedEntry.waitFor({ state: 'hidden' })
+  await fileTree.getByRole('button', { name: 'Expand all folders', exact: true }).press('Enter')
+  await nestedEntry.waitFor()
+  await compactFolder.press('ArrowLeft')
+  await nestedEntry.waitFor({ state: 'hidden' })
+  await page.keyboard.press('ArrowRight')
+  await nestedEntry.waitFor()
+  check('Right expands a collapsed folder without moving its keyboard focus',
+    await compactFolder.evaluate(folder => folder.ownerDocument.activeElement === folder))
+  await page.keyboard.press('ArrowRight')
+  check('Right enters the expanded folder and exposes the compact child level',
+    await nestedEntry.getAttribute('aria-level') === '2' && await nestedEntry.getAttribute('aria-posinset') === '1'
+    && await nestedEntry.evaluate(file => file.ownerDocument.activeElement === file))
+  await page.keyboard.press('ArrowLeft')
+  check('Left returns to the compact folder without changing the selected patch',
+    await compactFolder.evaluate(folder => folder.ownerDocument.activeElement === folder)
+    && await fileTree.getByRole('treeitem', { selected: true }).count() === 0)
+  await page.keyboard.press('Tab')
+  check('the file tree exposes one Tab stop while arrow keys navigate its rows',
+    await fileTree.locator('[role="treeitem"][tabindex="0"]').count() === 1
+    && await fileTree.getByRole('tree').evaluate(tree => !tree.contains(tree.ownerDocument.activeElement)))
+  const treeNotes = fileTree.getByRole('treeitem', { name: 'notes.txt', exact: true })
+  await treeNotes.press('Enter')
+  await page.waitForFunction(() => document.activeElement?.matches('[data-diff-file="notes.txt"] [data-diff-file-toggle]'))
+  check('the phone file tree obeys the filter and focuses its patch',
+    await fileTree.getByRole('treeitem', { name: testPath, exact: true }).isHidden())
+  await capture('changes-file-tree-phone')
+  for (let index = 0; index < 12; index++)
+    writeFileSync(join(dir, fixtureFolder, 'docs', 'entry-' + index + '.txt'), 'Extended file tree fixture\n')
+  await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
+  await fileTree.getByRole('treeitem', { name: fixtureFolder + '/docs/entry-9.txt', exact: true }).waitFor()
+  await compactFolder.click()
+  await nestedEntry.waitFor({ state: 'hidden' })
+  const nestedLink = new URLSearchParams({ file: fixtureNestedPath, side: 'after', line: '1', mode: 'session', ignoreWhitespace: '1' })
+  const statusRoute = '**/diff/status'
+  const releaseStatus = Promise.withResolvers<void>()
+  await page.route(statusRoute, async (route) => {
+    await releaseStatus.promise
+    await route.continue()
+  })
+  const linkedLine = changesPane.getByRole('region', { name: 'Patch for ' + fixtureNestedPath })
+    .getByRole('button', { name: 'After line 1', pressed: true })
+  const repositoryStatus = changesPane.getByRole('region', { name: 'Repository status' })
+  try {
+    await page.goto(page.url().split('#')[0] + '#diff?' + nestedLink)
+    await linkedLine.waitFor()
+    await repositoryStatus.waitFor({ state: 'hidden' })
+  }
+  finally {
+    releaseStatus.resolve()
+    await page.unroute(statusRoute)
+  }
+  await repositoryStatus.waitFor()
+  await page.waitForFunction(() => {
+    const line = document.querySelector('[data-diff-line-number][aria-pressed="true"]:not([hidden])')
+    if (!line || document.activeElement !== line) return false
+    const body = line.closest('[data-diff-body]')!.getBoundingClientRect()
+    const bounds = line.getBoundingClientRect()
+    return bounds.top >= body.top - 1 && bounds.bottom <= body.bottom + 1
+  })
+  check('a diff link opens the compact folder and scrolls its selected row below the sticky tree header',
+    await compactFolder.getAttribute('aria-expanded') === 'true'
+    && await nestedEntry.getAttribute('aria-selected') === 'true'
+    && await nestedEntry.evaluate(row => {
+      const tree = row.closest('[data-diff-tree]')!
+      const header = tree.querySelector('[data-diff-tree-header]')!.getBoundingClientRect()
+      const bounds = row.getBoundingClientRect()
+      return tree.scrollTop > 0 && bounds.top >= header.bottom - 1 && bounds.bottom <= tree.getBoundingClientRect().bottom + 1
+    }))
+  check('the focused patch line stays visible when repository status arrives',
+    await linkedLine.evaluate(line => line.ownerDocument.activeElement === line))
+  await capture('changes-file-tree-linked-phone')
+  await page.evaluate(() => history.replaceState(history.state, '', location.pathname + location.search))
+  await changesPane.getByRole('button', { name: 'Hide file tree', exact: true }).click()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await capture('changes-hide-tests-desktop')
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  const testLinkPage = await browserContext.newPage()
+  await testLinkPage.setViewportSize({ width: 390, height: 844 })
+  try {
+    const hash = new URLSearchParams({ file: testPath, side: 'after', line: '1', mode: 'session', ignoreWhitespace: '1' })
+    await testLinkPage.goto(page.url().split('#')[0] + '#diff?' + hash)
+    const linkedTests = testLinkPage.getByRole('button', { name: 'Hide test files', pressed: true })
+    await linkedTests.waitFor()
+    await testLinkPage.getByRole('region', { name: 'Patch for notes.test.ts' }).getByRole('button', { name: 'After line 1', pressed: true }).waitFor()
+    check('a fresh page keeps the test file named by the link visible without showing other tests',
+      await testLinkPage.locator('[data-diff-file="notes.test.ts"]').isVisible()
+      && await testLinkPage.locator('[data-diff-file="MockClock.ts"]').isHidden()
+      && await testLinkPage.getByText('1 test file hidden', { exact: true }).isVisible())
+    await capture('changes-linked-test-phone', testLinkPage)
+  }
+  finally { await testLinkPage.close() }
+  await hideTests.click()
+  await testFile.waitFor()
+  check('clearing the filter restores both test entries', await mockFile.isVisible())
+}
+finally {
+  for (const name of fixtureTestFiles) rmSync(join(dir, name))
+  rmSync(join(dir, fixtureFolder), { recursive: true })
+  await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
+}
 const closeChanges = page.getByRole('button', { name: 'Close changes' })
 await closeChanges.waitFor()
 check('phone Changes owns the workspace while the patch stays visible', await page.locator('[data-diff-patch]').isVisible()
@@ -1463,8 +1640,22 @@ if (screenshotDir) {
 await page.setViewportSize({ width: 1280, height: 720 })
 await secondTerminalTab.click()
 await waitForTerminalLine('second-73')
+const clearTerminalAction = terminalActions.getByRole('menuitem', { name: 'Clear terminal output', exact: true })
 await terminalActionsToggle.click()
-await terminalActions.getByRole('menuitem', { name: 'Clear terminal output', exact: true }).press('Enter')
+await clearTerminalAction.waitFor()
+await page.keyboard.press('Escape')
+await clearTerminalAction.waitFor({ state: 'hidden' })
+// Exercise an explicit keyboard focus move before the menu's deferred default.
+await terminalActionsToggle.evaluate(trigger => {
+  const button = trigger as HTMLButtonElement
+  button.click()
+  const menu = trigger.ownerDocument.getElementById('harness-terminal-actions')!
+  menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+})
+await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+check('opening the terminal menu keeps an immediate keyboard move to Clear', await clearTerminalAction.evaluate(item =>
+  item.ownerDocument.activeElement === item))
+await page.keyboard.press('Enter')
 await terminalScreen.filter({ hasText: 'second-73' }).waitFor({ state: 'hidden' })
 check('keyboard clear returns focus to the same terminal', await terminalHost.evaluate(host => host === host.ownerDocument.activeElement))
 await page.keyboard.type('echo "cleared-$n"')
@@ -3333,8 +3524,23 @@ await followUpClient.routeWebSocket('**/ws', async (route) => {
   route.connectToServer()
   disconnectFollowUpClient = () => route.close({ code: 1001 })
 })
+const uploadReceipts: string[] = []
+await followUpClient.route('**/composer-attachments?**', async (route) => {
+  if (route.request().method() !== 'POST') { await route.continue(); return }
+  if (routeOffline) { await route.abort(); return }
+  // Playwright WebKit's route.fetch() cannot read the File body. Let the
+  // browser deliver it directly there and inject a lost receipt in Chromium.
+  if (browserName === 'webkit' || uploadReceipts.length) { await route.continue(); return }
+  const receipt = await route.fetch()
+  if (receipt.ok()) uploadReceipts.push((await receipt.json()).id)
+  await route.abort()
+})
 const phone = await followUpClient.newPage()
 phone.on('pageerror', e => pageErrors.push(e.message))
+phone.on('response', async (response) => {
+  if (new URL(response.url()).pathname === '/composer-attachments' && response.request().method() === 'POST' && response.ok())
+    uploadReceipts.push((await response.json()).id)
+})
 await phone.goto(page.url())
 await phone.locator('[data-composer][data-session-online="true"]').waitFor()
 const phoneQueue = phone.getByRole('region', { name: 'Queued messages' })
@@ -3342,13 +3548,23 @@ await phoneQueue.getByText('Follow-up fixture: revised task').waitFor()
 routeOffline = true
 await disconnectFollowUpClient()
 await phone.locator('[data-composer][data-session-online="false"]').waitFor()
+const connectionNotice = phone.locator('[data-thread-connection]')
+await connectionNotice.getByText('Host disconnected. Queued messages sync on reconnect.', { exact: true }).waitFor()
+check('the offline phone can retry from the thread', await connectionNotice.getByRole('button', { name: 'Retry connection' }).isEnabled())
 await phone.locator('[data-prompt]').fill('Follow-up fixture: offline task')
+const offlineFile = { name: 'offline-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('P17 offline attachment bytes') }
+await phone.locator('[data-composer-file-input]').setInputFiles(offlineFile)
+await phone.locator('[data-composer-file][data-status="queued"]').waitFor()
+await phone.reload()
+await phone.locator('[data-composer-file][data-status="queued"]').filter({ hasText: offlineFile.name }).waitFor()
+check('the disconnected composer restores its attachment after reload', await phone.locator('[data-prompt]').inputValue() === 'Follow-up fixture: offline task')
 await phone.getByRole('button', { name: 'Queue', exact: true }).click()
 await phoneQueue.getByText('Waiting to sync').waitFor()
 await phone.reload()
 await phoneQueue.getByText('Follow-up fixture: offline task').waitFor()
-check('offline text and host queue survive the browser closing and reopening',
+check('offline text, its attachment, and host queue survive the browser closing and reopening',
   await phoneQueue.getByText('Waiting to sync').isVisible()
+  && await phoneQueue.getByText(offlineFile.name, { exact: true }).isVisible()
   && await phoneQueue.getByText('Follow-up fixture: revised task').isVisible())
 await phone.locator('[data-prompt]').fill('Discard this unsynced message.')
 await phone.getByRole('button', { name: 'Queue', exact: true }).click()
@@ -3357,11 +3573,14 @@ await unsynced.getByRole('button', { name: 'Remove unsynced message' }).click()
 await unsynced.waitFor({ state: 'hidden' })
 if (screenshotDir) {
   await phoneQueue.scrollIntoViewIfNeeded()
-  await phone.screenshot({ path: join(screenshotDir, 'follow-ups-phone-offline.png'), animations: 'disabled' })
+  await capture('follow-ups-phone-offline', phone)
 }
 routeOffline = false
-await phone.evaluate(() => globalThis.dispatchEvent(new Event('online')))
+await connectionNotice.locator('button').evaluate((button: HTMLButtonElement) => button.click())
 await queue.getByText('Follow-up fixture: offline task').waitFor()
+check(browserName === 'chromium' ? 'retries after a lost upload receipt reuse the same attachment' : 'WebKit sends the restored File directly to the host',
+  browserName === 'chromium' ? uploadReceipts.length === 2 && uploadReceipts[0] === uploadReceipts[1] : uploadReceipts.length === 1)
+await connectionNotice.waitFor({ state: 'hidden' })
 await phoneQueue.getByText('Waiting to sync').waitFor({ state: 'hidden' })
 await page.getByRole('button', { name: 'Stop', exact: true }).click()
 await phoneQueue.getByText('Held', { exact: true }).waitFor()
@@ -3375,6 +3594,7 @@ await phoneQueue.waitFor({ state: 'hidden' })
 await phone.locator('[data-session-state][data-state="idle"]').waitFor({ state: 'attached' })
 check('explicit resume drains the edited order once, including the offline message',
   JSON.stringify(followUpDelivery) === JSON.stringify(['Follow-up fixture: revised task', 'Follow-up fixture: first task', 'Follow-up fixture: offline task']))
+check('the resumed provider receives the exact offline attachment bytes', offlineFollowUpAttachment === offlineFile.buffer.toString())
 await followUpClient.close()
 
 fixtureCodexReady = true
@@ -3846,20 +4066,28 @@ check('manual wake and keyboard Undo from the composer restore the original pin'
 
 const previousPin = harness.engine.current.sessions.get(steerSessionId)?.navigation?.pinnedOrder
 await page.setViewportSize({ width: 390, height: 844 })
+const undoPrompt = page.locator('[data-prompt]')
+const pinnedUndoRow = page.locator(`[data-section-id^="pinned-"] [data-item-id="${steerSessionId}"]`)
+await pinnedUndoRow.waitFor({ state: 'attached' })
+await undoPrompt.evaluate(element => element.setAttribute('data-undo-drive-composer', ''))
 await threadActionsTrigger.click()
 await threadActions.getByRole('button', { name: 'Unpin thread', exact: true }).click()
 const compactUndo = page.locator('[data-compact-thread-undo] [data-thread-undo]')
 await compactUndo.getByText('Thread unpinned').waitFor()
+await pinnedUndoRow.waitFor({ state: 'detached' })
 check('the action menu releases the phone Undo control as soon as it appears', !await threadActions.isVisible())
 await capture('thread-undo-phone')
-const undoPrompt = page.locator('[data-prompt]')
 await undoPrompt.press('x')
+check('the original composer receives text after unpinning', await undoPrompt.inputValue() === 'x'
+  && await undoPrompt.evaluate(element => element.hasAttribute('data-undo-drive-composer') && element === document.activeElement))
 await pressChord(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
 check('typing hands the shortcut back to the editor while the thread Undo button stays available',
   !await undoPrompt.inputValue() && await compactUndo.isVisible())
 await compactUndo.getByRole('button', { name: 'Undo', exact: true }).click()
 await compactUndo.waitFor({ state: 'hidden' })
+await pinnedUndoRow.waitFor({ state: 'attached' })
 check('phone Undo restores the exact pin position', harness.engine.current.sessions.get(steerSessionId)?.navigation?.pinnedOrder === previousPin)
+check('unpin and Undo preserve the current composer element', await undoPrompt.getAttribute('data-undo-drive-composer') === '')
 await page.setViewportSize({ width: 1280, height: 800 })
 
 await threadActionsTrigger.click()
@@ -4634,10 +4862,11 @@ await page.reload()
 await freshBoundary.waitFor()
 check('the New session boundary survives reload', await freshBoundary.count() === 1)
 
+await freshComposer.waitFor()
 await freshPromptBox.fill('Fresh session fixture: hold the current turn')
 // First send after the reload above, so the composer has to be wired to the
 // socket before Enter counts. A webkit light run on main timed out here.
-await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
+await freshComposer.locator('[data-send]:enabled').waitFor()
 await freshPromptBox.press('Enter')
 await page.getByText('Fixture answer for hold the current turn', { exact: true }).waitFor()
 await freshPromptBox.fill('/clear')
@@ -4786,17 +5015,38 @@ try {
     await address.fill(loopback)
     await address.press('Enter')
     await pane.frameLocator('iframe:not([hidden])').getByRole('heading', { name: 'Local development preview' }).waitFor()
-    await pane.getByRole('button', { name: 'Record preview', exact: true }).click()
-    const stopRecording = pane.getByRole('button', { name: 'Stop preview recording', exact: true })
-    await stopRecording.waitFor()
-    await capture('workspace-browser-recording', recordingPage)
-    await recordingPage.waitForFunction(() => Number(document.documentElement.dataset.recordingFixtureFrames) >= 4)
-    const upload = recordingPage.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/composer-attachments?'))
-    await stopRecording.click()
-    check('a browser recording uploads as a draft attachment', (await upload).ok())
-    const removeClip = recordingPage.getByRole('button', { name: /Remove browser-preview\.(mp4|webm)/ })
-    await removeClip.waitFor()
-    await removeClip.click()
+    const recordingSupport = await recordingPage.evaluate((types) => {
+      const canvasStream = typeof HTMLCanvasElement.prototype.captureStream === 'function'
+      const recorder = typeof MediaRecorder === 'function' && typeof MediaRecorder.isTypeSupported === 'function'
+      return { canvasStream, recorder, formats: recorder ? types.filter(type => MediaRecorder.isTypeSupported(type)) : [] }
+    }, PREVIEW_RECORDING_MIME_TYPES)
+    console.log('Preview recording capabilities:', JSON.stringify(recordingSupport))
+    const recordPreview = pane.getByRole('button', { name: 'Record preview', exact: true })
+    if (recordingSupport.canvasStream && recordingSupport.formats.length) {
+      await recordPreview.click()
+      const stopRecording = pane.getByRole('button', { name: 'Stop preview recording', exact: true })
+      await stopRecording.waitFor()
+      await capture('workspace-browser-recording', recordingPage)
+      await recordingPage.waitForFunction(() => Number(document.documentElement.dataset.recordingFixtureFrames) >= 4)
+      const upload = recordingPage.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/composer-attachments?'))
+      await stopRecording.click()
+      check('a browser recording uploads as a draft attachment', (await upload).ok())
+      const removeClip = recordingPage.getByRole('button', { name: /Remove browser-preview\.(mp4|webm)/ })
+      await removeClip.waitFor()
+      await removeClip.click()
+    }
+    else {
+      if (browserName === 'chromium') throw new Error('The Chromium preview recording fixture requires a working encoder.')
+      await recordPreview.waitFor({ state: 'hidden' })
+      const stillCapture = pane.getByRole('button', { name: 'Attach preview capture', exact: true })
+      const stillUpload = recordingPage.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/composer-attachments?'))
+      await stillCapture.click({ modifiers: ['Shift'] })
+      const removeStill = recordingPage.getByRole('button', { name: 'Remove browser-preview.png', exact: true })
+      await removeStill.waitFor()
+      check('a client without a preview encoder can still attach a screenshot', (await stillUpload).ok())
+      await capture('workspace-browser-recording-unavailable', recordingPage)
+      await removeStill.click()
+    }
     await pane.getByRole('button', { name: 'Annotate preview', exact: true }).click()
     const annotation = recordingPage.getByRole('dialog', { name: 'Annotate preview', exact: true })
     const annotationImage = annotation.getByRole('img', { name: 'Preview image to annotate' })
@@ -4845,6 +5095,40 @@ try {
   await activeFrame.getByRole('button', { name: 'Update' }).click()
   await activeFrame.getByRole('button', { name: 'Updated' }).waitFor()
   check('a live local app can run its own frontend modules in the Browser pane', true)
+  const floatPreview = browserPane.getByRole('button', { name: 'Float browser preview' })
+  await floatPreview.click()
+  const floating = page.getByRole('region', { name: 'Floating browser preview', exact: true })
+  const moveFloat = floating.getByRole('button', { name: /^Move floating preview/ })
+  await moveFloat.waitFor()
+  check('standalone web clients keep the in-app floating preview without Craft window controls',
+    await floating.getByRole('button', { name: 'Open separate preview window' }).count() === 0)
+  const originalFloat = await floating.boundingBox()
+  await moveFloat.press('Shift+ArrowLeft')
+  const keyboardFloat = await floating.boundingBox()
+  check('floating a preview preserves its live page and moves it with the keyboard',
+    Boolean(originalFloat && keyboardFloat && originalFloat.x - keyboardFloat.x === 48)
+    && await floating.frameLocator('iframe:not([hidden])').getByRole('button', { name: 'Updated' }).isVisible())
+  const floatHandleBox = await moveFloat.boundingBox()
+  if (!floatHandleBox) throw new Error('The floating preview move handle is unavailable.')
+  await page.mouse.move(floatHandleBox.x + floatHandleBox.width / 2, floatHandleBox.y + floatHandleBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(1, 85, { steps: 6 })
+  await page.mouse.up()
+  const draggedFloat = await floating.boundingBox()
+  check('pointer movement keeps the floating preview inside the workspace', Boolean(draggedFloat && draggedFloat.x >= 12 && draggedFloat.y >= 60))
+  await capture('workspace-browser-floating')
+  await floating.getByRole('button', { name: 'Open in panel' }).click()
+  await floatPreview.waitFor()
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Float browser preview')
+  check('docking preserves the same live page and returns focus to the float control',
+    await activeFrame.getByRole('button', { name: 'Updated' }).isVisible()
+    && await floatPreview.evaluate(button => document.activeElement === button))
+  await floatPreview.click()
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await browserPane.waitFor()
+  check('narrowing a floating preview docks it without reloading the live page',
+    await activeFrame.getByRole('button', { name: 'Updated' }).isVisible())
+  await page.setViewportSize({ width: 1440, height: 900 })
   const devicePreview = browserPane.getByRole('button', { name: 'Device preview', exact: true })
   await devicePreview.click()
   await browserPane.getByRole('combobox', { name: 'Device preset' }).selectOption('iphone-12-pro')
@@ -5106,6 +5390,23 @@ try {
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Reload preview')
   check('opening a discovered server loads it and leaves focus in the browser toolbar', true)
   await page.setViewportSize({ width: 1440, height: 900 })
+  if (process.env.HARNESS_PREVIEW_CHROMIUM) {
+    const direct = browserPane.locator('iframe[data-preview-frame]:not([hidden])')
+    await direct.evaluate(frame => { (frame as HTMLElement).dataset.previewDrive = 'original' })
+    await browserPane.getByRole('button', { name: 'Render on host' }).click()
+    await browserPane.getByRole('status').filter({ hasText: 'Host preview · read-only' }).waitFor()
+    await capture('workspace-browser-host-render')
+    await browserPane.getByRole('button', { name: 'Float browser preview' }).click()
+    const floatedHost = page.getByRole('region', { name: 'Floating browser preview', exact: true })
+    check('the floating preview retains its host-rendered canvas',
+      await floatedHost.getByRole('img', { name: 'Live page rendered on the host' }).isVisible())
+    await capture('workspace-browser-host-floating')
+    await floatedHost.getByRole('button', { name: 'Open in panel' }).click()
+    await browserPane.getByRole('button', { name: 'Direct preview' }).click()
+    await activeFrame.getByRole('heading', { name: 'Terminal development server' }).waitFor()
+    check('returning from host rendering restores the original direct preview',
+      await direct.getAttribute('data-preview-drive') === 'original')
+  }
   await newPreview.click()
   await ownedCard.waitFor()
   await terminalHost.focus()
@@ -5125,7 +5426,9 @@ try {
   })
   const providerPath = `/s/${providerSession}`
   await page.goto(new URL(providerPath, baseUrl).href)
-  const providerComposer = page.getByRole('textbox', { name: 'Message', exact: true })
+  // The textarea is visible before the session socket accepts a submit.
+  const providerComposer = page.locator('[data-composer][data-session-online="true"]')
+    .getByRole('textbox', { name: 'Message', exact: true })
   await providerComposer.fill(providerPreviewPrompt)
   await providerComposer.press('Enter')
   await page.getByText('Started the development server.', { exact: true }).waitFor()
@@ -5279,7 +5582,7 @@ check('visible Changes checks an unchanged Git revision without rebuilding its p
 await terminalHost.focus()
 await page.keyboard.type('git add ledger.txt && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm Signed-ledger')
 await page.keyboard.press('Enter')
-await ledgerChanges.getByText('No uncommitted changes.', { exact: true }).waitFor()
+await ledgerChanges.getByText('No uncommitted changes with whitespace hidden.', { exact: true }).waitFor()
 await ledgerPanel.getByRole('region', { name: 'Repository status' }).getByText('Clean working tree', { exact: true }).waitFor()
 check('a terminal Git commit automatically updates the open Changes totals',
   await page.locator('[data-diff-file]').count() === 0
@@ -5350,7 +5653,7 @@ await page.keyboard.type('export HARNESS_RESTART_VALUE=42; printf "saved-%d\\n" 
 await page.keyboard.press('Enter')
 await waitForTerminalLine('saved-42')
 harness.stop()
-harness = await startHarness()
+harness = await startHarness(port)
 await waitForTerminalLine('[Host restarted. Previous output restored.]')
 await waitForTerminalLine('saved-42')
 await terminalHost.focus()
@@ -6385,7 +6688,7 @@ harness.stop()
   using aged = new Database(databasePath)
   aged.query("UPDATE events SET created_at = datetime('now', '-8 days') WHERE session_id IN (?, ?)").run(staleThread, retainedThread)
 }
-harness = await startHarness()
+harness = await startHarness(port)
 await page.setViewportSize({ width: 1440, height: 900 })
 await page.goto(`${baseUrl}/settings/threads`)
 await autoSettleSwitch.uncheck()
@@ -9277,21 +9580,6 @@ await browser.close()
 harness.stop()
 
 const failed = checks.filter(([, ok]) => !ok)
-if (screenshotDir) {
-  writeFileSync(join(screenshotDir, 'manifest.json'), JSON.stringify({
-    fixture: 'project-onboarding-and-thread',
-    evidence: 'browser fixture',
-    revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-    workingTreeModified: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '',
-    platform: process.platform,
-    osRelease: release(),
-    browser: browserName,
-    browserVersion: browser.version(),
-    colorScheme,
-    reducedMotion,
-    captures,
-    checks: checks.map(([name, passed]) => ({ name, passed })),
-  }, null, 2) + '\n')
-}
+completed = true
 console.log(failed.length === 0 ? 'PAGE DRIVE: PASS' : `PAGE DRIVE: FAIL (${failed.length})`)
 process.exit(failed.length === 0 ? 0 : 1)

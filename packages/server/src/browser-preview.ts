@@ -126,6 +126,71 @@ export interface PreviewServerSnapshot {
   servers: PreviewServer[]
 }
 
+export interface DesktopPreviewForwards {
+  status: 'ready' | 'unavailable'
+  ports: { port: number, label: string, url: string | null }[]
+}
+
+function nativeDesktopPreviewRelay() {
+  const host = globalThis as typeof globalThis & {
+    webkit?: { messageHandlers?: { craftExternalCookieRelay?: {
+      postMessage: (request: { method: string, sessionId: number, port?: number }) => Promise<{ status: number, body: string }>
+    } } }
+  }
+  return host.webkit?.messageHandlers?.craftExternalCookieRelay
+}
+
+export function desktopPreviewAvailable(origin: string): boolean {
+  return origin.startsWith('http://127.0.0.1:') || (origin.startsWith('https://') && Boolean(nativeDesktopPreviewRelay()))
+}
+
+export async function desktopPreviewRequest(
+  sessionId: number,
+  method: 'GET' | 'POST' | 'DELETE',
+  port?: number,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const relay = nativeDesktopPreviewRelay()
+  if (relay && globalThis.location?.protocol === 'https:') {
+    signal?.throwIfAborted()
+    const result = await relay.postMessage({ method, sessionId, ...(port === undefined ? {} : { port }) })
+    signal?.throwIfAborted()
+    return new Response(result.status === 204 ? null : result.body, { status: result.status })
+  }
+  const query = new URLSearchParams({ session: String(sessionId) })
+  if (port !== undefined) query.set('port', String(port))
+  return await fetch('/__harness/preview-forwards?' + query, {
+    method,
+    cache: 'no-store',
+    headers: { 'x-harness-desktop-preview': '1' },
+    signal,
+  })
+}
+
+export function watchDesktopPreviewForwards(sessionId: number, changed: (snapshot: DesktopPreviewForwards) => void): () => void {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let available = false
+  async function refresh() {
+    let snapshot: DesktopPreviewForwards = { status: 'unavailable', ports: [] }
+    try {
+      const result = await desktopPreviewRequest(sessionId, 'GET', undefined, controller.signal)
+      if (result.ok) snapshot = await result.json() as DesktopPreviewForwards
+      else if (!available) return
+    }
+    catch { if (!available) return }
+    if (controller.signal.aborted) return
+    available = true
+    changed(snapshot)
+    timer = setTimeout(() => void refresh(), 3000)
+  }
+  void refresh()
+  return () => {
+    controller.abort()
+    clearTimeout(timer)
+  }
+}
+
 export const MAX_PREVIEW_TABS = 12
 const MAX_HISTORY = 30
 
@@ -203,7 +268,7 @@ export function navigatePreviewTab(tab: PreviewTab, url: string): PreviewTab {
   return { ...tab, history, index: history.length - 1 }
 }
 
-interface PreviewCaptureRectangle {
+export interface PreviewCaptureRectangle {
   x: number
   y: number
   width: number
@@ -239,12 +304,12 @@ export function normalizePreviewElement(value: unknown): (PreviewCaptureRectangl
   return { x, y, width: Math.min(width, 1 - x), height: Math.min(height, 1 - y), label: tag + selector }
 }
 
-export async function captureBrowserPreview(
+export async function captureBrowserPreviewImage(
   pane: HTMLElement,
   tabId: number,
   capture: (rect: PreviewCaptureRectangle) => Promise<string>,
   requireUnobstructed = false,
-): Promise<File> {
+): Promise<string> {
   const frame = pane.querySelector<HTMLIFrameElement>(`iframe[data-preview-frame="${tabId}"]`)
   const viewport = pane.ownerDocument.defaultView
   const region = frame && !frame.hidden && viewport
@@ -252,8 +317,11 @@ export async function captureBrowserPreview(
     : null
   if (!region || !frame || !viewport) throw new Error('Open a visible preview before taking a capture.')
   const assertVisible = () => {
+    const current = previewCaptureRectangle(frame.getBoundingClientRect(), viewport.innerWidth, viewport.innerHeight)
+    const moved = !current || current.x !== region.x || current.y !== region.y
+      || current.width !== region.width || current.height !== region.height
     const points = [[0.02, 0.02], [0.98, 0.02], [0.5, 0.5], [0.02, 0.98], [0.98, 0.98]] as const
-    const covered = points.some(([x, y]) => pane.ownerDocument.elementFromPoint(
+    const covered = moved || frame.hidden || pane.ownerDocument.querySelector('dialog[open]') || points.some(([x, y]) => pane.ownerDocument.elementFromPoint(
       (region.x + region.width * x) * viewport.innerWidth,
       (region.y + region.height * y) * viewport.innerHeight,
     ) !== frame)
@@ -262,8 +330,18 @@ export async function captureBrowserPreview(
   if (requireUnobstructed) assertVisible()
   const png = await capture(region)
   if (requireUnobstructed) assertVisible()
-  if (typeof png !== 'string' || !png.startsWith('data:image/png;base64,'))
+  if (typeof png !== 'string' || !/^data:image\/png;base64,[\da-z+/]+={0,2}$/iu.test(png))
     throw new Error('Craft did not return a preview image.')
+  return png
+}
+
+export async function captureBrowserPreview(
+  pane: HTMLElement,
+  tabId: number,
+  capture: (rect: PreviewCaptureRectangle) => Promise<string>,
+  requireUnobstructed = false,
+): Promise<File> {
+  const png = await captureBrowserPreviewImage(pane, tabId, capture, requireUnobstructed)
   const blob = await (await fetch(png)).blob()
   return new File([blob], 'browser-preview.png', { type: 'image/png' })
 }
@@ -343,6 +421,11 @@ export async function annotateBrowserPreview(
   return previewPngFile(canvas, 'preview-annotation.png')
 }
 
+export async function captureHostPreview(canvas: HTMLCanvasElement): Promise<File> {
+  if (canvas.hidden || !canvas.width || !canvas.height) throw new Error('Open a visible host preview before taking a capture.')
+  return previewPngFile(canvas, 'browser-preview.png')
+}
+
 async function previewPngFile(canvas: HTMLCanvasElement, name: string): Promise<File> {
   const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
   if (!blob) throw new Error('The preview image could not be encoded.')
@@ -366,14 +449,15 @@ export function reloadPreviewFrame(pane: HTMLElement | null, id: number): void {
   if (frame) frame.src = frame.src
 }
 
-export function watchPreviewServers(sessionId: number, changed: (snapshot: PreviewServerSnapshot) => void): () => void {
+export function watchPreviewServers(sessionId: number, changed: (snapshot: PreviewServerSnapshot) => void, onHost = false): () => void {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let previous = ''
+  const endpoint = `/s/${sessionId}/${onHost ? 'preview-browser?servers=1' : 'preview-servers'}`
   async function refresh() {
     let snapshot: PreviewServerSnapshot = { status: 'unavailable', servers: [] }
     try {
-      const response = await fetch(`/s/${sessionId}/preview-servers`, { cache: 'no-store', signal: controller.signal })
+      const response = await fetch(endpoint, { cache: 'no-store', signal: controller.signal })
       if (response.ok) snapshot = await response.json() as PreviewServerSnapshot
     }
     catch { /* A closed pane aborts its request. Network failures can recover on the next refresh. */ }
