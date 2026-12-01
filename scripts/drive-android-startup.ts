@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createAndroidEmulator } from 'craft-native/android'
+import type { ProviderEvent } from '../packages/drivers/src/types'
 import { serve } from '../packages/server/src/index'
 
 const apkArgument = process.argv[2]
@@ -33,7 +34,38 @@ const database = join(root, 'harness.sqlite')
   db.exec('CREATE TABLE command_receipts (id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, seqs TEXT, at INTEGER, created_at TEXT, updated_at TEXT, uuid TEXT NOT NULL)')
 }
 
-const host = await serve({ port: 0, databasePath: database })
+const draft = 'Android native draft'
+const requestId = 'android-fixture-approval'
+const tool = 'Read Android fixture'
+const reply = 'The Android fixture turn completed.'
+const approval = Promise.withResolvers<boolean>()
+const prompts: string[] = []
+const decisions: Array<{ id: string, allowed: boolean }> = []
+const host = await serve({
+  port: 0,
+  databasePath: database,
+  resolveDriver: kind => kind === 'claude' ? {
+    kind,
+    async probe() { return { status: 'ready' } },
+    async create() {
+      return {
+        async *startTurn({ text }): AsyncIterable<ProviderEvent> {
+          prompts.push(text)
+          yield { type: 'approval-request', requestId, toolName: tool, args: { file_path: 'fixture.txt' } }
+          if (await approval.promise)
+            yield { type: 'assistant-delta', text: reply }
+          yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
+        },
+        async respondApproval(id, allowed) {
+          decisions.push({ id, allowed })
+          approval.resolve(allowed)
+        },
+        async interrupt() { approval.resolve(false) },
+        async stop() { approval.resolve(false) },
+      }
+    },
+  } : null,
+})
 const abort = new AbortController()
 function stop() { abort.abort() }
 process.once('SIGTERM', stop)
@@ -86,24 +118,49 @@ try {
       }
     }
     const editor = (tree: string) => tree.match(/<node\b[^>]*\bclass="android\.widget\.EditText"[^>]*>/u)?.[0]
+    const button = (tree: string, label: string) => [...tree.matchAll(/<node\b[^>]*\bclass="android\.widget\.Button"[^>]*>/gu)]
+      .map(([node]) => node)
+      .find(node => node.includes('text="' + label + '"') && node.includes('enabled="true"'))
+    const tap = (node: string | undefined, label: string) => {
+      const bounds = node?.match(/\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u)
+      assert.ok(bounds, label + ' must expose its tap bounds to Android accessibility.')
+      const left = Number(bounds[1])
+      const top = Number(bounds[2])
+      const right = Number(bounds[3])
+      const bottom = Number(bounds[4])
+      assert.ok(right > left && bottom > top, label + ' must be visible.')
+      adb('shell', 'input', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)))
+    }
     const tree = await recordedState('android-startup', tree =>
       tree.includes('Android smoke fixture') && tree.includes('New thread') && editor(tree) !== undefined)
     console.log('PASS installed Android APK opened the Harness fixture workspace.')
 
-    const bounds = editor(tree)?.match(/\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u)
-    assert.ok(bounds, 'The composer must expose its tap bounds to Android accessibility.')
-    const [, left, top, right, bottom] = bounds.map(Number)
-    adb('shell', 'input', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)))
+    tap(editor(tree), 'Composer')
     const keyboardVisible = () => /\bmInputShown=true\b/u.test(adb('shell', 'dumpsys', 'input_method').toString())
     await recordedState('android-composer-focused', tree => editor(tree)?.includes('focused="true"') === true && keyboardVisible())
 
-    const draft = 'Android native draft'
     const hasDraft = (tree: string) => editor(tree)?.includes('text="' + draft + '"') === true
     adb('shell', 'input', 'text', draft.replaceAll(' ', '%s'))
-    await recordedState('android-composer-keyboard-open', tree => hasDraft(tree) && keyboardVisible())
+    await recordedState('android-composer-keyboard-open', tree => hasDraft(tree) && Boolean(button(tree, 'Send')) && keyboardVisible())
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
-    await recordedState('android-composer-keyboard-closed', tree => hasDraft(tree) && !keyboardVisible())
+    const compose = await recordedState('android-composer-keyboard-closed', tree =>
+      hasDraft(tree) && Boolean(button(tree, 'Send')) && !keyboardVisible())
     console.log('PASS the software keyboard opened and Android Back preserved the draft.')
+
+    tap(button(compose, 'Send'), 'Send')
+    const pending = await recordedState('android-turn-approval', tree => tree.includes(tool) && Boolean(button(tree, 'Allow')))
+    assert.deepEqual(prompts, [draft])
+    assert.deepEqual(decisions, [])
+    tap(button(pending, 'Allow'), 'Allow')
+    await recordedState('android-turn-completed', tree => tree.includes(reply) && !button(tree, 'Allow')
+      && [...host.engine.current.sessions.values()].some(session => session.turns.some(turn => turn.status === 'complete' && turn.response === reply)))
+    assert.equal(host.engine.current.sessions.size, 1)
+    const [session] = host.engine.current.sessions.values()
+    assert.equal(session?.turns.length, 1)
+    assert.equal(session?.turns[0]?.prompt, draft)
+    assert.deepEqual(prompts, [draft])
+    assert.deepEqual(decisions, [{ id: requestId, allowed: true }])
+    console.log('PASS installed Android APK sent one prompt, allowed the fixture request, and rendered the completed reply.')
   }
   finally { await device.dispose() }
 }
