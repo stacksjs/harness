@@ -37,6 +37,41 @@ function check(name: string, ok: boolean): void {
   console.log(`${ok ? '✓' : '✗'} ${name}`)
 }
 
+const browserName = process.env.HARNESS_BROWSER === 'webkit' ? 'webkit' : 'chromium'
+const colorScheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
+const reducedMotion = process.env.HARNESS_REDUCED_MOTION === 'reduce' ? 'reduce' : 'no-preference'
+const screenshotDir = process.env.HARNESS_SCREENSHOT_DIR
+const captures: Array<{ name: string, width: number, height: number }> = []
+let browserVersion: string | null = null
+let completed = false
+
+if (screenshotDir) {
+  mkdirSync(screenshotDir, { recursive: true })
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  const workingTreeModified = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== ''
+  // Use a synchronous exit handler so a timed-out browser action still
+  // publishes the captures and assertions collected before the failure.
+  process.once('exit', (exitCode) => {
+    writeFileSync(join(screenshotDir, 'manifest.json'), JSON.stringify({
+      fixture: 'project-onboarding-and-thread',
+      evidence: 'browser fixture',
+      revision,
+      workingTreeModified,
+      platform: process.platform,
+      osRelease: release(),
+      browser: browserName,
+      browserVersion,
+      colorScheme,
+      reducedMotion,
+      status: completed && exitCode === 0 ? 'passed' : 'failed',
+      completed,
+      exitCode,
+      captures,
+      checks: checks.map(([name, passed]) => ({ name, passed })),
+    }, null, 2) + '\n')
+  })
+}
+
 // Use a stable shell with no user startup files. The provider command exercises
 // terminal input without starting an actual sign-in on the developer's machine.
 const fixtureBin = mkdtempSync(join(tmpdir(), 'harness-page-bin-'))
@@ -563,18 +598,12 @@ const baseUrl = `http://localhost:${port}`
 const warmup = await harness.server.fetch(new Request(baseUrl))
 if (!warmup.ok) throw new Error(`Could not render the browser fixture: HTTP ${warmup.status}`)
 await warmup.body?.cancel()
-const screenshotDir = process.env.HARNESS_SCREENSHOT_DIR
-if (screenshotDir) mkdirSync(screenshotDir, { recursive: true })
-
-const browserName = process.env.HARNESS_BROWSER === 'webkit' ? 'webkit' : 'chromium'
-const colorScheme = process.env.HARNESS_COLOR_SCHEME === 'dark' ? 'dark' : 'light'
-const reducedMotion = process.env.HARNESS_REDUCED_MOTION === 'reduce' ? 'reduce' : 'no-preference'
 const browser = browserName === 'webkit'
   ? await webkit.launch()
   : await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM, headless: true })
+browserVersion = browser.version()
 const browserContext = await browser.newContext({ colorScheme, reducedMotion })
 const page = await browserContext.newPage()
-const captures: Array<{ name: string, width: number, height: number }> = []
 
 async function capture(name: string, target = page): Promise<void> {
   if (!screenshotDir) return
@@ -9310,21 +9339,6 @@ await browser.close()
 harness.stop()
 
 const failed = checks.filter(([, ok]) => !ok)
-if (screenshotDir) {
-  writeFileSync(join(screenshotDir, 'manifest.json'), JSON.stringify({
-    fixture: 'project-onboarding-and-thread',
-    evidence: 'browser fixture',
-    revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-    workingTreeModified: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '',
-    platform: process.platform,
-    osRelease: release(),
-    browser: browserName,
-    browserVersion: browser.version(),
-    colorScheme,
-    reducedMotion,
-    captures,
-    checks: checks.map(([name, passed]) => ({ name, passed })),
-  }, null, 2) + '\n')
-}
+completed = true
 console.log(failed.length === 0 ? 'PAGE DRIVE: PASS' : `PAGE DRIVE: FAIL (${failed.length})`)
 process.exit(failed.length === 0 ? 0 : 1)
