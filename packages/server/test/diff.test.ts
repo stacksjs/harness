@@ -19,14 +19,14 @@ it('classifies test and support paths while keeping generated and production fil
 })
 
 it('keeps directory and file identities distinct in a changed-file tree', () => {
-  const paths = ['old', 'old/item [copy].ts', 'old/nested/back\\slash.ts', 'plain.ts']
+  const paths = ['old', 'old/item [copy].ts', 'old/nested/deep/back\\slash.ts', 'plain.ts']
   const files = paths.map(path => ({ path, status: 'added' as const, insertions: 1, deletions: 0 }))
-  const tree = workspaceDiffTreeRows(files, new Set())
-  expect(tree.map(row => [row.kind, row.path, row.depth])).toEqual([
-    ['directory', 'old', 0], ['directory', 'old/nested', 1], ['file', 'old/nested/back\\slash.ts', 2],
-    ['file', 'old/item [copy].ts', 1], ['file', 'old', 0], ['file', 'plain.ts', 0],
+  const tree = workspaceDiffTreeRows(files)
+  expect(tree.map(row => [row.kind, row.path, row.name, row.depth])).toEqual([
+    ['directory', 'old', 'old', 0], ['directory', 'old/nested/deep', 'nested/deep', 1],
+    ['file', 'old/nested/deep/back\\slash.ts', 'back\\slash.ts', 2],
+    ['file', 'old/item [copy].ts', 'item [copy].ts', 1], ['file', 'old', 'old', 0], ['file', 'plain.ts', 'plain.ts', 0],
   ])
-  expect(workspaceDiffTreeRows(files, new Set(['old'])).map(row => row.path)).toEqual(['old', 'old', 'plain.ts'])
 })
 
 it('attaches review conversations to the matching side and preserves unanchored history', () => {

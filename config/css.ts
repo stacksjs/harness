@@ -1370,6 +1370,13 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
 [data-diff-content] { display: flex; flex: 1; flex-direction: column; min-block-size: 0; min-inline-size: 0; }
 [data-diff-body] { flex: 1; min-block-size: 0; min-inline-size: 0; overflow: auto; }
 [data-diff-tree] { flex: 0 1 auto; max-block-size: min(30vh, 13rem); overflow: auto; border-block-end: 1px solid var(--workspace-line); }
+[data-diff-tree-header] {
+  position: sticky; inset-block-start: 0; z-index: 1; display: flex; align-items: center; gap: 5px;
+  min-block-size: 32px; padding-inline: 10px 4px; border-block-end: 1px solid var(--workspace-line);
+  background: var(--workspace-surface); font-size: 12px; font-weight: 600;
+}
+[data-diff-tree-count] { margin-inline-start: auto; font-variant-numeric: tabular-nums; opacity: .75; }
+[data-diff-tree-header] button { min-inline-size: 32px; min-block-size: 32px; }
 [data-diff-tree] ul { margin: 0; padding: 4px; list-style: none; }
 [data-diff-tree-node] {
   display: flex; align-items: center; gap: 6px; width: 100%; min-block-size: 28px;
@@ -1395,7 +1402,8 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
   [data-diff-tree-resize]:hover, [data-diff-tree-resize]:focus-visible { background: var(--workspace-hover); }
 }
 @media (pointer: coarse), (max-width: 47.999rem) {
-  [data-diff-tree-node], [data-diff-tree-toggle] { min-block-size: 44px; }
+  [data-diff-tree-node], [data-diff-tree-toggle], [data-diff-tree-header] button { min-block-size: 44px; }
+  [data-diff-tree-header] button { min-inline-size: 44px; }
 }
 [data-pull-request-checks]:not([hidden]) {
   display: grid; gap: 6px; padding: 10px 12px; font-size: 12px; overflow-wrap: anywhere;

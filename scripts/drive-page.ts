@@ -1012,7 +1012,10 @@ await capture('changes-recorded-turn-phone')
 await reviewComparison.selectOption('session')
 await changedNotes.getByText('hello from the drive', { exact: true }).waitFor()
 const testPath = 'notes.test.ts'
-const fixtureTestFiles = [testPath, 'MockClock.ts', 'schema.generated.spec.ts', 'Latest.java']
+const fixtureFolder = 'review-fixture'
+const fixtureNestedPath = fixtureFolder + '/docs/readme.md'
+const fixtureTestFiles = [testPath, 'MockClock.ts', 'schema.generated.spec.ts', 'Latest.java', fixtureNestedPath]
+mkdirSync(join(dir, fixtureFolder, 'docs'), { recursive: true })
 for (const name of fixtureTestFiles) writeFileSync(join(dir, name), 'Fixture change\n')
 try {
   await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
@@ -1028,12 +1031,21 @@ try {
     && await changesPane.locator('[data-diff-file="schema.generated.spec.ts"]').isVisible()
     && await changesPane.locator('[data-diff-file="Latest.java"]').isVisible()
     && await changesPane.locator('[data-diff-raw]').isHidden()
-    && await changesPane.getByText('5 changed files since this session started', { exact: true }).isVisible())
+    && await changesPane.getByText('6 changed files since this session started', { exact: true }).isVisible())
   check('the test filter has a touch target and does not overflow the phone layout', (await hideTests.boundingBox())!.height >= 44
     && await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
   await capture('changes-hide-tests-phone')
   await changesPane.getByRole('button', { name: 'Show file tree', exact: true }).click()
   const fileTree = changesPane.getByRole('navigation', { name: 'Changed files', exact: true })
+  const compactFolder = fileTree.getByRole('button', { name: fixtureFolder + '/docs', exact: true })
+  await compactFolder.waitFor()
+  check('folder chains use one row and the count excludes hidden tests',
+    await compactFolder.innerText() === fixtureFolder + '/docs' && await fileTree.locator('[data-diff-tree-count]').innerText() === '4')
+  const nestedEntry = fileTree.getByRole('button', { name: fixtureNestedPath, exact: true })
+  await fileTree.getByRole('button', { name: 'Collapse all folders', exact: true }).press('Enter')
+  await nestedEntry.waitFor({ state: 'hidden' })
+  await fileTree.getByRole('button', { name: 'Expand all folders', exact: true }).press('Enter')
+  await nestedEntry.waitFor()
   const treeNotes = fileTree.getByRole('button', { name: 'notes.txt', exact: true })
   await treeNotes.press('Enter')
   await page.waitForFunction(() => document.activeElement?.matches('[data-diff-file="notes.txt"] [data-diff-file-toggle]'))
@@ -1066,6 +1078,7 @@ try {
 }
 finally {
   for (const name of fixtureTestFiles) rmSync(join(dir, name))
+  rmSync(join(dir, fixtureFolder), { recursive: true })
   await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
 }
 const closeChanges = page.getByRole('button', { name: 'Close changes' })

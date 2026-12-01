@@ -306,7 +306,7 @@ type WorkspaceDiffTreeRow =
   | { kind: 'directory', path: string, name: string, depth: number }
   | { kind: 'file', path: string, name: string, depth: number, file: FileChange }
 
-export function workspaceDiffTreeRows(files: FileChange[], collapsed: ReadonlySet<string>): WorkspaceDiffTreeRow[] {
+export function workspaceDiffTreeRows(files: readonly FileChange[]): WorkspaceDiffTreeRow[] {
   const root: DiffDirectory = { directories: new Map(), files: [] }
   for (const file of files) {
     const parts = file.path.split('/')
@@ -325,9 +325,16 @@ export function workspaceDiffTreeRows(files: FileChange[], collapsed: ReadonlySe
   const rows: WorkspaceDiffTreeRow[] = []
   function append(directory: DiffDirectory, parent: string, depth: number) {
     for (const [name, children] of directory.directories) {
-      const path = parent + name
-      rows.push({ kind: 'directory', path, name, depth })
-      if (!collapsed.has(path)) append(children, path + '/', depth + 1)
+      let label = name
+      let branch = children
+      while (!branch.files.length && branch.directories.size === 1) {
+        const [segment, child] = branch.directories.entries().next().value!
+        label += '/' + segment
+        branch = child
+      }
+      const path = parent + label
+      rows.push({ kind: 'directory', path, name: label, depth })
+      append(branch, path + '/', depth + 1)
     }
     for (const file of directory.files)
       rows.push({ kind: 'file', path: file.path, name: file.path.slice(parent.length), depth, file })

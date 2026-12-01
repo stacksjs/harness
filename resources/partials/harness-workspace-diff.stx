@@ -136,6 +136,15 @@
   <div data-diff-content :data-diff-tree-open="diffTreeShown()" :style="'--diff-tree-width:' + diffTreeWidth() + '%'">
     <nav id="harness-diff-file-tree" data-diff-tree hidden :hidden="!diffTreeShown()" aria-label="Changed files"
       @keydown="diffTools?.moveWorkspaceDiffTreeFocus($event)">
+      <div data-diff-tree-header>
+        <span>Files</span>
+        <span data-diff-tree-count :text="diffVisibleFiles().length"></span>
+        <button type="button" hidden :hidden="!diffTreeFolders().length" class="harness-icon-button"
+          :aria-label="diffTreeHasCollapsed() ? 'Expand all folders' : 'Collapse all folders'"
+          :title="diffTreeHasCollapsed() ? 'Expand all folders' : 'Collapse all folders'" @click="toggleDiffTreeFolders">
+          <span class="inline-block size-4" :class="diffTreeHasCollapsed() ? 'i-hugeicons-arrow-expand-01' : 'i-hugeicons-arrow-shrink-01'" aria-hidden="true"></span>
+        </button>
+      </div>
       <ul>
         <template :for="row in diffTreeRows()" :key="row.kind + ':' + row.path">
           <li>

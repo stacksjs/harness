@@ -2250,10 +2250,34 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   let pendingTurnFile = null
   const diffVisibleFiles = derived(() => diffFiles().filter(isDiffFileVisible))
   const diffTreeShown = derived(() => diffTreeOpen() && diffVisibleFiles().length > 0)
-  const diffTreeRows = derived(() => {
+  const diffTreeModel = derived(() => {
     const files = diffVisibleFiles()
-    return diffTreeOpen() && diffTools ? diffTools.workspaceDiffTreeRows(files, collapsedDiffDirectories()) : []
+    return diffTreeOpen() && diffTools ? diffTools.workspaceDiffTreeRows(files) : []
   })
+  const diffTreeFolders = derived(() => diffTreeModel().filter(row => row.kind === 'directory').map(row => row.path))
+  const diffTreeHasCollapsed = derived(() => {
+    const collapsed = collapsedDiffDirectories()
+    return diffTreeFolders().some(path => collapsed.has(path))
+  })
+  const diffTreeRows = derived(() => {
+    const collapsed = collapsedDiffDirectories()
+    let hiddenBelow = null
+    return diffTreeModel().filter(row => {
+      if (hiddenBelow !== null && row.depth > hiddenBelow) return false
+      hiddenBelow = row.kind === 'directory' && collapsed.has(row.path) ? row.depth : null
+      return true
+    })
+  })
+
+  function toggleDiffTreeFolders() {
+    const expand = diffTreeHasCollapsed()
+    const collapsed = new Set(collapsedDiffDirectories())
+    for (const path of diffTreeFolders()) {
+      if (expand) collapsed.delete(path)
+      else collapsed.add(path)
+    }
+    collapsedDiffDirectories.set(collapsed)
+  }
   const diffDisplayFiles = derived(() => {
     const hunks = diffHunks()
     const limits = diffFileLimits()
