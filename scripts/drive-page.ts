@@ -29,6 +29,7 @@ import { decode, encode } from '../packages/contract/src/index'
 import { driverKinds, PREVIEW_THREAD_ENV } from '../packages/drivers/src/index'
 import { derivedId } from '../packages/engine/src/index'
 import { serve } from '../packages/server/src/index'
+import { PREVIEW_RECORDING_MIME_TYPES } from '../packages/server/src/browser-preview-recording'
 import { settingsSections } from '../packages/server/src/settings-location'
 
 const checks: Array<[string, boolean]> = []
@@ -4860,17 +4861,38 @@ try {
     await address.fill(loopback)
     await address.press('Enter')
     await pane.frameLocator('iframe:not([hidden])').getByRole('heading', { name: 'Local development preview' }).waitFor()
-    await pane.getByRole('button', { name: 'Record preview', exact: true }).click()
-    const stopRecording = pane.getByRole('button', { name: 'Stop preview recording', exact: true })
-    await stopRecording.waitFor()
-    await capture('workspace-browser-recording', recordingPage)
-    await recordingPage.waitForFunction(() => Number(document.documentElement.dataset.recordingFixtureFrames) >= 4)
-    const upload = recordingPage.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/composer-attachments?'))
-    await stopRecording.click()
-    check('a browser recording uploads as a draft attachment', (await upload).ok())
-    const removeClip = recordingPage.getByRole('button', { name: /Remove browser-preview\.(mp4|webm)/ })
-    await removeClip.waitFor()
-    await removeClip.click()
+    const recordingSupport = await recordingPage.evaluate((types) => {
+      const canvasStream = typeof HTMLCanvasElement.prototype.captureStream === 'function'
+      const recorder = typeof MediaRecorder === 'function' && typeof MediaRecorder.isTypeSupported === 'function'
+      return { canvasStream, recorder, formats: recorder ? types.filter(type => MediaRecorder.isTypeSupported(type)) : [] }
+    }, PREVIEW_RECORDING_MIME_TYPES)
+    console.log('Preview recording capabilities:', JSON.stringify(recordingSupport))
+    const recordPreview = pane.getByRole('button', { name: 'Record preview', exact: true })
+    if (recordingSupport.canvasStream && recordingSupport.formats.length) {
+      await recordPreview.click()
+      const stopRecording = pane.getByRole('button', { name: 'Stop preview recording', exact: true })
+      await stopRecording.waitFor()
+      await capture('workspace-browser-recording', recordingPage)
+      await recordingPage.waitForFunction(() => Number(document.documentElement.dataset.recordingFixtureFrames) >= 4)
+      const upload = recordingPage.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/composer-attachments?'))
+      await stopRecording.click()
+      check('a browser recording uploads as a draft attachment', (await upload).ok())
+      const removeClip = recordingPage.getByRole('button', { name: /Remove browser-preview\.(mp4|webm)/ })
+      await removeClip.waitFor()
+      await removeClip.click()
+    }
+    else {
+      if (browserName === 'chromium') throw new Error('The Chromium preview recording fixture requires a working encoder.')
+      await recordPreview.waitFor({ state: 'hidden' })
+      const stillCapture = pane.getByRole('button', { name: 'Attach preview capture', exact: true })
+      const stillUpload = recordingPage.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/composer-attachments?'))
+      await stillCapture.click({ modifiers: ['Shift'] })
+      const removeStill = recordingPage.getByRole('button', { name: 'Remove browser-preview.png', exact: true })
+      await removeStill.waitFor()
+      check('a client without a preview encoder can still attach a screenshot', (await stillUpload).ok())
+      await capture('workspace-browser-recording-unavailable', recordingPage)
+      await removeStill.click()
+    }
     await pane.getByRole('button', { name: 'Annotate preview', exact: true }).click()
     const annotation = recordingPage.getByRole('dialog', { name: 'Annotate preview', exact: true })
     const annotationImage = annotation.getByRole('img', { name: 'Preview image to annotate' })

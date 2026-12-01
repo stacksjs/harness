@@ -2,6 +2,18 @@ import { captureBrowserPreview } from './browser-preview'
 
 export const PREVIEW_RECORDING_SECONDS = 30
 
+// The released and pinned T3 Code builds prefer explicit AVC and WebM profiles.
+// Keep generic MP4 for WebKit builds that advertise only the container.
+export const PREVIEW_RECORDING_MIME_TYPES = [
+  'video/mp4;codecs=avc1',
+  'video/mp4;codecs=avc1.640028',
+  'video/mp4;codecs=avc1.42e01e',
+  'video/webm;codecs=vp9',
+  'video/webm;codecs=vp8',
+  'video/webm',
+  'video/mp4',
+] as const
+
 const frameRate = 8
 const maxEdge = 1280
 
@@ -9,7 +21,7 @@ type CaptureFrame = Parameters<typeof captureBrowserPreview>[2]
 
 function recordingMime(): string | undefined {
   if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') return
-  return ['video/webm;codecs=vp8', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type))
+  return PREVIEW_RECORDING_MIME_TYPES.find(type => MediaRecorder.isTypeSupported(type))
 }
 
 export function canRecordBrowserPreview(): boolean {
