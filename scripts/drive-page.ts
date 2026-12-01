@@ -5483,6 +5483,10 @@ await page.goto(new URL(multiRepoPath, baseUrl).href)
 const repoTurnPrompt = page.getByRole('textbox', { name: 'Message', exact: true })
 for (const sequence of [1, 2]) {
   await repoTurnPrompt.fill(`Review both repositories in turn ${sequence}`)
+  // Enter only counts once the composer is wired to the socket. This send is
+  // the first after a navigation, and without the wait a slow runner drops the
+  // keystroke and then times out waiting for a turn that was never sent.
+  await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
   await repoTurnPrompt.press('Enter')
   await page.getByText(`Recorded edits for turn ${sequence}.`, { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor()
