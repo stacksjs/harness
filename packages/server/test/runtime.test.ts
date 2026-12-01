@@ -1916,6 +1916,36 @@ describe('provider handoff', () => {
 })
 
 describe('a turn drives the provider', () => {
+  it('tells the client why a provider check did not come back ready', async () => {
+    const databasePath = join(dir, 'reasons.sqlite')
+    prepareDatabase(databasePath)
+    const { driver } = fakeDriver([])
+
+    // One driver per outcome a Providers row has to explain: signed out,
+    // missing runtime, a check that ran out of time, and ready.
+    const probes: Record<string, Awaited<ReturnType<Driver['probe']>>> = {
+      claude: { status: 'unauthenticated', message: 'Run `claude auth login` on this machine.' },
+      codex: { status: 'unavailable', message: 'codex is not installed' },
+      opencode: { status: 'failed', message: 'Claude Code did not report account status within 25 seconds.' },
+      cursor: { status: 'ready', version: '1.2.3', message: 'ready, and this sentence is not worth showing' },
+    }
+    harness = await serve({
+      port,
+      databasePath,
+      resolveDriver: kind => ({ ...driver, kind, async probe() { return probes[kind] ?? { status: 'ready' } } }),
+    })
+    const catalog = await fetch(`http://127.0.0.1:${port}/drivers?workspace=0`).then(response => response.json())
+    const byKind = new Map<string, { status: string, message?: string, version?: string }>(
+      catalog.drivers.map((entry: { kind: string }) => [entry.kind, entry]),
+    )
+    expect(byKind.get('claude')).toEqual({ kind: 'claude', status: 'unauthenticated', message: 'Run `claude auth login` on this machine.' })
+    expect(byKind.get('codex')).toEqual({ kind: 'codex', status: 'unavailable', message: 'codex is not installed' })
+    expect(byKind.get('opencode')?.message).toContain('within 25 seconds')
+
+    // A ready driver has nothing to explain, so the row stays quiet.
+    expect(byKind.get('cursor')).toEqual({ kind: 'cursor', status: 'ready', version: '1.2.3' })
+  })
+
   it('creates projectless threads on an empty profile and keeps separate host folders', async () => {
     const databasePath = join(dir, 'test.sqlite')
     const scratchDirectory = join(dir, 'scratch')

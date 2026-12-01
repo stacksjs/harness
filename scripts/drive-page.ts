@@ -480,7 +480,9 @@ const codexDriver: Driver = {
   kind: 'codex',
   async probe(config, { includeModels } = {}) {
     const homeModel = config.home?.endsWith('/model-fixture-home')
-    if (!homeModel && !fixtureCodexReady) return { status: 'unauthenticated' }
+    // The signed-out fixture carries the sentence a real CLI would: Providers
+    // shows it under the short state, so the row says what to do about it.
+    if (!homeModel && !fixtureCodexReady) return { status: 'unauthenticated', message: 'run `codex login`' }
     const id = homeModel ? 'fixture-fast' : 'fixture-default'
     return {
       status: 'ready',
@@ -2010,6 +2012,11 @@ await page.getByRole('list', { name: 'Project provider accounts' }).getByText('C
 await page.getByRole('list', { name: 'Project provider accounts' }).getByText('ChatGPT plan · Design Review').waitFor()
 check('signed-out managed account offers host reconnection independently of Codex CLI',
   await page.getByRole('list', { name: 'Project provider accounts' }).getByText('Reconnect on host').count() === 1)
+const codexReason = page.locator('[data-agent-row="codex"] [data-agent-reason]')
+await codexReason.waitFor()
+check('a driver that is not ready says why under its state',
+  await codexReason.textContent() === 'run `codex login`'
+  && await page.locator('[data-agent-row="claude"] [data-agent-reason]').isHidden())
 await capture('settings-provider-accounts')
 
 // Turning a saved account off. The row and its per-account settings stay, the
