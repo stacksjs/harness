@@ -114,7 +114,7 @@ jobs:
         if: matrix.platform == 'ios'
         with:
           repository: craft-native/craft
-          ref: ccbb36b8fe99faf8c27edd3b286c2be62b50127d
+          ref: 1aacb8974edb6e7de25eb824b5f3ecd20aea345b
           path: .craft-ios-driver-source
           persist-credentials: false
 
