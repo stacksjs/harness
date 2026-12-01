@@ -39,11 +39,13 @@ const requestId = 'android-fixture-approval'
 const tool = 'Read Android fixture'
 const file = 'fixture.txt'
 const reply = 'The Android fixture turn completed.'
+const offlineDraft = 'Android offline follow-up'
+const offlineReply = 'The Android queued message completed.'
 const approval = Promise.withResolvers<boolean>()
 const prompts: string[] = []
 const decisions: Array<{ id: string, allowed: boolean }> = []
-const host = await serve({
-  port: 0,
+const startHost = (port = 0) => serve({
+  port,
   databasePath: database,
   resolveDriver: kind => kind === 'claude' ? {
     kind,
@@ -52,9 +54,15 @@ const host = await serve({
       return {
         async *startTurn({ text }): AsyncIterable<ProviderEvent> {
           prompts.push(text)
-          yield { type: 'approval-request', requestId, toolName: tool, args: { file_path: file } }
-          if (await approval.promise)
-            yield { type: 'assistant-delta', text: reply }
+          if (text === draft) {
+            yield { type: 'approval-request', requestId, toolName: tool, args: { file_path: file } }
+            if (await approval.promise)
+              yield { type: 'assistant-delta', text: reply }
+          }
+          else {
+            assert.equal(text, offlineDraft)
+            yield { type: 'assistant-delta', text: offlineReply }
+          }
           yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
         },
         async respondApproval(id, allowed) {
@@ -67,6 +75,7 @@ const host = await serve({
     },
   } : null,
 })
+let host = await startHost()
 const abort = new AbortController()
 function stop() { abort.abort() }
 process.once('SIGTERM', stop)
@@ -76,7 +85,9 @@ try {
   await host.engine.dispatch({ id: 'android-smoke-project', at: Date.now(), command: {
     type: 'workspace.register', path: project, trusted: true,
   } })
-  const url = 'http://127.0.0.1:' + host.server.port
+  const port = host.server.port
+  assert.ok(port, 'The Android fixture host must bind a port.')
+  const url = 'http://127.0.0.1:' + port
   const warm = await host.server.fetch(new Request(url))
   assert.equal(warm.status, 200)
   await warm.arrayBuffer()
@@ -92,7 +103,7 @@ try {
       env: device.env, timeout: 30_000,
     })
     const appId = 'com.stacksjs.harness'
-    adb('reverse', 'tcp:3789', 'tcp:' + host.server.port)
+    adb('reverse', 'tcp:3789', 'tcp:' + port)
     adb('install', apk)
     adb('shell', 'am', 'start', '-W', '-n', appId + '/.MainActivity')
 
@@ -154,15 +165,43 @@ try {
     assert.deepEqual(prompts, [draft])
     assert.deepEqual(decisions, [])
     tap(button(pending, 'Allow'), 'Allow')
-    await recordedState('android-turn-completed', tree => tree.includes(reply) && !button(tree, 'Allow')
+    const completed = await recordedState('android-turn-completed', tree => tree.includes(reply) && !button(tree, 'Allow')
       && [...host.engine.current.sessions.values()].some(session => session.turns.some(turn => turn.status === 'complete' && turn.response === reply)))
     assert.equal(host.engine.current.sessions.size, 1)
     const [session] = host.engine.current.sessions.values()
-    assert.equal(session?.turns.length, 1)
-    assert.equal(session?.turns[0]?.prompt, draft)
+    assert.ok(session)
+    assert.equal(session.turns.length, 1)
+    assert.equal(session.turns[0]?.prompt, draft)
     assert.deepEqual(prompts, [draft])
     assert.deepEqual(decisions, [{ id: requestId, allowed: true }])
     console.log('PASS installed Android APK sent one prompt, allowed the fixture request, and rendered the completed reply.')
+
+    host.stop()
+    tap(editor(completed), 'Composer')
+    await recordedState('android-offline-composer', tree => editor(tree)?.includes('focused="true"') === true && keyboardVisible())
+    adb('shell', 'input', 'text', offlineDraft.replaceAll(' ', '%s'))
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    const offline = await recordedState('android-offline-ready', tree =>
+      editor(tree)?.includes('text="' + offlineDraft + '"') === true && Boolean(button(tree, 'Queue')) && !keyboardVisible())
+    tap(button(offline, 'Queue'), 'Queue')
+    const hasUnsyncedDraft = (tree: string) => tree.includes(offlineDraft) && tree.includes('Waiting to sync')
+    await recordedState('android-offline-queued', hasUnsyncedDraft)
+    assert.deepEqual(prompts, [draft])
+
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    adb('shell', 'am', 'start', '-W', '-n', appId + '/.MainActivity')
+    await recordedState('android-offline-resumed', hasUnsyncedDraft)
+    assert.deepEqual(prompts, [draft])
+
+    host = await startHost(port)
+    await recordedState('android-offline-delivered', tree => tree.includes(offlineReply) && !tree.includes('Waiting to sync')
+      && host.engine.current.sessions.get(session.id)?.turns.at(-1)?.status === 'complete')
+    assert.equal(host.engine.current.sessions.size, 1)
+    const recovered = host.engine.current.sessions.get(session.id)
+    assert.deepEqual(recovered?.turns.map(turn => [turn.prompt, turn.response]), [[draft, reply], [offlineDraft, offlineReply]])
+    assert.deepEqual(prompts, [draft, offlineDraft])
+    assert.deepEqual(decisions, [{ id: requestId, allowed: true }])
+    console.log('PASS installed Android APK retained a queued message in the background and delivered it once after the host restarted.')
   }
   finally { await device.dispose() }
 }
