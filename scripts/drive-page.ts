@@ -1632,8 +1632,22 @@ if (screenshotDir) {
 await page.setViewportSize({ width: 1280, height: 720 })
 await secondTerminalTab.click()
 await waitForTerminalLine('second-73')
+const clearTerminalAction = terminalActions.getByRole('menuitem', { name: 'Clear terminal output', exact: true })
 await terminalActionsToggle.click()
-await terminalActions.getByRole('menuitem', { name: 'Clear terminal output', exact: true }).press('Enter')
+await clearTerminalAction.waitFor()
+await page.keyboard.press('Escape')
+await clearTerminalAction.waitFor({ state: 'hidden' })
+// Exercise an explicit keyboard focus move before the menu's deferred default.
+await terminalActionsToggle.evaluate(trigger => {
+  const button = trigger as HTMLButtonElement
+  button.click()
+  const menu = trigger.ownerDocument.getElementById('harness-terminal-actions')!
+  menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+})
+await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+check('opening the terminal menu keeps an immediate keyboard move to Clear', await clearTerminalAction.evaluate(item =>
+  item.ownerDocument.activeElement === item))
+await page.keyboard.press('Enter')
 await terminalScreen.filter({ hasText: 'second-73' }).waitFor({ state: 'hidden' })
 check('keyboard clear returns focus to the same terminal', await terminalHost.evaluate(host => host === host.ownerDocument.activeElement))
 await page.keyboard.type('echo "cleared-$n"')

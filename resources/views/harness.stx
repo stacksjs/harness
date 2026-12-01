@@ -11068,7 +11068,8 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     menu.style.top = Math.max(8, Math.min(y, viewport.clientHeight - height - 8)) + 'px'
     menu.focus({ preventScroll: true })
     void nextTick(() => {
-      if (menu.matches(':popover-open')) (menu.querySelector('button:not(:disabled)') || menu).focus({ preventScroll: true })
+      if (menu.matches(':popover-open') && menu.ownerDocument.activeElement === menu)
+        menu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true })
     })
   }
 
