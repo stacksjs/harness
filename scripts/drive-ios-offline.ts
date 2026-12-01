@@ -5,6 +5,7 @@ import { Database } from 'bun:sqlite'
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { generateXcodeProject, resolveXcodegen } from '@stacksjs/actions/build/ios-toolchain'
 import { prepareIosSimulatorDriver, serializeSimulatorSteps } from '@stacksjs/mobile/testing'
 import { serve } from '../packages/server/src/index'
@@ -16,6 +17,13 @@ if (!appArgument || !artifactsArgument)
 const app = resolve(appArgument)
 const artifacts = resolve(artifactsArgument)
 const suppliedSimulator = process.env.HARNESS_IOS_SIMULATOR
+const driverPath = process.env.CRAFT_IOS_DRIVER_SRC
+const sourceDriver: Pick<typeof import('craft-native/ios'), 'initSimulatorDriver' | 'serializeSimulatorSteps'> | undefined =
+  driverPath ? await import(pathToFileURL(resolve(driverPath)).href) : undefined
+const serialize = sourceDriver?.serializeSimulatorSteps ?? serializeSimulatorSteps
+const selectPhoto = { command: 'pickmedia', confirm: true, seconds: 40 } as const
+assert.match(serialize([selectPhoto]), /pickmedia 0 confirm /u,
+  'Use a Craft simulator driver with Photos confirmation, or set CRAFT_IOS_DRIVER_SRC to the fixed source.')
 const abort = new AbortController()
 function stop() { abort.abort() }
 const bundleId = (await output(['/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', join(app, 'Info.plist')])).trim()
@@ -115,8 +123,7 @@ try {
     { command: 'tapexact', text: 'Attach files' },
     { command: 'tree', name: 'ios-attachment-menu' },
     { command: 'tapexact', text: 'Photo Library' },
-    { command: 'pickmedia', seconds: 40 },
-    { command: 'tapif', text: 'Add' },
+    selectPhoto,
     { command: 'expect', text: 'Waiting for the host', seconds: 30 },
     { command: 'tap', text: 'Message' },
     { command: 'type', text: prompt },
@@ -138,7 +145,7 @@ try {
     port: 0,
     async fetch(request) {
       const url = new URL(request.url)
-      if (request.method === 'GET' && url.pathname === '/script') return new Response(serializeSimulatorSteps(steps))
+      if (request.method === 'GET' && url.pathname === '/script') return new Response(serialize(steps))
       if (request.method === 'GET' && url.pathname === '/offline' && host) {
         host.stop()
         host = undefined
@@ -162,11 +169,9 @@ try {
       return new Response(null, { status: 404 })
     },
   })
-  const driver = prepareIosSimulatorDriver({
-    appName: 'Harness',
-    bundleId,
-    simulator: { output: join(root, 'Driver'), controlUrl: control.url.origin },
-  })
+  const driver = { output: join(root, 'Driver'), projectName: 'CraftDriver', controlUrl: control.url.origin }
+  if (sourceDriver) sourceDriver.initSimulatorDriver({ bundleId, ...driver })
+  else prepareIosSimulatorDriver({ appName: 'Harness', bundleId, simulator: driver })
   generateXcodeProject(xcodegen, driver.output)
   console.log('Generated the XCTest project with Pantry XcodeGen ' + xcodegen.version)
   const testApp = join(root, basename(app))

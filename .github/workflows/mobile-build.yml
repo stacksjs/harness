@@ -109,8 +109,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # Use the source driver until the published SDK includes the iOS Photos fix.
+      - uses: actions/checkout@v4
+        if: matrix.platform == 'ios'
+        with:
+          repository: craft-native/craft
+          ref: ccbb36b8fe99faf8c27edd3b286c2be62b50127d
+          path: .craft-ios-driver-source
+          persist-credentials: false
+
       - name: Verify offline attachments in the installed iOS app
         if: matrix.platform == 'ios'
+        env:
+          CRAFT_IOS_DRIVER_SRC: ${{ github.workspace }}/.craft-ios-driver-source/packages/ios/src/testing.ts
         run: |
           set -o pipefail
           artifacts="$RUNNER_TEMP/harness-ios-offline"

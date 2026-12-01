@@ -260,7 +260,8 @@ Buddy writes the projects and their build manifests under `storage/framework/mob
 Run the installed iOS offline attachment fixture with a Debug Simulator build and the project’s Pantry XcodeGen installed. The driver creates a disposable simulator and a synthetic Harness host. It saves the XCTest result, the queue and reconnect screenshots, and the delivery checks to the artifact directory.
 
 ```sh
-bun --config=/dev/null scripts/drive-ios-offline.ts /path/to/Harness.app /path/to/ios-offline-artifacts
+CRAFT_IOS_DRIVER_SRC=/path/to/craft/packages/ios/src/testing.ts \
+  bun --config=/dev/null scripts/drive-ios-offline.ts /path/to/Harness.app /path/to/ios-offline-artifacts
 ```
 
 To verify unpublished Craft Android changes in Harness, dispatch [Mobile development builds](https://github.com/stacksjs/harness/actions/workflows/mobile-build.yml) with the Craft commit SHA. This builds the Android app from that source and runs the system file picker and offline attachment checks against the installed APK.
