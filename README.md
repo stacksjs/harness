@@ -263,6 +263,8 @@ Run the installed iOS offline attachment fixture with a Debug Simulator build an
 bun --config=/dev/null scripts/drive-ios-offline.ts /path/to/Harness.app /path/to/ios-offline-artifacts
 ```
 
+To verify unpublished Craft Android changes in Harness, dispatch [Mobile development builds](https://github.com/stacksjs/harness/actions/workflows/mobile-build.yml) with the Craft commit SHA. This builds the Android app from that source and runs the system file picker and offline attachment checks against the installed APK.
+
 ## Features
 
 The Stacks framework is a harmony of several “engines” to build any web and/or desktop application, in highly scalable & privacy-friendly ways. It consists of the following engines:

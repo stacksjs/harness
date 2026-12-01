@@ -10,8 +10,9 @@ import { serve } from '../packages/server/src/index'
 
 const apkArgument = process.argv[2]
 const artifactsArgument = process.argv[3]
+const withOfflineFile = process.argv.includes('--offline-file')
 if (!apkArgument || !artifactsArgument)
-  throw new Error('Usage: bun --config=/dev/null scripts/drive-android-startup.ts <debug-apk> <artifacts-directory>')
+  throw new Error('Usage: bun --config=/dev/null scripts/drive-android-startup.ts <debug-apk> <artifacts-directory> [--offline-file]')
 
 const apk = resolve(apkArgument)
 const artifacts = resolve(artifactsArgument)
@@ -41,6 +42,9 @@ const file = 'fixture.txt'
 const reply = 'The Android fixture turn completed.'
 const offlineDraft = 'Android offline follow-up'
 const offlineReply = 'The Android queued message completed.'
+const offlineFile = 'HarnessOfflineFixture.txt'
+const offlineContents = 'An attachment selected on Android with the host stopped.'
+const offlineFiles: string[] = []
 const approval = Promise.withResolvers<boolean>()
 const prompts: string[] = []
 const decisions: Array<{ id: string, allowed: boolean }> = []
@@ -53,14 +57,21 @@ const startHost = (port = 0) => serve({
     async create() {
       return {
         async *startTurn({ text }): AsyncIterable<ProviderEvent> {
-          prompts.push(text)
+          const [prompt] = text.split('\n', 1)
+          assert.ok(prompt)
+          prompts.push(prompt)
           if (text === draft) {
             yield { type: 'approval-request', requestId, toolName: tool, args: { file_path: file } }
             if (await approval.promise)
               yield { type: 'assistant-delta', text: reply }
           }
           else {
-            assert.equal(text, offlineDraft)
+            assert.equal(prompt, offlineDraft)
+            if (withOfflineFile) {
+              const document = text.split('- ')[1]
+              assert.ok(document, 'The queued turn must deliver the attachment path.')
+              offlineFiles.push(await Bun.file(JSON.parse(document)).text())
+            } else assert.equal(text, offlineDraft)
             yield { type: 'assistant-delta', text: offlineReply }
           }
           yield { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 }
@@ -105,6 +116,14 @@ try {
     const appId = 'com.stacksjs.harness'
     adb('reverse', 'tcp:3789', 'tcp:' + port)
     adb('install', apk)
+    if (withOfflineFile) {
+      const local = join(root, offlineFile)
+      const devicePath = '/sdcard/Download/' + offlineFile
+      await Bun.write(local, offlineContents)
+      adb('shell', 'mkdir', '-p', '/sdcard/Download')
+      adb('push', local, devicePath)
+      adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file://' + devicePath)
+    }
     adb('shell', 'am', 'start', '-W', '-n', appId + '/.MainActivity')
 
     const hierarchy = '/sdcard/harness-startup.xml'
@@ -133,6 +152,9 @@ try {
     const button = (tree: string, label: string) => [...tree.matchAll(/<node\b[^>]*\bclass="android\.widget\.Button"[^>]*>/gu)]
       .map(([node]) => node)
       .find(node => node.includes('text="' + label + '"') && node.includes('enabled="true"'))
+    const named = (tree: string, label: string) => [...tree.matchAll(/<node\b[^>]*>/gu)].map(([node]) => node)
+      .find(node => node.includes('text="' + label + '"') || node.includes('content-desc="' + label + '"'))
+    const documentsOpen = (tree: string) => /package="[^"]*documentsui"/u.test(tree)
     const tap = (node: string | undefined, label: string) => {
       const bounds = node?.match(/\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u)
       assert.ok(bounds, label + ' must expose its tap bounds to Android accessibility.')
@@ -179,7 +201,24 @@ try {
     host.stop()
     const disconnected = await recordedState('android-offline-disconnected', tree =>
       tree.includes('Host disconnected.') && Boolean(button(tree, 'Retry connection')) && editor(tree) !== undefined)
-    tap(editor(disconnected), 'Composer')
+    let composeOffline = disconnected
+    if (withOfflineFile) {
+      tap(named(disconnected, 'Attach files'), 'Attach files')
+      let picker = await recordedState('android-offline-file-picker', tree => documentsOpen(tree)
+        && Boolean(named(tree, offlineFile) || named(tree, 'Show roots')))
+      if (!named(picker, offlineFile)) {
+        tap(named(picker, 'Show roots'), 'Document locations')
+        const locations = await recordedState('android-offline-file-locations', tree => Boolean(named(tree, 'Downloads')))
+        tap(named(locations, 'Downloads'), 'Downloads')
+        picker = await recordedState('android-offline-file-downloads', tree => Boolean(named(tree, offlineFile)))
+      }
+      tap(named(picker, offlineFile), offlineFile)
+      const selected = await recordedState('android-offline-file-selected', tree => tree.includes('Waiting for the host')
+        || (documentsOpen(tree) && Boolean(named(tree, 'Open'))))
+      if (documentsOpen(selected)) tap(named(selected, 'Open'), 'Open selected document')
+      composeOffline = await recordedState('android-offline-file-composer', tree => tree.includes(offlineFile) && tree.includes('Waiting for the host'))
+    }
+    tap(editor(composeOffline), 'Composer')
     await recordedState('android-offline-composer', tree => editor(tree)?.includes('focused="true"') === true && keyboardVisible())
     adb('shell', 'input', 'text', offlineDraft.replaceAll(' ', '%s'))
     adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
@@ -188,6 +227,7 @@ try {
     tap(button(offline, 'Queue'), 'Queue')
     const hasUnsyncedDraft = (tree: string) =>
       tree.includes(offlineDraft) && tree.includes('Waiting to sync') && tree.includes('Host disconnected.')
+      && (!withOfflineFile || tree.includes(offlineFile))
     await recordedState('android-offline-queued', hasUnsyncedDraft)
     assert.deepEqual(prompts, [draft])
 
@@ -208,6 +248,11 @@ try {
     const recovered = host.engine.current.sessions.get(session.id)
     assert.deepEqual(recovered?.turns.map(turn => [turn.prompt, turn.response]), [[draft, reply], [offlineDraft, offlineReply]])
     assert.deepEqual(prompts, [draft, offlineDraft])
+    if (withOfflineFile) {
+      assert.deepEqual(offlineFiles, [offlineContents])
+      assert.deepEqual(recovered?.turns.at(-1)?.attachments?.map(file => file.name), [offlineFile])
+      console.log('PASS Android selected the offline file in the system picker and delivered its exact bytes.')
+    }
     assert.deepEqual(decisions, [{ id: requestId, allowed: true }])
     console.log('PASS installed Android APK retained a queued message in the background and delivered it once after the host restarted.')
   }
