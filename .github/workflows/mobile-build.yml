@@ -95,6 +95,8 @@ jobs:
           path: |
             ${{ runner.temp }}/harness-android-startup/android-startup.png
             ${{ runner.temp }}/harness-android-startup/android-startup.xml
+            ${{ runner.temp }}/harness-android-startup/android-composer-*.png
+            ${{ runner.temp }}/harness-android-startup/android-composer-*.xml
             ${{ runner.temp }}/harness-android-startup/android-emulator.json
             ${{ runner.temp }}/harness-android-startup/emulator.log
           if-no-files-found: ignore

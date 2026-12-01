@@ -64,23 +64,46 @@ try {
     adb('shell', 'am', 'start', '-W', '-n', appId + '/.MainActivity')
 
     const hierarchy = '/sdcard/harness-startup.xml'
-    let tree = ''
-    try {
+    const readHierarchy = () => {
+      adb('shell', 'uiautomator', 'dump', hierarchy)
+      return adb('shell', 'cat', hierarchy).toString()
+    }
+    const recordedState = async (name: string, matches: (tree: string) => boolean) => {
       const deadline = Date.now() + 60_000
-      while (Date.now() < deadline) {
-        abort.signal.throwIfAborted()
-        adb('shell', 'uiautomator', 'dump', hierarchy)
-        tree = adb('shell', 'cat', hierarchy).toString()
-        if (tree.includes('Android smoke fixture') && tree.includes('New thread')) break
-        await Bun.sleep(1000)
+      let tree = ''
+      try {
+        while (Date.now() < deadline) {
+          abort.signal.throwIfAborted()
+          tree = readHierarchy()
+          if (matches(tree)) return tree
+          await Bun.sleep(1000)
+        }
+        throw new Error('Timed out waiting for Android state ' + name)
+      }
+      finally {
+        writeFileSync(join(artifacts, name + '.xml'), tree)
+        writeFileSync(join(artifacts, name + '.png'), adb('exec-out', 'screencap', '-p'))
       }
     }
-    finally {
-      writeFileSync(join(artifacts, 'android-startup.xml'), tree)
-      writeFileSync(join(artifacts, 'android-startup.png'), adb('exec-out', 'screencap', '-p'))
-    }
-    assert.ok(tree.includes('Android smoke fixture') && tree.includes('New thread'), 'Harness did not render the fixture project and new thread on the installed app.')
+    const editor = (tree: string) => tree.match(/<node\b[^>]*\bclass="android\.widget\.EditText"[^>]*>/u)?.[0]
+    const tree = await recordedState('android-startup', tree =>
+      tree.includes('Android smoke fixture') && tree.includes('New thread') && editor(tree) !== undefined)
     console.log('PASS installed Android APK opened the Harness fixture workspace.')
+
+    const bounds = editor(tree)?.match(/\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u)
+    assert.ok(bounds, 'The composer must expose its tap bounds to Android accessibility.')
+    const [, left, top, right, bottom] = bounds.map(Number)
+    adb('shell', 'input', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)))
+    const keyboardVisible = () => /\bmInputShown=true\b/u.test(adb('shell', 'dumpsys', 'input_method').toString())
+    await recordedState('android-composer-focused', tree => editor(tree)?.includes('focused="true"') === true && keyboardVisible())
+
+    const draft = 'Android native draft'
+    const hasDraft = (tree: string) => editor(tree)?.includes('text="' + draft + '"') === true
+    adb('shell', 'input', 'text', draft.replaceAll(' ', '%s'))
+    await recordedState('android-composer-keyboard-open', tree => hasDraft(tree) && keyboardVisible())
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    await recordedState('android-composer-keyboard-closed', tree => hasDraft(tree) && !keyboardVisible())
+    console.log('PASS the software keyboard opened and Android Back preserved the draft.')
   }
   finally { await device.dispose() }
 }
