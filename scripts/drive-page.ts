@@ -4824,6 +4824,9 @@ await freshBanner.waitFor()
 await freshBanner.getByRole('button', { name: 'Keep current session' }).click()
 await freshBanner.waitFor({ state: 'hidden' })
 await freshPromptBox.fill('Fresh session fixture: continue the original')
+// The banner above answers for the session, not for the socket, so this send
+// still has to wait for a composer that accepts a submit.
+await freshComposer.locator('[data-send]:enabled').waitFor()
 await freshPromptBox.press('Enter')
 await page.getByText('Fixture answer for continue the original', { exact: true }).waitFor()
 await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
@@ -5430,6 +5433,7 @@ try {
   const providerComposer = page.locator('[data-composer][data-session-online="true"]')
     .getByRole('textbox', { name: 'Message', exact: true })
   await providerComposer.fill(providerPreviewPrompt)
+  await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
   await providerComposer.press('Enter')
   await page.getByText('Started the development server.', { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
