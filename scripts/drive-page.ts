@@ -522,7 +522,9 @@ const codexDriver: Driver = {
   kind: 'codex',
   async probe(config, { includeModels } = {}) {
     const homeModel = config.home?.endsWith('/model-fixture-home')
-    if (!homeModel && !fixtureCodexReady) return { status: 'unauthenticated' }
+    // The signed-out fixture carries the sentence a real CLI would: Providers
+    // shows it under the short state, so the row says what to do about it.
+    if (!homeModel && !fixtureCodexReady) return { status: 'unauthenticated', message: 'run `codex login`' }
     const id = homeModel ? 'fixture-fast' : 'fixture-default'
     return {
       status: 'ready',
@@ -2201,6 +2203,11 @@ await page.getByRole('list', { name: 'Project provider accounts' }).getByText('C
 await page.getByRole('list', { name: 'Project provider accounts' }).getByText('ChatGPT plan · Design Review').waitFor()
 check('signed-out managed account offers host reconnection independently of Codex CLI',
   await page.getByRole('list', { name: 'Project provider accounts' }).getByText('Reconnect on host').count() === 1)
+const codexReason = page.locator('[data-agent-row="codex"] [data-agent-reason]')
+await codexReason.waitFor()
+check('a driver that is not ready says why under its state',
+  await codexReason.textContent() === 'run `codex login`'
+  && await page.locator('[data-agent-row="claude"] [data-agent-reason]').isHidden())
 await capture('settings-provider-accounts')
 
 // Turning a saved account off. The row and its per-account settings stay, the
@@ -4817,6 +4824,9 @@ await freshBanner.waitFor()
 await freshBanner.getByRole('button', { name: 'Keep current session' }).click()
 await freshBanner.waitFor({ state: 'hidden' })
 await freshPromptBox.fill('Fresh session fixture: continue the original')
+// The banner above answers for the session, not for the socket, so this send
+// still has to wait for a composer that accepts a submit.
+await freshComposer.locator('[data-send]:enabled').waitFor()
 await freshPromptBox.press('Enter')
 await page.getByText('Fixture answer for continue the original', { exact: true }).waitFor()
 await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
@@ -4857,6 +4867,8 @@ check('the New session boundary survives reload', await freshBoundary.count() ==
 
 await freshComposer.waitFor()
 await freshPromptBox.fill('Fresh session fixture: hold the current turn')
+// First send after the reload above, so the composer has to be wired to the
+// socket before Enter counts. A webkit light run on main timed out here.
 await freshComposer.locator('[data-send]:enabled').waitFor()
 await freshPromptBox.press('Enter')
 await page.getByText('Fixture answer for hold the current turn', { exact: true }).waitFor()
@@ -5146,8 +5158,19 @@ try {
   await capture('workspace-browser-recent')
   await recentAddresses.getByRole('button', { name: 'Remove recent address ' + recentUrl, exact: true }).press('Enter')
   await recentAddresses.waitFor({ state: 'hidden' })
+  // The app restores focus in a nextTick callback, scheduled by the same state
+  // change that hides the list, so reading activeElement the moment the list
+  // goes races it. Poll for the outcome instead of sampling it once.
   check('removing the last recent preview address restores focus to the address field',
-    await previewAddress.evaluate(input => input === document.activeElement))
+    await previewAddress.evaluate(input => new Promise<boolean>((settle) => {
+      const deadline = Date.now() + 4000
+      const look = (): void => {
+        if (input === input.ownerDocument.activeElement) return settle(true)
+        if (Date.now() > deadline) return settle(false)
+        requestAnimationFrame(look)
+      }
+      look()
+    })))
   await visitPreview(`${loopback}/second`)
   await activeFrame.getByRole('heading', { name: 'Second preview page' }).waitFor()
   await browserPane.locator('[data-preview-select="1"]').click()
@@ -5410,6 +5433,7 @@ try {
   const providerComposer = page.locator('[data-composer][data-session-online="true"]')
     .getByRole('textbox', { name: 'Message', exact: true })
   await providerComposer.fill(providerPreviewPrompt)
+  await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
   await providerComposer.press('Enter')
   await page.getByText('Started the development server.', { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[data-session-state]')?.textContent === 'idle')
@@ -5780,6 +5804,10 @@ await page.goto(new URL(multiRepoPath, baseUrl).href)
 const repoTurnPrompt = page.getByRole('textbox', { name: 'Message', exact: true })
 for (const sequence of [1, 2]) {
   await repoTurnPrompt.fill(`Review both repositories in turn ${sequence}`)
+  // Enter only counts once the composer is wired to the socket. This send is
+  // the first after a navigation, and without the wait a slow runner drops the
+  // keystroke and then times out waiting for a turn that was never sent.
+  await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
   await repoTurnPrompt.press('Enter')
   await page.getByText(`Recorded edits for turn ${sequence}.`, { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor()

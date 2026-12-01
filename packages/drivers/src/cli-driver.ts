@@ -13,7 +13,7 @@
 import type { ProbeResult } from './types'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 
 export function providerConfigPath(workspacePath: string, path: string): string {
   const expanded = path === '~' || path.startsWith('~/') || path.startsWith('~\\')
@@ -22,8 +22,15 @@ export function providerConfigPath(workspacePath: string, path: string): string 
   return resolve(workspacePath, expanded)
 }
 
-/** Run `<binary> --version` to decide installed-or-not, with a timeout. */
-async function probeBinary(binary: string, home?: string, environment = process.env): Promise<ProbeResult> {
+/**
+ * Run `<binary> --version` to decide installed-or-not, with a timeout.
+ *
+ * `label` is what the messages name, and it defaults to the executable's own
+ * basename rather than the path it was resolved from. These messages reach the
+ * client through the provider catalog, which carries no account binary or home
+ * paths, and a named account's executable is an absolute path.
+ */
+async function probeBinary(binary: string, home?: string, environment = process.env, label = basename(binary)): Promise<ProbeResult> {
   return new Promise<ProbeResult>((resolve) => {
     let settled = false
     const finish = (result: ProbeResult): void => {
@@ -40,13 +47,13 @@ async function probeBinary(binary: string, home?: string, environment = process.
       })
     }
     catch {
-      return finish({ status: 'unavailable', message: `${binary} is not installed` })
+      return finish({ status: 'unavailable', message: `${label} is not installed` })
     }
 
     // A CLI that hangs on `--version` is not usable, and the probe runs at
     // startup for every driver — so it must not be able to stall boot.
     const timer = setTimeout(() => {
-      finish({ status: 'failed', message: `${binary} --version did not return within 5s` })
+      finish({ status: 'failed', message: `${label} --version did not return within 5s` })
       child.kill()
       child.stdout?.destroy()
     }, 5000)
@@ -55,13 +62,13 @@ async function probeBinary(binary: string, home?: string, environment = process.
     child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { out += chunk })
     child.on('error', () => {
       clearTimeout(timer)
-      finish({ status: 'unavailable', message: `${binary} is not installed` })
+      finish({ status: 'unavailable', message: `${label} is not installed` })
     })
     // The exit event can arrive before stdout has finished delivering data.
     child.on('close', (code) => {
       clearTimeout(timer)
       if (code !== 0)
-        return finish({ status: 'failed', message: `${binary} --version exited ${code}` })
+        return finish({ status: 'failed', message: `${label} --version exited ${code}` })
       finish({ status: 'ready', version: out.trim().split('\n')[0], binaryPath: binary })
     })
   })

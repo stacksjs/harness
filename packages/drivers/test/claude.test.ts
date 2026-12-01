@@ -5,7 +5,7 @@ import { describe, expect, it } from 'bun:test'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ClaudeInstance, claudeAuthStatus, translate } from '../src/claude'
+import { ClaudeInstance, claudeAuthStatus, claudeProbeFailure, claudeProbeTimeoutMs, translate } from '../src/claude'
 import { driverKinds, resolveDriver } from '../src/registry'
 
 describe('Claude account detection', () => {
@@ -15,6 +15,47 @@ describe('Claude account detection', () => {
     expect(claudeAuthStatus({ tokenSource: 'none', subscriptionType: 'pro' })).toBe('authenticated')
     expect(claudeAuthStatus({ apiProvider: 'bedrock', tokenSource: 'none' })).toBe('authenticated')
   })
+})
+
+describe('Claude account check failures', () => {
+  it('separates a missing runtime from a check that ran out of time', () => {
+    expect(claudeProbeFailure(new Error('spawn /opt/claude ENOENT'), false))
+      .toEqual({ status: 'unavailable', message: 'Claude Code executable was not found.' })
+    expect(claudeProbeFailure(new Error('command not found: claude'), false))
+      .toEqual({ status: 'unavailable', message: 'Claude Code executable was not found.' })
+
+    // The deadline wins over whatever the abort made the SDK throw, and the
+    // sentence states the bound the probe actually applied.
+    const timedOut = claudeProbeFailure(new Error('aborted'), true)
+    expect(timedOut).toEqual({
+      status: 'failed',
+      message: `Claude Code did not report account status within ${claudeProbeTimeoutMs / 1000} seconds.`,
+    })
+    expect(timedOut.message).toContain('25 seconds')
+
+    expect(claudeProbeFailure(new Error('the model refused'), false))
+      .toEqual({ status: 'failed', message: 'Claude Code failed to initialize while checking account status.' })
+    expect(claudeProbeFailure('not an error at all', false).status).toBe('failed')
+  })
+
+  it('names no path, because the catalog carries none', () => {
+    for (const result of [
+      claudeProbeFailure(new Error('spawn /Users/someone/bin/claude ENOENT'), false),
+      claudeProbeFailure(new Error('/Users/someone/.claude is unreadable'), false),
+      claudeProbeFailure(new Error('/Users/someone/bin/claude hung'), true),
+    ]) expect(result.message).not.toInclude('/Users/someone')
+  })
+
+  it('reports a binary that is not there, through the real SDK', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'harness-claude-missing-')))
+    try {
+      const probe = await resolveDriver('claude')!.probe({ workspacePath: dir, binaryPath: join(dir, 'no-such-claude') })
+      expect(probe).toEqual({ status: 'unavailable', message: 'Claude Code executable was not found.' })
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
 
 /**

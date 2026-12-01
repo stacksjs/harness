@@ -952,6 +952,28 @@ export function translate(message: SDKMessage): ProviderEvent[] {
   }
 }
 
+/** How long the account check may take before it is reported as a failure. */
+export const claudeProbeTimeoutMs = 25_000
+
+/**
+ * What a failed account check means, in the words the UI shows.
+ *
+ * Separate from the probe so each outcome can be verified without waiting out
+ * the deadline or arranging a broken SDK: a missing executable, a check that
+ * ran out of time, and an initialization that failed for its own reasons are
+ * three different things to tell someone, and only the first two are
+ * actionable. No path is named, because these reach the client through the
+ * provider catalog, which carries no account binary or home paths.
+ */
+export function claudeProbeFailure(error: unknown, timedOut: boolean): ProbeResult {
+  if (timedOut)
+    return { status: 'failed', message: `Claude Code did not report account status within ${claudeProbeTimeoutMs / 1000} seconds.` }
+  const message = error instanceof Error ? error.message : String(error)
+  if (/ENOENT|not found|no such file/i.test(message))
+    return { status: 'unavailable', message: 'Claude Code executable was not found.' }
+  return { status: 'failed', message: 'Claude Code failed to initialize while checking account status.' }
+}
+
 export const ClaudeDriver: Driver = {
   supportsHandoffHistory: true,
   kind: 'claude',
@@ -961,7 +983,7 @@ export const ClaudeDriver: Driver = {
   /** Read the same Claude account used by the SDK without sending a prompt. */
   async probe(config: DriverConfig): Promise<ProbeResult> {
     const abort = new AbortController()
-    const deadline = setTimeout(() => abort.abort(), 25_000)
+    const deadline = setTimeout(() => abort.abort(), claudeProbeTimeoutMs)
     let run: Query | undefined
     try {
       const { query } = await import('@anthropic-ai/claude-agent-sdk')
@@ -995,12 +1017,7 @@ export const ClaudeDriver: Driver = {
       return { status: 'ready' }
     }
     catch (error) {
-      if (abort.signal.aborted)
-        return { status: 'failed', message: 'Claude Code did not report account status within 25 seconds.' }
-      const message = error instanceof Error ? error.message : String(error)
-      if (/ENOENT|not found|no such file/i.test(message))
-        return { status: 'unavailable', message: 'Claude Code executable was not found.' }
-      return { status: 'failed', message: 'Claude Code failed to initialize while checking account status.' }
+      return claudeProbeFailure(error, abort.signal.aborted)
     }
     finally {
       clearTimeout(deadline)
