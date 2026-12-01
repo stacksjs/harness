@@ -4635,6 +4635,9 @@ await freshBoundary.waitFor()
 check('the New session boundary survives reload', await freshBoundary.count() === 1)
 
 await freshPromptBox.fill('Fresh session fixture: hold the current turn')
+// First send after the reload above, so the composer has to be wired to the
+// socket before Enter counts. A webkit light run on main timed out here.
+await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
 await freshPromptBox.press('Enter')
 await page.getByText('Fixture answer for hold the current turn', { exact: true }).waitFor()
 await freshPromptBox.fill('/clear')
