@@ -1503,41 +1503,54 @@ defineClientPayload({
         annotates the pickers. "Log in" runs the CLI's own login flow in the
         workspace terminal. Managed ChatGPT plan accounts are listed below.
       --}}
+      {{--
+        Each row shows the short state, and under it the driver's own sentence
+        about why a check did not come back ready: which of "not installed",
+        "timed out" and "failed to initialize" happened is the actionable part,
+        and the three share one label without it.
+      --}}
       <ul class="mb-3" data-agent-list>
-        <li data-agent-row="claude" class="flex gap-2 items-center py-1 text-[13px]">
-          <span class="flex-1 truncate">Claude Code</span>
+        <li data-agent-row="claude" class="grid gap-x-2 grid-cols-[1fr_auto_auto] items-center py-1 text-[13px]">
+          <span class="min-w-0 truncate">Claude Code</span>
           <span data-agent-state class="text-[11px] opacity-60">checking…</span>
           <button type="button" data-agent-login data-kind="claude" @click="loginAgent" hidden class="px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Log in</button>
+          <p data-agent-reason hidden class="col-span-3 mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300"></p>
         </li>
-        <li data-agent-row="codex" class="flex gap-2 items-center py-1 text-[13px]">
-          <span class="flex-1 truncate">Codex</span>
+        <li data-agent-row="codex" class="grid gap-x-2 grid-cols-[1fr_auto_auto] items-center py-1 text-[13px]">
+          <span class="min-w-0 truncate">Codex</span>
           <span data-agent-state class="text-[11px] opacity-60">checking…</span>
           <button type="button" data-agent-login data-kind="codex" @click="loginAgent" hidden class="px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Log in</button>
+          <p data-agent-reason hidden class="col-span-3 mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300"></p>
         </li>
-        <li data-agent-row="opencode" class="flex gap-2 items-center py-1 text-[13px]">
-          <span class="flex-1 truncate">OpenCode</span>
+        <li data-agent-row="opencode" class="grid gap-x-2 grid-cols-[1fr_auto_auto] items-center py-1 text-[13px]">
+          <span class="min-w-0 truncate">OpenCode</span>
           <span data-agent-state class="text-[11px] opacity-60">checking…</span>
           <button type="button" data-agent-login data-kind="opencode" @click="loginAgent" hidden class="px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Log in</button>
+          <p data-agent-reason hidden class="col-span-3 mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300"></p>
         </li>
-        <li data-agent-row="cursor" class="flex gap-2 items-center py-1 text-[13px]">
-          <span class="flex-1 truncate">Cursor</span>
+        <li data-agent-row="cursor" class="grid gap-x-2 grid-cols-[1fr_auto_auto] items-center py-1 text-[13px]">
+          <span class="min-w-0 truncate">Cursor</span>
           <span data-agent-state class="text-[11px] opacity-60">checking…</span>
           <button type="button" data-agent-login data-kind="cursor" @click="loginAgent" hidden class="px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Log in</button>
+          <p data-agent-reason hidden class="col-span-3 mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300"></p>
         </li>
-        <li data-agent-row="grok" class="flex gap-2 items-center py-1 text-[13px]">
-          <span class="flex-1 truncate">Grok</span>
+        <li data-agent-row="grok" class="grid gap-x-2 grid-cols-[1fr_auto_auto] items-center py-1 text-[13px]">
+          <span class="min-w-0 truncate">Grok</span>
           <span data-agent-state class="text-[11px] opacity-60">checking…</span>
           <button type="button" data-agent-login data-kind="grok" @click="loginAgent" hidden class="px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Log in</button>
+          <p data-agent-reason hidden class="col-span-3 mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300"></p>
         </li>
-        <li data-agent-row="kiro" class="flex gap-2 items-center py-1 text-[13px]">
-          <span class="flex-1 truncate">Kiro</span>
+        <li data-agent-row="kiro" class="grid gap-x-2 grid-cols-[1fr_auto_auto] items-center py-1 text-[13px]">
+          <span class="min-w-0 truncate">Kiro</span>
           <span data-agent-state class="text-[11px] opacity-60">checking…</span>
           <button type="button" data-agent-login data-kind="kiro" @click="loginAgent" hidden class="px-2 py-0.5 text-[11px] border border-black/10 rounded-[6px] dark:border-white/15">Log in</button>
+          <p data-agent-reason hidden class="col-span-3 mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300"></p>
         </li>
-        <li data-agent-row="pi" class="flex gap-2 items-center py-1 text-[13px]">
-          <span class="flex-1 truncate">Pi</span>
+        <li data-agent-row="pi" class="grid gap-x-2 grid-cols-[1fr_auto_auto] items-center py-1 text-[13px]">
+          <span class="min-w-0 truncate">Pi</span>
           <span data-agent-state class="text-[11px] opacity-60">checking…</span>
           <button type="button" data-agent-login data-kind="pi" @click="loginAgent" hidden class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15">Open Pi</button>
+          <p data-agent-reason hidden class="col-span-3 mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300"></p>
         </li>
       </ul>
       <p :if="defaultProviders().some(info => info.kind === 'pi' && info.status === 'unauthenticated')" class="mb-3 break-words text-neutral-600 text-xs dark:text-neutral-300">Use <code>/login</code> in Pi to connect a model provider.</p>
@@ -1581,6 +1594,7 @@ defineClientPayload({
             <span :if="account.auth === 'kiro-key'" class="text-xs">API key</span>
             <span class="text-[11px] opacity-60" :text="account.stateText"></span>
           </div>
+          <p :if="account.message" data-account-reason class="mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300" :text="account.message"></p>
           {{--
             Turning an account off keeps its launch settings and its stored
             credentials; the host simply stops launching it, and threads that
@@ -6450,6 +6464,9 @@ defineClientPayload({
         row.querySelector('[data-agent-state]').textContent = info.authentication === 'api-key' ? stateText + ' · API key' : stateText
         const login = row.querySelector('[data-agent-login]')
         login.hidden = info.status !== 'unauthenticated'
+        const reason = row.querySelector('[data-agent-reason]')
+        reason.textContent = info.status === 'ready' ? '' : info.message || ''
+        reason.hidden = !reason.textContent
       }
     }
   }
