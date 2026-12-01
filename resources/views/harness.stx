@@ -8538,11 +8538,11 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     const scope = scopes[diff.scope]
     const insertions = files.reduce((total, file) => total + file.insertions, 0)
     const deletions = files.reduce((total, file) => total + file.deletions, 0)
+    const empty = diff.scope === 'working-tree' ? 'No uncommitted changes' : `No changes ${scope}`
     const status = diff.error ? diff.error
       : !diff.isRepository ? 'This workspace is not a git repository.'
       : files.length ? `${count} ${scope}`
-      : diffIgnoreWhitespace() ? 'No changes with whitespace hidden.'
-      : diff.scope === 'working-tree' ? 'No uncommitted changes.' : `No changes ${scope}.`
+      : diffIgnoreWhitespace() ? `${empty} with whitespace hidden.` : `${empty}.`
     diffComparisonTarget = diff.comparisonTarget
     const linked = pendingDiffLineLink
     const selectedFile = pendingTurnFile

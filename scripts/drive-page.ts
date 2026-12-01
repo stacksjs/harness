@@ -968,7 +968,13 @@ check('a manual refresh reloads in-place edits and keeps the file expanded', tru
 writeFileSync(join(dir, 'notes.txt'), 'hello from the drive\n')
 const reviewComparison = changesPane.getByRole('combobox', { name: 'Git comparison' })
 await reviewComparison.selectOption('turn')
-await changesPane.getByRole('status').getByText('No changes in turn 1.', { exact: true }).waitFor()
+const recordedTurnStatus = changesPane.getByRole('status')
+await recordedTurnStatus.getByText('No changes in turn 1 with whitespace hidden.', { exact: true }).waitFor()
+const turnWhitespace = changesPane.getByRole('button', { name: 'Hide whitespace changes' })
+await turnWhitespace.click()
+await recordedTurnStatus.getByText('No changes in turn 1.', { exact: true }).waitFor()
+await turnWhitespace.click()
+await recordedTurnStatus.getByText('No changes in turn 1 with whitespace hidden.', { exact: true }).waitFor()
 check('recorded turn review excludes a file edit made after completion', await changedNotes.isHidden())
 check('the comparison picker has a full touch target at phone width', (await reviewComparison.boundingBox())!.height >= 44)
 await capture('changes-recorded-turn-phone')
@@ -5309,7 +5315,7 @@ check('visible Changes checks an unchanged Git revision without rebuilding its p
 await terminalHost.focus()
 await page.keyboard.type('git add ledger.txt && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm Signed-ledger')
 await page.keyboard.press('Enter')
-await ledgerChanges.getByText('No changes with whitespace hidden.', { exact: true }).waitFor()
+await ledgerChanges.getByText('No uncommitted changes with whitespace hidden.', { exact: true }).waitFor()
 await ledgerPanel.getByRole('region', { name: 'Repository status' }).getByText('Clean working tree', { exact: true }).waitFor()
 check('a terminal Git commit automatically updates the open Changes totals',
   await page.locator('[data-diff-file]').count() === 0
