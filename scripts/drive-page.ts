@@ -1052,6 +1052,52 @@ try {
   check('the phone file tree obeys the filter and focuses its patch',
     await fileTree.getByRole('button', { name: testPath, exact: true }).isHidden())
   await capture('changes-file-tree-phone')
+  for (let index = 0; index < 12; index++)
+    writeFileSync(join(dir, fixtureFolder, 'docs', 'entry-' + index + '.txt'), 'Extended file tree fixture\n')
+  await changesPane.getByRole('button', { name: 'Refresh changes' }).click()
+  await fileTree.getByRole('button', { name: fixtureFolder + '/docs/entry-9.txt', exact: true }).waitFor()
+  await compactFolder.click()
+  await nestedEntry.waitFor({ state: 'hidden' })
+  const nestedLink = new URLSearchParams({ file: fixtureNestedPath, side: 'after', line: '1', mode: 'session', ignoreWhitespace: '1' })
+  const statusRoute = '**/diff/status'
+  const releaseStatus = Promise.withResolvers<void>()
+  await page.route(statusRoute, async (route) => {
+    await releaseStatus.promise
+    await route.continue()
+  })
+  const linkedLine = changesPane.getByRole('region', { name: 'Patch for ' + fixtureNestedPath })
+    .getByRole('button', { name: 'After line 1', pressed: true })
+  const repositoryStatus = changesPane.getByRole('region', { name: 'Repository status' })
+  try {
+    await page.goto(page.url().split('#')[0] + '#diff?' + nestedLink)
+    await linkedLine.waitFor()
+    await repositoryStatus.waitFor({ state: 'hidden' })
+  }
+  finally {
+    releaseStatus.resolve()
+    await page.unroute(statusRoute)
+  }
+  await repositoryStatus.waitFor()
+  await page.waitForFunction(() => {
+    const line = document.querySelector('[data-diff-line-number][aria-pressed="true"]:not([hidden])')
+    if (!line || document.activeElement !== line) return false
+    const body = line.closest('[data-diff-body]')!.getBoundingClientRect()
+    const bounds = line.getBoundingClientRect()
+    return bounds.top >= body.top - 1 && bounds.bottom <= body.bottom + 1
+  })
+  check('a diff link opens the compact folder and scrolls its selected row below the sticky tree header',
+    await compactFolder.getAttribute('aria-expanded') === 'true'
+    && await nestedEntry.getAttribute('aria-current') === 'location'
+    && await nestedEntry.evaluate(row => {
+      const tree = row.closest('[data-diff-tree]')!
+      const header = tree.querySelector('[data-diff-tree-header]')!.getBoundingClientRect()
+      const bounds = row.getBoundingClientRect()
+      return tree.scrollTop > 0 && bounds.top >= header.bottom - 1 && bounds.bottom <= tree.getBoundingClientRect().bottom + 1
+    }))
+  check('the focused patch line stays visible when repository status arrives',
+    await linkedLine.evaluate(line => line.ownerDocument.activeElement === line))
+  await capture('changes-file-tree-linked-phone')
+  await page.evaluate(() => history.replaceState(history.state, '', location.pathname + location.search))
   await changesPane.getByRole('button', { name: 'Hide file tree', exact: true }).click()
   await page.setViewportSize({ width: 1440, height: 900 })
   await capture('changes-hide-tests-desktop')

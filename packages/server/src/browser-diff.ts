@@ -297,6 +297,21 @@ export function revealWorkspaceDiffLine(pane: Element | undefined, location: Dif
   else if (lineBounds.right > patchBounds.right) patch.scrollLeft += lineBounds.right - patchBounds.right
 }
 
+export function observeWorkspaceDiffLineLayout(pane: Element | undefined, location: DiffLineLocation): (() => void) | undefined {
+  const body = pane?.querySelector('[data-diff-body]')
+  if (!body) return
+  const observer = new ResizeObserver(() => {
+    const active = body.ownerDocument.activeElement
+    if (active?.getAttribute('data-diff-side') === location.side
+      && active.getAttribute('data-diff-number') === String(location.line)
+      && active.closest('[data-diff-path]')?.getAttribute('data-diff-path') === location.path
+      && body.contains(active))
+      revealWorkspaceDiffLine(pane, location)
+  })
+  observer.observe(body)
+  return () => observer.disconnect()
+}
+
 interface DiffDirectory {
   directories: Map<string, DiffDirectory>
   files: FileChange[]
@@ -353,6 +368,18 @@ export function moveWorkspaceDiffTreeFocus(event: KeyboardEvent): void {
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1
     : index + (event.key === 'ArrowDown' ? 1 : -1)
   nodes[Math.max(0, Math.min(next, nodes.length - 1))]?.focus()
+}
+
+export function revealWorkspaceDiffTreeSelection(pane: Element | undefined): void {
+  const tree = pane?.querySelector<HTMLElement>('[data-diff-tree]:not([hidden])')
+  const header = tree?.querySelector('[data-diff-tree-header]')
+  const selected = tree?.querySelector('[data-diff-tree-node][aria-current="location"]')
+  if (!tree || !header || !selected) return
+  const top = header.getBoundingClientRect().bottom
+  const bottom = tree.getBoundingClientRect().bottom
+  const row = selected.getBoundingClientRect()
+  if (row.top < top) tree.scrollTop += row.top - top
+  else if (row.bottom > bottom) tree.scrollTop += row.bottom - bottom
 }
 
 export function focusWorkspaceDiffFile(pane: Element | undefined, path: string): void {

@@ -12,7 +12,7 @@
     <button type="button" data-diff-tree-toggle hidden :hidden="!diffVisibleFiles().length" class="harness-icon-button"
       :aria-expanded="diffTreeShown() ? 'true' : 'false'" :aria-label="diffTreeShown() ? 'Hide file tree' : 'Show file tree'"
       :title="diffTreeShown() ? 'Hide file tree' : 'Show file tree'" aria-controls="harness-diff-file-tree"
-      @click="storedDiffTreeOpen.set(!diffTreeOpen())">
+      @click="toggleDiffTree">
       <span class="inline-block size-4 i-hugeicons-folder-01" aria-hidden="true"></span>
     </button>
     <button type="button" ref="diffCloseBox" @click="toggleDiff" aria-label="Close changes" title="Close changes" class="harness-icon-button">

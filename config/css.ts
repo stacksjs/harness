@@ -1384,6 +1384,7 @@ html:has(> body > :is([data-pr-workspace], [data-issue-workspace])), body:has(> 
   border-radius: 4px; text-align: start; font-size: 12px;
 }
 [data-diff-tree-node]:hover, [data-diff-tree-node][aria-current="location"], [data-diff-tree-toggle][aria-expanded="true"] { background: var(--workspace-hover); }
+[data-diff-tree-node][aria-current="location"] { box-shadow: inset 2px 0 var(--workspace-accent); }
 [data-diff-tree-node]:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: -2px; }
 [data-diff-tree-name] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-diff-tree-status] { margin-inline-start: auto; opacity: .75; font-size: 10px; }

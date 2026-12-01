@@ -2126,6 +2126,15 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   })
   let diffTreeDrag = null
 
+  function revealDiffTreeSelection() {
+    if (diffTreeShown()) void nextTick(() => diffTools?.revealWorkspaceDiffTreeSelection(changesPane.current))
+  }
+
+  function toggleDiffTree() {
+    storedDiffTreeOpen.set(!diffTreeOpen())
+    revealDiffTreeSelection()
+  }
+
   function selectDiffTreeRow(row) {
     if (row.kind === 'directory') {
       const collapsed = new Set(collapsedDiffDirectories())
@@ -8555,6 +8564,12 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   }
   useEventListener('resize', revealSelectedDiffLine)
 
+  effect(() => {
+    const linked = diffLineReveal()
+    if (!diffOpen() || !linked) return
+    return diffTools?.observeWorkspaceDiffLineLayout(changesPane.current, linked)
+  })
+
   function changeDiffLayout(layout) {
     if (layout !== 'stacked' && layout !== 'split') return
     diffLayout.set(layout)
@@ -8714,6 +8729,7 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
       for (const [path] of diffFileLimits()) void loadDiffContext(path)
     }
     else if (selectedFile && diffFileLimits().has(selectedFile)) void loadDiffContext(selectedFile)
+    if (selectedFile || linked) revealDiffTreeSelection()
     if (linked) void selectLinkedDiffLine(linked)
     if (selectedFile && diffOpen()) void nextTick(() => diffTools.focusWorkspaceDiffFile(changesPane.current, selectedFile))
   }
