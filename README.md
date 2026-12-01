@@ -257,7 +257,7 @@ Run the iOS project in the Simulator from Xcode. For Android, attach an emulator
 
 Buddy writes the projects and their build manifests under `storage/framework/mobile/`. Both development shells load the same Harness UI through Craft’s WebView. iOS uses Xcode and Android uses the Android SDK and Gradle.
 
-Run the installed iOS offline attachment fixture with a Debug Simulator build and XcodeGen available. The driver creates a disposable simulator and a synthetic Harness host. It saves the XCTest result, the queue and reconnect screenshots, and the delivery checks to the artifact directory.
+Run the installed iOS offline attachment fixture with a Debug Simulator build and the project’s Pantry XcodeGen installed. The driver creates a disposable simulator and a synthetic Harness host. It saves the XCTest result, the queue and reconnect screenshots, and the delivery checks to the artifact directory.
 
 ```sh
 bun --config=/dev/null scripts/drive-ios-offline.ts /path/to/Harness.app /path/to/ios-offline-artifacts

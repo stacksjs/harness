@@ -5,6 +5,7 @@ import { Database } from 'bun:sqlite'
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { generateXcodeProject, resolveXcodegen } from '@stacksjs/actions/build/ios-toolchain'
 import { prepareIosSimulatorDriver, serializeSimulatorSteps } from '@stacksjs/mobile/testing'
 import { serve } from '../packages/server/src/index'
 
@@ -18,6 +19,7 @@ const suppliedSimulator = process.env.HARNESS_IOS_SIMULATOR
 const abort = new AbortController()
 function stop() { abort.abort() }
 const bundleId = (await output(['/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', join(app, 'Info.plist')])).trim()
+const xcodegen = await resolveXcodegen(process.cwd())
 const root = mkdtempSync(join(tmpdir(), 'harness-ios-offline-'))
 mkdirSync(artifacts, { recursive: true })
 
@@ -165,6 +167,8 @@ try {
     bundleId,
     simulator: { output: join(root, 'Driver'), controlUrl: control.url.origin },
   })
+  generateXcodeProject(xcodegen, driver.output)
+  console.log('Generated the XCTest project with Pantry XcodeGen ' + xcodegen.version)
   const testApp = join(root, basename(app))
   cpSync(app, testApp, { recursive: true })
   const config = Bun.file(join(testApp, 'craft.config.json'))
@@ -188,7 +192,6 @@ try {
   await run(['xcrun', 'simctl', 'addmedia', simulator, image], { timeout: 300_000 })
   await run(['xcrun', 'simctl', 'install', simulator, testApp])
   await run(['xcrun', 'simctl', 'launch', simulator, bundleId])
-  await run(['xcodegen', 'generate'], { cwd: driver.output })
   await run(['xcodebuild', '-project', driver.projectName + '.xcodeproj', '-scheme', driver.projectName,
     '-destination', 'id=' + simulator, '-derivedDataPath', join(root, 'DerivedData'), '-resultBundlePath', join(artifacts, 'ios-offline.xcresult'),
     '-parallel-testing-enabled', 'NO', '-collect-test-diagnostics', 'never', '-jobs', '2', 'ONLY_ACTIVE_ARCH=YES', 'CODE_SIGNING_ALLOWED=NO', 'test'], { cwd: driver.output })
