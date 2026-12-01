@@ -5,6 +5,7 @@ export { default as GenerateStoragePreviewJob } from '@stacksjs/defaults/app/Job
 export { default as Inspire } from '@stacksjs/defaults/app/Jobs/Inspire.ts'
 export { default as OptimizeStorageImageJob } from '@stacksjs/defaults/app/Jobs/OptimizeStorageImageJob.ts'
 export { default as PruneModelsJob } from '@stacksjs/defaults/app/Jobs/PruneModelsJob.ts'
+export { default as PruneQuarantinedFilesJob } from '@stacksjs/defaults/app/Jobs/PruneQuarantinedFilesJob.ts'
 export { default as PruneQueryLogsJob } from '@stacksjs/defaults/app/Jobs/PruneQueryLogsJob.ts'
 export { default as PruneRetainedDataJob } from '@stacksjs/defaults/app/Jobs/PruneRetainedDataJob.ts'
 export { default as PublishScheduledPagesJob } from '@stacksjs/defaults/app/Jobs/PublishScheduledPagesJob.ts'
