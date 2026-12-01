@@ -112,7 +112,7 @@ try {
       adb('shell', 'uiautomator', 'dump', hierarchy)
       return adb('shell', 'cat', hierarchy).toString()
     }
-    const recordedState = async (name: string, matches: (tree: string) => boolean) => {
+    const recordedState = async (name: string, matches: (tree: string) => boolean, { captureScreen = true } = {}) => {
       const deadline = Date.now() + 60_000
       let tree = ''
       try {
@@ -126,7 +126,7 @@ try {
       }
       finally {
         writeFileSync(join(artifacts, name + '.xml'), tree)
-        writeFileSync(join(artifacts, name + '.png'), adb('exec-out', 'screencap', '-p'))
+        if (captureScreen) writeFileSync(join(artifacts, name + '.png'), adb('exec-out', 'screencap', '-p'))
       }
     }
     const editor = (tree: string) => tree.match(/<node\b[^>]*\bclass="android\.widget\.EditText"[^>]*>/u)?.[0]
@@ -194,7 +194,7 @@ try {
     const processId = adb('shell', 'pidof', appId).toString().trim()
     assert.ok(processId)
     adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
-    await recordedState('android-offline-background', tree => tree.includes('<node') && !tree.includes('package="' + appId + '"'))
+    await recordedState('android-offline-background', tree => tree.includes('<node') && !tree.includes('package="' + appId + '"'), { captureScreen: false })
     adb('shell', 'am', 'start', '-W', '-n', appId + '/.MainActivity')
     await recordedState('android-offline-resumed', hasUnsyncedDraft)
     assert.equal(adb('shell', 'pidof', appId).toString().trim(), processId)
