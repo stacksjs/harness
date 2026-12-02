@@ -521,6 +521,18 @@ const codexDriver: Driver = {
   ...driver,
   kind: 'codex',
   async probe(config, { includeModels } = {}) {
+    // Installed, signed in, advertising a model, and unable to run a turn:
+    // the version Harness refuses rather than letting it fail at send time.
+    if (config.home?.endsWith('/old-cli-home')) {
+      return {
+        status: 'ready',
+        version: 'codex-cli 0.141.0',
+        ...(includeModels ? { models: [{
+          id: 'fixture-old', name: 'Fixture Old', isDefault: true,
+          reasoningEfforts: ['medium'], defaultReasoningEffort: 'medium', speedTiers: [],
+        }] } : {}),
+      }
+    }
     const homeModel = config.home?.endsWith('/model-fixture-home')
     // The signed-out fixture carries the sentence a real CLI would: Providers
     // shows it under the short state, so the row says what to do about it.
@@ -703,6 +715,8 @@ const saveProvider = settingsDb.query('INSERT INTO provider_instances (id, profi
 saveProvider.run(1, providerProfileId, 'claude', '{"name":"Work"}')
 saveProvider.run(2, providerProfileId, 'claude', '{"name":"Personal"}')
 saveProvider.run(3, providerProfileId, 'codex', '{"name":"Design Review","chatGptClientId":"oaiapp_browser_fixture"}')
+settingsDb.query('INSERT INTO provider_instances (id, profile_id, driver_kind, config, resolved_home) VALUES (?, ?, ?, ?, ?)')
+  .run(5, providerProfileId, 'codex', '{"name":"Old CLI"}', 'old-cli-home')
 settingsDb.close()
 check('adds the folder and opens its untrusted workspace', harness.engine.current.workspaces.get(workspaceId)?.trusted === false
   && !(await page.locator('[data-composer]').isVisible()))
@@ -2213,12 +2227,23 @@ check('a driver that is not ready says why under its state',
 // so the row carries both.
 const codexCompatibility = page.locator('[data-agent-row="codex"] [data-agent-compatibility]')
 await codexCompatibility.waitFor()
-check('an unsupported CLI version is named beside the sign-in hint',
-  ((await codexCompatibility.textContent()) ?? '').includes('older than Harness supports')
+check('a CLI version that cannot run a turn is named beside the sign-in hint',
+  ((await codexCompatibility.textContent()) ?? '').includes('does not work with Harness')
   && ((await codexCompatibility.textContent()) ?? '').includes('Use 0.172.0.')
-  && await codexCompatibility.getAttribute('data-compatibility') === 'unsupported'
+  && await codexCompatibility.getAttribute('data-compatibility') === 'broken'
   && await codexReason.isVisible()
   && await page.locator('[data-agent-row="claude"] [data-agent-compatibility]').isHidden())
+
+// The rating rides with each saved account too, keyed to the account whose
+// CLI reported that version. The Claude accounts report no version, so they
+// carry no rating: a row stays quiet unless its own CLI was placed.
+const oldCliRating = page.locator('[data-account-compatibility][data-provider-instance="5"]')
+await oldCliRating.waitFor()
+check('the account on that version carries the rating, and an unrated account does not',
+  await oldCliRating.getAttribute('data-compatibility') === 'broken'
+  && ((await oldCliRating.textContent()) ?? '').includes('does not work with Harness')
+  && ((await oldCliRating.textContent()) ?? '').includes('Use 0.172.0.')
+  && await page.locator('[data-account-compatibility][data-provider-instance="1"]').count() === 0)
 await capture('settings-provider-accounts')
 
 // Disconnecting a managed ChatGPT plan from the host. The consequence reaches
@@ -2284,6 +2309,32 @@ await settingsDialog.waitFor({ state: 'hidden', timeout: 4000 })
 await page.waitForFunction(() => document.querySelector('[data-terminal]')?.hasAttribute('hidden') === false, undefined, { timeout: 4000 })
 await page.waitForFunction(() => (document.querySelector('[data-terminal-screen]')?.textContent ?? '').includes('Codex test sign-in'), undefined, { timeout: 8000 })
 check('Log in opens the terminal and runs the fixture login command', true)
+
+// A CLI that is installed, signed in and advertising a model can still be
+// unable to run a turn. The refusal arrives on the thread the user is looking
+// at, before the CLI is started: letting it launch would fail this prompt from
+// inside the provider, naming a model rather than the version.
+const oldCliKey = 'old-cli-version-thread'
+await harness.engine.dispatch({ id: oldCliKey, at: Date.now(), command: {
+  type: 'session.create', workspaceId, driverKind: 'codex', providerInstanceId: 5,
+} })
+const oldCliThread = derivedId(oldCliKey)
+const codexTurnsBeforeRefusal = fixtureCodexTurns.length
+await page.goto(new URL(`/s/${oldCliThread}`, baseUrl).href)
+// Fill first: the send button is disabled while the composer is empty, so
+// waiting for it to be enabled before typing waits for something that cannot
+// happen yet.
+await page.locator('[data-prompt]').fill('Review the fixture on the old CLI.')
+await page.locator('[data-composer][data-session-online="true"] [data-send]:enabled').waitFor()
+await page.locator('[data-send]').click()
+const versionRefusal = page.locator('[data-session-error]')
+await versionRefusal.waitFor()
+check('a CLI that cannot run a turn is refused before it starts',
+  (await versionRefusal.textContent()) === 'Codex 0.141.0 does not work with Harness. Update Codex to 0.172.0, then send again.'
+  && fixtureCodexTurns.length === codexTurnsBeforeRefusal
+  && harness.engine.current.sessions.get(oldCliThread)?.state === 'failed')
+await capture('thread-provider-version-refused')
+await page.goto(`${baseUrl}/?workspace=${workspaceId}`)
 
 // 14. The desktop menu bar: the island declares it through craft's bridge
 // (stubbed above), with an Edit menu of role items — the roles are what make

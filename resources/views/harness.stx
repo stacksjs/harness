@@ -1670,7 +1670,7 @@ defineClientPayload({
             <span class="text-[11px] opacity-60" :text="account.stateText"></span>
           </div>
           <p :if="account.message" data-account-reason class="mt-0.5 break-words text-[11px] text-neutral-600 dark:text-neutral-300" :text="account.message"></p>
-          <p :if="account.compatibility" data-account-compatibility :data-compatibility="account.compatibility?.status"
+          <p :if="account.compatibility" data-account-compatibility :data-provider-instance="account.id" :data-compatibility="account.compatibility?.status"
             class="mt-0.5 break-words text-[11px] text-amber-700 dark:text-amber-300" :text="account.compatibility?.message"></p>
           {{--
             Turning an account off keeps its launch settings and its stored
