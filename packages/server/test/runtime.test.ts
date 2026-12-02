@@ -2046,6 +2046,41 @@ describe('a turn drives the provider', () => {
     expect(byKind.get('cursor')).toEqual({ kind: 'cursor', status: 'ready', version: '1.2.3' })
   })
 
+  it('rates the installed provider version in the catalog', async () => {
+    const databasePath = join(dir, 'compatibility.sqlite')
+    prepareDatabase(databasePath)
+    const { driver } = fakeDriver([])
+    const versions: Partial<Record<string, string>> = {
+      codex: 'codex-cli 0.141.0',
+      claude: '0.141.0',
+      opencode: '0.171.0-alpha.13.2',
+    }
+    harness = await serve({
+      port,
+      databasePath,
+      resolveDriver: kind => ({ ...driver, kind, async probe() { return { status: 'ready', ...(versions[kind] ? { version: versions[kind] } : {}) } } }),
+    })
+    const catalog = await fetch(`http://127.0.0.1:${port}/drivers?workspace=0`).then(response => response.json())
+    const byKind = new Map<string, { status: string, version?: string, compatibility?: { status: string, message: string } }>(
+      catalog.drivers.map((entry: { kind: string }) => [entry.kind, entry]),
+    )
+
+    // Ready and unusable at once: the version that advertised a catalog it
+    // then refused. The rating is what the row has to say.
+    expect(byKind.get('codex')?.status).toBe('ready')
+    expect(byKind.get('codex')?.compatibility).toEqual({
+      status: 'unsupported',
+      message: 'This version of the CLI is older than Harness supports, and sends may fail on models it advertises. Use 0.172.0.',
+      recommendedVersion: '0.172.0',
+      recommendedRange: '>=0.171.0',
+    })
+
+    // The same version number on a driver the table says nothing about, and a
+    // prerelease of the supported line, are both left unrated.
+    expect(byKind.get('claude')).toEqual({ kind: 'claude', status: 'ready', version: '0.141.0' })
+    expect(byKind.get('opencode')).toEqual({ kind: 'opencode', status: 'ready', version: '0.171.0-alpha.13.2' })
+  })
+
   it('creates projectless threads on an empty profile and keeps separate host folders', async () => {
     const databasePath = join(dir, 'test.sqlite')
     const scratchDirectory = join(dir, 'scratch')

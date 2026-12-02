@@ -524,7 +524,7 @@ const codexDriver: Driver = {
     const homeModel = config.home?.endsWith('/model-fixture-home')
     // The signed-out fixture carries the sentence a real CLI would: Providers
     // shows it under the short state, so the row says what to do about it.
-    if (!homeModel && !fixtureCodexReady) return { status: 'unauthenticated', message: 'run `codex login`' }
+    if (!homeModel && !fixtureCodexReady) return { status: 'unauthenticated', message: 'run `codex login`', version: '0.141.0' }
     const id = homeModel ? 'fixture-fast' : 'fixture-default'
     return {
       status: 'ready',
@@ -2208,6 +2208,17 @@ await codexReason.waitFor()
 check('a driver that is not ready says why under its state',
   await codexReason.textContent() === 'run `codex login`'
   && await page.locator('[data-agent-row="claude"] [data-agent-reason]').isHidden())
+
+// Signed out and too old at once: each sentence asks for a different thing,
+// so the row carries both.
+const codexCompatibility = page.locator('[data-agent-row="codex"] [data-agent-compatibility]')
+await codexCompatibility.waitFor()
+check('an unsupported CLI version is named beside the sign-in hint',
+  ((await codexCompatibility.textContent()) ?? '').includes('older than Harness supports')
+  && ((await codexCompatibility.textContent()) ?? '').includes('Use 0.172.0.')
+  && await codexCompatibility.getAttribute('data-compatibility') === 'unsupported'
+  && await codexReason.isVisible()
+  && await page.locator('[data-agent-row="claude"] [data-agent-compatibility]').isHidden())
 await capture('settings-provider-accounts')
 
 // Turning a saved account off. The row and its per-account settings stay, the

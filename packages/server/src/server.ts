@@ -66,6 +66,7 @@ import { generatedPullRequestText, openRepositoryPullRequest, parsePullRequestSu
 import { readRepositoryPullRequestChecks } from './repository-pull-request-checks'
 import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, syncRepository } from './repository-sync'
 import type { RepositorySyncAction } from './repository-sync'
+import { providerCompatibility } from './provider-compatibility'
 import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances, setSavedProviderEnabled, turnedOffAccount } from './provider-instances'
 import type { LaunchSleepInhibitor } from './keep-awake'
 import { hostSleepInhibitor, keepAwake } from './keep-awake'
@@ -584,6 +585,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   // that ran out of time. Every driver writes these without naming a path, so
   // forwarding them keeps the catalog's no-paths guarantee.
   type PublicProbe = Pick<ProbeResult, 'status' | 'version' | 'message' | 'models' | 'agents' | 'usage' | 'authentication'>
+    & { compatibility?: ReturnType<typeof providerCompatibility> }
   const driverProbes = new Map<string, { at: number, refreshed: boolean, result: Promise<PublicProbe> }>()
 
   function probeDriver(kind: DriverKind, config: DriverConfig, { includeModels, includeUsage }: DriverProbeOptions, refresh = false, credentialVersion?: string): Promise<PublicProbe> {
@@ -601,7 +603,11 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
       if (!driver) return { status: 'unavailable' }
       try {
         const { status, version, message, models, agents, usage, authentication } = await driver.probe(config, { includeModels, includeUsage })
-        return { status, version, ...(message && status !== 'ready' ? { message } : {}), ...(authentication ? { authentication } : {}), ...(includeModels && models ? { models } : {}),
+        // A ready CLI can still be a version that refuses every send, so the
+        // rating rides along with the status rather than replacing it.
+        const compatibility = providerCompatibility(kind, version)
+        return { status, version, ...(compatibility ? { compatibility } : {}),
+          ...(message && status !== 'ready' ? { message } : {}), ...(authentication ? { authentication } : {}), ...(includeModels && models ? { models } : {}),
           ...(includeModels && agents ? { agents } : {}), ...(includeUsage && usage ? { usage } : {}) }
       }
       catch {
