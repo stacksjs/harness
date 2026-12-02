@@ -2221,6 +2221,37 @@ check('an unsupported CLI version is named beside the sign-in hint',
   && await page.locator('[data-agent-row="claude"] [data-agent-compatibility]').isHidden())
 await capture('settings-provider-accounts')
 
+// Disconnecting a managed ChatGPT plan from the host. The consequence reaches
+// threads the user is not looking at, so it is stated before it happens, and
+// the account survives the disconnect so reconnecting is the same account.
+const managedDisconnect = page.locator('[data-chatgpt-disconnect][data-provider-instance="3"]')
+await managedDisconnect.waitFor()
+check('only a managed plan offers an in-app disconnect',
+  await page.locator('[data-chatgpt-disconnect]').count() === 1)
+await managedDisconnect.click()
+const managedConfirm = page.locator('[data-chatgpt-disconnect-confirm]')
+await managedConfirm.waitFor()
+check('the disconnect states that running threads stop and their history stays',
+  ((await managedConfirm.textContent()) ?? '').includes('Running threads on this account stop')
+  && ((await managedConfirm.textContent()) ?? '').includes('reconnect the same account later')
+  && await page.getByRole('button', { name: 'Keep connected' }).evaluate(button => button === document.activeElement))
+await page.getByRole('button', { name: 'Keep connected' }).click()
+await managedConfirm.waitFor({ state: 'hidden' })
+check('keeping the plan connected leaves the account alone', await managedDisconnect.isVisible())
+await managedDisconnect.click()
+await page.getByRole('button', { name: 'Disconnect plan' }).click()
+const managedStatus = page.locator('[data-chatgpt-disconnect-status]')
+await managedStatus.waitFor()
+// The row keeps its name and its Disconnect, so the account is still there to
+// reconnect. Counting the name on the page would also match the status
+// sentence, which repeats it.
+check('the host reports the disconnect and keeps the account listed',
+  ((await managedStatus.textContent()) ?? '').includes('Disconnected ChatGPT plan \u00b7 Design Review')
+  && await page.locator('[data-chatgpt-disconnect-error]').count() === 0
+  && await managedDisconnect.isVisible()
+  && await page.locator('[data-chatgpt-disconnect-confirm]').count() === 0)
+await capture('settings-provider-plan-disconnected')
+
 // Turning a saved account off. The row and its per-account settings stay, the
 // host stops probing its CLI, and the composer will not start a thread on it
 // until it is turned back on.
