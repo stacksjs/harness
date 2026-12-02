@@ -2069,8 +2069,8 @@ describe('a turn drives the provider', () => {
     // then refused. The rating is what the row has to say.
     expect(byKind.get('codex')?.status).toBe('ready')
     expect(byKind.get('codex')?.compatibility).toEqual({
-      status: 'unsupported',
-      message: 'This version of the CLI is older than Harness supports, and sends may fail on models it advertises. Use 0.172.0.',
+      status: 'broken',
+      message: 'This version of the CLI does not work with Harness. Use 0.172.0.',
       recommendedVersion: '0.172.0',
       recommendedRange: '>=0.171.0',
     })
@@ -2079,6 +2079,96 @@ describe('a turn drives the provider', () => {
     // prerelease of the supported line, are both left unrated.
     expect(byKind.get('claude')).toEqual({ kind: 'claude', status: 'ready', version: '0.141.0' })
     expect(byKind.get('opencode')).toEqual({ kind: 'opencode', status: 'ready', version: '0.171.0-alpha.13.2' })
+  })
+
+  it('refuses to launch a version that cannot run a turn, and sends once it is updated', async () => {
+    const databasePath = join(dir, 'broken-launch.sqlite')
+    prepareDatabase(databasePath)
+    const { driver } = fakeDriver([
+      { type: 'assistant-delta', text: 'The updated CLI ran the turn.' },
+      { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 },
+    ])
+    let version = 'codex-cli 0.141.0'
+    let created = 0
+    harness = await serve({
+      port: 0,
+      databasePath,
+      resolveDriver: kind => ({
+        ...driver,
+        kind,
+        async probe() { return { status: 'ready', version } },
+        async create(config) {
+          created++
+          return driver.create(config)
+        },
+      }),
+    })
+    const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    try {
+      const { sessionId } = await bootstrap(client, dir, false, undefined, 'codex')
+      client.send({ t: 'dispatch', envelope: {
+        id: 'broken-version-turn', at: 5, command: { type: 'session.turn.start', sessionId, text: 'Review the fixture.' },
+      } })
+
+      // The refusal names the installed version and the one to install. The
+      // CLI is never started: letting it run would fail the same prompt from
+      // inside the provider, naming a model rather than the version.
+      const refused = await client.waitFor('session.failed')
+      expect(refused.message).toBe('Codex 0.141.0 does not work with Harness. Update Codex to 0.172.0, then send again.')
+      expect(created).toBe(0)
+      expect(harness.engine.current.sessions.get(sessionId)?.state).toBe('failed')
+      expect(harness.engine.current.sessions.get(sessionId)?.turns.at(-1)?.status).not.toBe('complete')
+
+      // Updating the CLI is the whole remedy, and the same thread takes it.
+      version = '0.172.0'
+      client.send({ t: 'dispatch', envelope: {
+        id: 'updated-version-turn', at: 6, command: { type: 'session.turn.start', sessionId, text: 'Review the fixture again.' },
+      } })
+      expect(await client.waitFor('turn.completed')).toBeTruthy()
+      expect(created).toBe(1)
+      expect(harness.engine.current.sessions.get(sessionId)?.state).toBe('idle')
+    }
+    finally {
+      client.close()
+    }
+  })
+
+  it('leaves a version it merely does not support to the user', async () => {
+    const databasePath = join(dir, 'unsupported-launch.sqlite')
+    prepareDatabase(databasePath)
+    const { driver } = fakeDriver([
+      { type: 'assistant-delta', text: 'The old CLI ran the turn anyway.' },
+      { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 },
+    ])
+    let created = 0
+    harness = await serve({
+      port: 0,
+      databasePath,
+      // 0.170.0 sits in the unsupported range, which nobody has observed
+      // failing. Providers says so; the launch is still the user's to make.
+      resolveDriver: kind => ({
+        ...driver,
+        kind,
+        async probe() { return { status: 'ready', version: '0.170.0' } },
+        async create(config) {
+          created++
+          return driver.create(config)
+        },
+      }),
+    })
+    const client = await Client.connect(`ws://127.0.0.1:${port}/ws`)
+    try {
+      const { sessionId } = await bootstrap(client, dir, false, undefined, 'codex')
+      client.send({ t: 'dispatch', envelope: {
+        id: 'unsupported-version-turn', at: 5, command: { type: 'session.turn.start', sessionId, text: 'Review the fixture.' },
+      } })
+      expect(await client.waitFor('turn.completed')).toBeTruthy()
+      expect(created).toBe(1)
+      expect(harness.engine.current.sessions.get(sessionId)?.state).toBe('idle')
+    }
+    finally {
+      client.close()
+    }
   })
 
   it('creates projectless threads on an empty profile and keeps separate host folders', async () => {

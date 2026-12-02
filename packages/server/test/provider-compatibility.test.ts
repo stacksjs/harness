@@ -1,26 +1,31 @@
 import { describe, expect, it } from 'bun:test'
-import { providerCompatibility, providerCompatibilityPolicies } from '../src/provider-compatibility'
+import { brokenRuntimeRefusal, providerCompatibility, providerCompatibilityPolicies } from '../src/provider-compatibility'
 
 const codex = providerCompatibilityPolicies.find(policy => policy.driver === 'codex')!
 
 describe('rating an installed provider CLI', () => {
   it('rates the version that refused its own catalog, and the line that replaced it', () => {
     // The recorded case: 0.141.0 listed a model and then refused to send it.
+    // That is a measured failure, so it is broken rather than merely old.
     const old = providerCompatibility('codex', '0.141.0')
-    expect(old?.status).toBe('unsupported')
-    expect(old?.message).toContain('older than Harness supports')
+    expect(old?.status).toBe('broken')
+    expect(old?.message).toContain('does not work with Harness')
     expect(old?.message).toContain('Use 0.172.0.')
     expect(old?.recommendedVersion).toBe('0.172.0')
 
+    // Its neighbours in the same old line were never run, so they are
+    // outside the supported range rather than condemned.
     expect(providerCompatibility('codex', '0.170.0')?.status).toBe('unsupported')
+    expect(providerCompatibility('codex', '0.140.0')?.status).toBe('unsupported')
+    expect(providerCompatibility('codex', '0.142.0')?.status).toBe('unsupported')
     expect(providerCompatibility('codex', '0.171.0')).toBeUndefined()
     expect(providerCompatibility('codex', '0.172.0')).toBeUndefined()
   })
 
   it('reads the version out of whatever the CLI printed', () => {
-    expect(providerCompatibility('codex', 'codex-cli 0.141.0')?.status).toBe('unsupported')
-    expect(providerCompatibility('codex', 'v0.141.0')?.status).toBe('unsupported')
-    expect(providerCompatibility('codex', '  0.141.0  ')?.status).toBe('unsupported')
+    expect(providerCompatibility('codex', 'codex-cli 0.141.0')?.status).toBe('broken')
+    expect(providerCompatibility('codex', 'v0.141.0')?.status).toBe('broken')
+    expect(providerCompatibility('codex', '  0.141.0  ')?.status).toBe('broken')
   })
 
   it('says nothing about a version it cannot place', () => {
@@ -80,5 +85,50 @@ describe('rating an installed provider CLI', () => {
     expect(rate('broken')?.message).toContain('does not work with Harness')
     expect(rate('graceful')?.message).toContain('some features unavailable')
     expect(rate('broken')?.status).toBe('broken')
+  })
+})
+
+describe('refusing to launch a CLI that cannot run a turn', () => {
+  const advisory = (status: 'broken' | 'unsupported' | 'graceful') =>
+    providerCompatibility('codex', '0.141.0', [{ ...codex, ranges: [{ range: '<0.171.0', status }] }])
+
+  it('names the installed version and the version to install', () => {
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: '0.141.0', advisory: advisory('broken') }))
+      .toBe('Codex 0.141.0 does not work with Harness. Update Codex to 0.172.0, then send again.')
+  })
+
+  it('refuses only a broken rating', () => {
+    // Being older than Harness supports is a warning. The user may still have
+    // reasons to run it, and sends on it have not been observed to fail.
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: '0.141.0', advisory: advisory('unsupported') })).toBeUndefined()
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: '0.141.0', advisory: advisory('graceful') })).toBeUndefined()
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: '0.172.0', advisory: undefined })).toBeUndefined()
+  })
+
+  it('names the version the way the rating read it', () => {
+    // `Codex codex-cli 0.141.0` names the CLI twice. The refusal reads the
+    // number out of whatever the CLI printed, exactly as the rating does.
+    for (const printed of ['codex-cli 0.141.0', 'v0.141.0', '  0.141.0  '])
+      expect(brokenRuntimeRefusal({ name: 'Codex', version: printed, advisory: advisory('broken') }))
+        .toBe('Codex 0.141.0 does not work with Harness. Update Codex to 0.172.0, then send again.')
+  })
+
+  it('says nothing when the CLI did not report a version', () => {
+    // A rating cannot be reached without a version, so this is belt and
+    // braces: it keeps a caller from refusing on a stale advisory.
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: undefined, advisory: advisory('broken') })).toBeUndefined()
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: '', advisory: advisory('broken') })).toBeUndefined()
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: 'codex-cli', advisory: advisory('broken') })).toBeUndefined()
+  })
+
+  it('falls back to the range, then to a plain newer version', () => {
+    const ranges = [{ range: '<0.171.0', status: 'broken' as const }]
+    const onlyRange = providerCompatibility('codex', '0.141.0',
+      [{ driver: 'codex', ranges, recommendedRange: '>=0.171.0' }])
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: '0.141.0', advisory: onlyRange }))
+      .toContain('Update Codex to >=0.171.0')
+    const neither = providerCompatibility('codex', '0.141.0', [{ driver: 'codex', ranges }])
+    expect(brokenRuntimeRefusal({ name: 'Codex', version: '0.141.0', advisory: neither }))
+      .toContain('Update Codex to a newer version')
   })
 })
