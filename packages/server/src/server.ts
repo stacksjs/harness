@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto'
 import { access as checkAccess, constants, lstat, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import type { ChatGptTransport } from '@harness/drivers'
 import { ChatGptCredentialStore, driverKinds, providerConfigPath, resolveDriver as resolveRegisteredDriver } from '@harness/drivers'
 import type { DoomedWorktree } from './runtime'
 import { CborError, decode, encode, environmentDescriptorPath, issueReference, issueRepositoryKey, inputResponseValues, isPermissionMode, isPermissionModeAbove, normalizePullRequestTitle, questionAllowsAttachments, samePullRequestIdentity, validInputAnswers } from '@harness/contract'
@@ -67,6 +68,7 @@ import { readRepositoryPullRequestChecks } from './repository-pull-request-check
 import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, syncRepository } from './repository-sync'
 import type { RepositorySyncAction } from './repository-sync'
 import { providerCompatibility } from './provider-compatibility'
+import { accountThreads, disconnectManagedChatGpt } from './managed-chatgpt'
 import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances, setSavedProviderEnabled, turnedOffAccount } from './provider-instances'
 import type { LaunchSleepInhibitor } from './keep-awake'
 import { hostSleepInhibitor, keepAwake } from './keep-awake'
@@ -122,6 +124,8 @@ export interface ServeOptions {
   /** Host-owned storage for projectless sessions. */
   scratchDirectory?: string
   chatGptCredentialDirectory?: string
+  /** Stand in for OpenAI's endpoints, so renewal and revocation can be exercised offline. */
+  chatGptTransport?: ChatGptTransport
   kiroCredentialDirectory?: string
   /** Override the default CLI history homes for an isolated host or fixture. */
   usageHistoryHomes?: Partial<Record<HistoryProvider, string>>
@@ -290,7 +294,7 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
   const projectScripts = new ProjectScripts(databasePath)
   const projectSetup = new ProjectSetup(databasePath)
   const settlementAbort = new AbortController()
-  const chatGptCredentials = new ChatGptCredentialStore(options.chatGptCredentialDirectory ?? chatGptCredentialDirectory())
+  const chatGptCredentials = new ChatGptCredentialStore(options.chatGptCredentialDirectory ?? chatGptCredentialDirectory(), options.chatGptTransport)
   const kiroCredentials = new KiroCredentialStore(options.kiroCredentialDirectory ?? kiroCredentialDirectory())
   const engine = new Engine({
     store,
@@ -3411,6 +3415,47 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return Response.json({ error: 'Could not save the provider account on this host.' }, { status: 500, headers })
         }
         return Response.json({ account: accountId, enabled }, { headers })
+      }
+
+      // Disconnecting a managed ChatGPT plan. Host-only for the same reason
+      // the catalog hides these accounts from paired clients: the credential
+      // lives on this host and nobody else gets to spend or revoke it.
+      if (url.pathname === '/providers/chatgpt') {
+        const site = request.headers.get('sec-fetch-site')
+        const headers = { 'cache-control': 'private, no-store' }
+        if (site === 'cross-site' || site === 'same-site' || !canUseHostPrivileges(request, url)
+          || !isLoopbackHost(srv.requestIP(request)?.address ?? ''))
+          return new Response(null, { status: 403, headers })
+        if (request.method !== 'POST') return new Response(null, { status: 405, headers: { ...headers, allow: 'POST' } })
+        const profileId = Number(url.searchParams.get('profile'))
+        if (!engine.current.profiles.has(profileId))
+          return Response.json({ error: 'Choose a Harness profile.' }, { status: 404, headers })
+        const body = await readRepositoryInput(request, 1024)
+        const accountId = Number(body?.account)
+        if (!Number.isSafeInteger(accountId) || accountId <= 0 || body?.action !== 'disconnect')
+          return Response.json({ error: 'Choose a ChatGPT plan account to disconnect.' }, { status: 400, headers })
+        const clientId = savedProviders.list(profileId).find(account => account.id === accountId)?.launch.chatGptClientId
+        if (!clientId)
+          return Response.json({ error: 'Choose a ChatGPT plan account in this profile.' }, { status: 404, headers })
+        try {
+          const result = await disconnectManagedChatGpt({
+            threads: accountThreads(engine.current, profileId, accountId),
+            stopThread: async (sessionId) => {
+              const stop = await engine.dispatchInternal({
+                id: `chatgpt_disconnect_${accountId}_${sessionId}_${crypto.randomUUID()}`,
+                at: Date.now(),
+                command: { type: 'session.stop', sessionId },
+              })
+              broadcast(stop.events)
+              await runtime.stopSession(sessionId)
+            },
+            signOut: () => chatGptCredentials.signOut(clientId),
+          })
+          return Response.json({ account: accountId, ...result }, { headers })
+        }
+        catch {
+          return Response.json({ error: 'Could not disconnect the ChatGPT plan on this host.' }, { status: 500, headers })
+        }
       }
 
       if (url.pathname === '/drivers') {
