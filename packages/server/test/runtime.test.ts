@@ -2484,6 +2484,156 @@ describe('a turn drives the provider', () => {
     }
   })
 
+  it('disconnects a managed ChatGPT plan from the host, stopping its threads and keeping their history', async () => {
+    const databasePath = join(dir, 'test.sqlite')
+    const credentialsPath = join(dir, 'credentials')
+    using db = new Database(databasePath)
+    db.exec(`
+      CREATE TABLE profiles (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE provider_instances (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id INTEGER NOT NULL REFERENCES profiles(id), driver_kind TEXT,
+        binary_path TEXT, resolved_home TEXT, config TEXT, status TEXT
+      );
+    `)
+    const clientId = 'oaiapp_disconnect_fixture'
+    // Stands in for OpenAI: a discovery document and a revocation endpoint that
+    // answers however the test needs, so no request leaves the machine.
+    let revocationStatus = 200
+    const revocations: string[] = []
+    const transport = {
+      fetch: Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+        if (url.pathname === '/.well-known/openid-configuration') {
+          return Response.json({ issuer: 'https://auth.openai.com', revocation_endpoint: 'https://auth.openai.com/oauth/revoke' })
+        }
+        if (url.pathname === '/oauth/revoke') {
+          revocations.push(String(init?.body))
+          return new Response(null, { status: revocationStatus })
+        }
+        return new Response(null, { status: 404 })
+      }, { preconnect() {} }),
+    }
+    const store = new ChatGptCredentialStore(credentialsPath, transport)
+    const session = {
+      clientId,
+      subject: 'fixture-disconnect-account',
+      accessToken: 'fixture-disconnect-access-token',
+      refreshToken: 'fixture-disconnect-refresh',
+      idToken: 'fixture-disconnect-id-token',
+      scopes: ['openid', 'resource.invoke', 'chatgpt.tokens.use.direct'],
+      expiresAt: Date.now() + 3_600_000,
+    }
+    await store.saveSession(session)
+
+    const stopped: string[] = []
+    const { driver } = fakeDriver([
+      { type: 'session-bound', providerSessionId: 'managed-disconnect-native' },
+      { type: 'assistant-delta', text: 'Recorded before the disconnect.' },
+      { type: 'turn-complete', tokensIn: 1, tokensOut: 1, costMicros: 0 },
+    ])
+    harness = await serve({
+      port, databasePath, remote: true, localTokenPath: join(dir, 'host-token'),
+      chatGptCredentialDirectory: credentialsPath, chatGptTransport: transport,
+      resolveDriver: kind => ({
+        ...driver,
+        kind,
+        async probe(config) {
+          const connected = await config.chatGptPlan?.connected()
+          return { status: connected === false ? 'unauthenticated' : 'ready', message: connected === false ? 'Reconnect the ChatGPT plan on this host.' : undefined }
+        },
+        async create(config) {
+          const instance = await driver.create(config)
+          return { ...instance, async stop() {
+            stopped.push('managed')
+            await instance.stop()
+          } }
+        },
+      }),
+    })
+    const access = harness.access!
+    const { code } = access.openPairing()
+    const paired = await access.redeem(code, 'Test Device')
+    if (!paired.ok) throw new Error('Fixture device pairing failed')
+    const host = await Client.connect(`ws://127.0.0.1:${port}/ws`, access.localToken)
+    try {
+      const key = 'managed-disconnect-project'
+      const workspaceId = derivedId(key)
+      await harness.engine.dispatch({ id: key, at: 1, command: { type: 'workspace.register', path: dir, trusted: true } })
+      const accountId = addSavedProvider(databasePath, workspaceId, { kind: 'codex', name: 'Fixture plan', chatGptClientId: clientId })
+      const cliAccountId = addSavedProvider(databasePath, workspaceId, { kind: 'codex', name: 'Fixture CLI login', home: join(dir, 'codex-home') })
+      await harness.engine.dispatch({ id: 'managed-thread', at: 2, command: {
+        type: 'session.create', workspaceId, driverKind: 'codex', providerInstanceId: accountId,
+      } })
+      const sessionId = derivedId('managed-thread')
+      host.send({ t: 'subscribe', sessionId })
+      host.send({ t: 'dispatch', envelope: { id: 'managed-turn', at: 3, command: { type: 'session.turn.start', sessionId, text: 'fixture prompt' } } })
+      expect(await host.waitFor('turn.completed')).toBeTruthy()
+      expect(harness.engine.current.sessions.get(sessionId)?.state).toBe('idle')
+
+      const disconnect = (token: string, body: unknown, method = 'POST', origin?: string) =>
+        fetch(`http://127.0.0.1:${port}/providers/chatgpt?profile=${workspaceId}`, {
+          method,
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(origin ? { origin } : {}) },
+          ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
+        })
+
+      // The credential lives on this host, so nobody else gets to revoke it.
+      expect((await disconnect(paired.token, { account: accountId, action: 'disconnect' })).status).toBe(403)
+      expect((await disconnect(access.localToken, { account: accountId, action: 'disconnect' }, 'POST', 'https://outside.example')).status).toBe(403)
+      expect((await disconnect(access.localToken, null, 'GET')).status).toBe(405)
+      expect((await disconnect(access.localToken, { account: accountId })).status).toBe(400)
+      expect((await disconnect(access.localToken, { account: 0, action: 'disconnect' })).status).toBe(400)
+      // A CLI login is a different connection and is not disconnected here.
+      expect((await disconnect(access.localToken, { account: cliAccountId, action: 'disconnect' })).status).toBe(404)
+      expect(await store.connected(clientId)).toBe(true)
+      expect(stopped).toEqual([])
+
+      const response = await disconnect(access.localToken, { account: accountId, action: 'disconnect' })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ account: accountId, stopped: [sessionId], revoked: true })
+      expect(revocations).toEqual([new URLSearchParams({ client_id: clientId, token: session.refreshToken, token_type_hint: 'refresh_token' }).toString()])
+      expect(stopped).toEqual(['managed'])
+
+      // Stopped, with the turn it already ran still in the log.
+      const thread = harness.engine.current.sessions.get(sessionId)
+      expect(thread?.state).toBe('stopped')
+      expect(thread?.turns.map(turn => turn.status)).toEqual(['complete'])
+      expect(db.query('SELECT 1 FROM events WHERE session_id = ? AND type = ?').get(sessionId, 'session.stopped')).toBeTruthy()
+
+      // The account and its registration both survive, so reconnecting is the
+      // same account rather than a new one.
+      expect(await store.connected(clientId)).toBe(false)
+      expect(await store.registration(clientId)).toMatchObject({ clientId, subject: session.subject })
+      const catalog = await fetch(`http://127.0.0.1:${port}/drivers?workspace=${workspaceId}`, {
+        headers: { authorization: `Bearer ${access.localToken}` },
+      }).then(response => response.json())
+      expect(catalog.accounts).toContainEqual({
+        id: accountId, kind: 'codex', name: 'Fixture plan', auth: 'chatgpt',
+        status: 'unauthenticated', message: 'Reconnect the ChatGPT plan on this host.',
+      })
+
+      // Disconnecting an account that is already disconnected has nothing to
+      // revoke and nothing to stop, and is not an error.
+      const repeated = await disconnect(access.localToken, { account: accountId, action: 'disconnect' })
+      expect(await repeated.json()).toEqual({ account: accountId, stopped: [], revoked: true })
+
+      // Reconnected, then disconnected while OpenAI refuses the revocation:
+      // the host credential still goes, and the host says it could not be
+      // confirmed rather than reporting a revocation that did not happen.
+      await store.saveSession(session)
+      revocationStatus = 400
+      const unconfirmed = await disconnect(access.localToken, { account: accountId, action: 'disconnect' })
+      expect(await unconfirmed.json()).toEqual({ account: accountId, stopped: [], revoked: false })
+      expect(await store.connected(clientId)).toBe(false)
+      const persisted = JSON.stringify([db.query('SELECT payload FROM events').all(), db.query('SELECT config FROM provider_instances').all()])
+      expect(persisted).not.toContain(session.refreshToken)
+      expect(persisted).not.toContain(session.accessToken)
+    }
+    finally {
+      host.close()
+    }
+  })
+
   it('streams deltas into the log as they arrive', async () => {
     const { driver } = fakeDriver([
       { type: 'session-bound', providerSessionId: 'prov_1' },
