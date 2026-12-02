@@ -1690,6 +1690,29 @@ defineClientPayload({
             <button type="button" :if="account.keyConfigured" :disabled="kiroKeyBusy()" @click="openKiroKeyRemoval(account)" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15"
               :aria-label="'Remove key for ' + account.name">Remove key</button>
           </div>
+          {{--
+            Disconnecting is stated before it happens, because it reaches
+            threads the user is not looking at. The account and its host
+            registration stay, so reconnecting is the same account.
+          --}}
+          <div :if="account.auth === 'chatgpt' && canEditProviderAccounts()" class="mt-1">
+            <button type="button" :if="managedPlanPrompt() !== account.id" data-chatgpt-disconnect :data-provider-instance="account.id"
+              :disabled="managedPlanBusy()" @click="openManagedPlanDisconnect(account)"
+              :aria-label="'Disconnect ' + account.name" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15">Disconnect</button>
+            <div :if="managedPlanPrompt() === account.id" data-chatgpt-disconnect-confirm class="grid gap-2">
+              <p class="break-words text-[13px]">Running threads on this account stop. Their history stays, and you can reconnect the same account later.</p>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" :disabled="managedPlanBusy()" @click="disconnectManagedPlan(account)"
+                  class="px-2 py-1 min-h-11 text-red-700 text-xs dark:text-red-300 border border-black/10 rounded-md dark:border-white/15">Disconnect plan</button>
+                <button type="button" ref="managedPlanKeepButton" :disabled="managedPlanBusy()" @click="closeManagedPlanDisconnect"
+                  class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15">Keep connected</button>
+              </div>
+            </div>
+            <p role="alert" :if="managedPlanFeedback()?.id === account.id && managedPlanFeedback()?.error" data-chatgpt-disconnect-error
+              class="mt-1 text-red-700 text-xs dark:text-red-300" :text="managedPlanFeedback()?.message"></p>
+            <p role="status" :if="managedPlanFeedback()?.id === account.id && !managedPlanFeedback()?.error" data-chatgpt-disconnect-status
+              class="mt-1 text-xs" :text="managedPlanFeedback()?.message"></p>
+          </div>
         </li>
       </ul>
       @if(providerProfileId)
@@ -2514,6 +2537,10 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   const kiroKeyName = useRef('kiroKeyNameBox')
   const kiroKeyValue = useRef('kiroKeyValueBox')
   const kiroKeepKey = useRef('kiroKeepKeyButton')
+  const managedPlanPrompt = state(null)
+  const managedPlanBusy = state(false)
+  const managedPlanFeedback = state(null)
+  const managedPlanKeep = useRef('managedPlanKeepButton')
   const followUpPreference = derived(() => settings().followUpBehavior)
   const oppositeFollowUp = derived(() => followUpPreference() === 'steer' ? 'queue' : 'steer')
   const steeringPending = derived(() => followUps().entries.some(entry => entry.steering))
@@ -7333,6 +7360,51 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
       providerEnablementError.set({ id, message: error.message || 'Could not save the provider account on this host.' })
     }
     finally { providerEnablementBusy.set(false) }
+  }
+
+  function openManagedPlanDisconnect(account) {
+    if (managedPlanBusy()) return
+    managedPlanFeedback.set(null)
+    managedPlanPrompt.set(account.id)
+    void nextTick(() => managedPlanKeep.current?.focus())
+  }
+
+  function closeManagedPlanDisconnect() {
+    managedPlanPrompt.set(null)
+  }
+
+  async function disconnectManagedPlan(account) {
+    if (managedPlanBusy()) return
+    managedPlanBusy.set(true)
+    managedPlanFeedback.set(null)
+    try {
+      const response = await fetch('/providers/chatgpt?profile=' + encodeURIComponent(providerProfileId), {
+        method: 'POST',
+        mode: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ account: account.id, action: 'disconnect' }),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(result?.error || 'Could not disconnect the ChatGPT plan on this host.')
+      managedPlanPrompt.set(null)
+      // The host credential is gone either way. Saying so separately matters
+      // because an unconfirmed revocation is the user's cue to sign out at
+      // OpenAI as well.
+      const threads = result?.stopped?.length
+        ? ` ${result.stopped.length === 1 ? '1 thread' : result.stopped.length + ' threads'} stopped.`
+        : ''
+      managedPlanFeedback.set({
+        id: account.id,
+        message: result?.revoked
+          ? `Disconnected ${account.name}.${threads}`
+          : `Disconnected ${account.name} on this host.${threads} OpenAI could not confirm the revocation, so sign out there too.`,
+      })
+      await annotateDriverPickers(true)
+    }
+    catch (error) {
+      managedPlanFeedback.set({ id: account.id, error: true, message: error.message || 'Could not disconnect the ChatGPT plan on this host.' })
+    }
+    finally { managedPlanBusy.set(false) }
   }
 
   function openKiroKeyForm(account) {
