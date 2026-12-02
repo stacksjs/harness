@@ -14,7 +14,8 @@ export interface ProviderHandoff {
   to: HandoffEndpoint
 }
 
-const providerNames: Record<DriverKind, string> = {
+/** How each CLI is named to the user, so one spelling serves every surface. */
+export const providerNames: Record<DriverKind, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   cursor: 'Cursor',
