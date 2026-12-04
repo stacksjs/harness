@@ -17,13 +17,14 @@ import type { Engine, HarnessState, SessionState } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { sep } from 'node:path'
-import { compactCommand, effectivePermissionMode, inputResponseValues, textWithPromptContext } from '@harness/contract'
+import { compactCommand, effectivePermissionMode, inputResponseValues, providerNames, textWithPromptContext } from '@harness/contract'
 import { resolveDriver } from '@harness/drivers'
 import { effectiveClaudeCompaction, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { nestedWorktrees, openCombinedRepository, openCombinedWorktree, planCombinedWorktree, releaseCombinedWorktree } from './combined-worktree'
 import type { RepositoryRestoreTarget } from './checkpoint'
 import { capture, restore, restoreRepositories, rewindReference } from './checkpoint'
 import { imageContentType } from './composer-attachments'
+import { brokenRuntimeRefusal, providerCompatibility } from './provider-compatibility'
 import { estimateNativeContext, HandoffCapacityError, handoffHistoryReader, historicalContext } from './handoff'
 import { appendReferencedThreadContext } from './referenced-thread-context'
 import type { KiroCredentialStore } from './kiro-accounts'
@@ -346,6 +347,24 @@ export class ProviderRuntime {
         sessionId,
         message: probe.message ?? `${driverKind} is ${probe.status}`,
       })
+      return null
+    }
+
+    // A ready CLI can still be one that cannot run a turn. Codex 0.141.0
+    // reported a signed-in account, listed a model, then returned
+    // model-not-supported for that model and for the host default (recorded on
+    // P11, issue #23). Refusing here, before the process is spawned, is what
+    // makes the version the thing the user reads about: let it launch and the
+    // same prompt fails from inside the provider naming a model that is not
+    // the problem. Only a `broken` rating refuses; an older version Harness
+    // merely does not support is reported in Providers and left to the user.
+    const refusal = brokenRuntimeRefusal({
+      name: providerNames[driverKind] ?? driverKind,
+      version: probe.version,
+      advisory: providerCompatibility(driverKind, probe.version),
+    })
+    if (refusal) {
+      await this.emit({ type: 'thread.error', sessionId, message: refusal })
       return null
     }
 

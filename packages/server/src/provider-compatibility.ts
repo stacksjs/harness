@@ -14,8 +14,12 @@
  *
  * Ported from the pinned reference's providerCompatibility.ts, minus the parts
  * Harness has no use for yet: policies are a table here rather than server
- * configuration with a fallback, and a `broken` rating is reported rather than
- * refused at launch.
+ * configuration with a fallback.
+ *
+ * A `broken` rating refuses the launch, which the reference does through its
+ * own setup error. The other ratings do not: `unsupported` and `graceful` say
+ * what may go wrong and leave the choice open, because a version nobody has
+ * run failing is a guess, while the one recorded failure is a measurement.
  */
 import type { DriverKind } from '@harness/contract'
 
@@ -49,7 +53,14 @@ export const providerCompatibilityPolicies: CompatibilityPolicy[] = [
     driver: 'codex',
     // 0.141.0 advertised a catalog it then refused. 0.171.0 is the first
     // stable release of the line whose prerelease completed Harness turns.
+    //
+    // The first match decides, so the one version observed to refuse every
+    // send is rated broken and the rest of the old line stays unsupported.
+    // Both are true at once and they are not the same claim: 0.141.0 was
+    // measured failing, while 0.170.0 is only outside the range Harness
+    // drives, and condemning it on a neighbour's evidence would be a guess.
     ranges: [
+      { range: '=0.141.0', status: 'broken' },
       { range: '<0.171.0', status: 'unsupported' },
       { range: '>=0.171.0', status: 'supported' },
     ],
@@ -73,6 +84,19 @@ function usableRange(range: string): boolean {
 }
 const versionToken = /(?:^|\s)v?(\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)(?=\s|$)/u
 
+/**
+ * The version number inside whatever the CLI printed.
+ *
+ * CLIs print their version with a name in front of it (`codex-cli 0.141.0`) or
+ * a `v` on it. The rating reads the number out, so anything that repeats the
+ * version back to the user reads it the same way: `Codex codex-cli 0.141.0`
+ * names the CLI twice and reads like a mistake, because it is one.
+ */
+function reportedVersion(raw: string | undefined): string | undefined {
+  const match = raw && versionToken.exec(raw.trim())?.[1]
+  return match || undefined
+}
+
 const explanation: Record<Exclude<CompatibilityStatus, 'supported' | 'unknown'>, string> = {
   broken: 'This version of the CLI does not work with Harness.',
   unsupported: 'This version of the CLI is older than Harness supports, and sends may fail on models it advertises.',
@@ -95,7 +119,7 @@ export function providerCompatibility(
 ): CompatibilityAdvisory | undefined {
   const policy = policies.find(entry => entry.driver === kind)
   if (!policy) return
-  const reported = version && versionToken.exec(version.trim())?.[1]
+  const reported = reportedVersion(version)
   if (!reported || !stableVersion.test(reported)) return
 
   let status: CompatibilityStatus = 'unknown'
@@ -115,4 +139,27 @@ export function providerCompatibility(
     ...(policy.recommendedVersion ? { recommendedVersion: policy.recommendedVersion } : {}),
     ...(policy.recommendedRange ? { recommendedRange: policy.recommendedRange } : {}),
   }
+}
+
+/**
+ * The one sentence for refusing a launch, or nothing if the launch may proceed.
+ *
+ * Only `broken` refuses. The rating already says what is wrong; this says what
+ * happens because of it, which is a different sentence and belongs on the
+ * thread rather than in Providers: the user is looking at a prompt that is not
+ * going to run, not at a list of CLIs.
+ *
+ * Harness rates the probe it just ran, so there is nothing to refresh. The
+ * reference refuses off a stored snapshot and therefore probes a second time
+ * before refusing, in case the last one predates an update.
+ */
+export function brokenRuntimeRefusal(input: {
+  name: string
+  version: string | undefined
+  advisory: CompatibilityAdvisory | undefined
+}): string | undefined {
+  const version = reportedVersion(input.version)
+  if (!version || input.advisory?.status !== 'broken') return
+  const target = input.advisory.recommendedVersion ?? input.advisory.recommendedRange ?? 'a newer version'
+  return `${input.name} ${version} does not work with Harness. Update ${input.name} to ${target}, then send again.`
 }
