@@ -8735,6 +8735,60 @@ try {
       new URL(clonePage.url()).searchParams.get('q') === 'draft pull request'
       && await reviewList.getByRole('combobox', { name: 'Sort' }).inputValue() === 'oldest')
 
+    // Merge readiness and diff size are not orderings GitHub can be asked
+    // for, so the drive has to watch the page reorder the rows it already has
+    // rather than watch a query parameter change.
+    const beforeSorts = pullState()
+    const sortBefore = await reviewList.getByRole('combobox', { name: 'Sort' }).inputValue()
+    const searchBefore = await reviewList.getByRole('searchbox', { name: 'Search pull requests' }).inputValue()
+    try {
+      const base = beforeSorts.pulls.find((pull: { number: number }) => pull.number === 1)
+      writeFileSync(github.state, JSON.stringify({ ...beforeSorts, pulls: [
+        { ...base, draft: false, additions: 4, deletions: 1, filterChecks: 'success', filterReview: 'approved',
+          updated_at: '2026-12-03T12:00:00Z' },
+        ...[{ number: 201, title: 'Sorted large change', additions: 900, deletions: 40, checks: 'failure', day: 2 },
+          { number: 202, title: 'Sorted middling change', additions: 60, deletions: 5, checks: 'success', day: 1 }]
+          .map(row => ({ ...base, draft: false, number: row.number, title: row.title,
+            additions: row.additions, deletions: row.deletions, filterChecks: row.checks, filterReview: 'none',
+            html_url: base.html_url.replace(/1$/u, String(row.number)),
+            updated_at: '2026-12-0' + row.day + 'T12:00:00Z' })),
+      ] }))
+      const sortBy = async (option: string) => {
+        await reviewList.getByRole('searchbox', { name: 'Search pull requests' }).fill('')
+        await reviewList.getByRole('combobox', { name: 'Sort' }).selectOption(option)
+        await reviewList.getByRole('button', { name: 'Search', exact: true }).click()
+        await reviewList.locator('[data-pr-row]').getByText('Sorted large change', { exact: false }).waitFor()
+        return await reviewList.locator('[data-pr-row]').evaluateAll(rows => rows.map(row => ({
+          title: row.querySelector('[data-pr-row-title]')?.textContent?.replace(/^#\d+\s*/u, '').trim() ?? '',
+          size: Number(row.querySelector('[data-pr-additions]')?.textContent?.replace(/\D/gu, '') || 0)
+            + Number(row.querySelector('[data-pr-deletions]')?.textContent?.replace(/\D/gu, '') || 0),
+        })))
+      }
+      const largest = await sortBy('largest')
+      check('the list orders the loaded rows by the diff size it shows on them',
+        largest.length === 3 && largest.every((row, index) => index === 0 || row.size <= largest[index - 1]!.size)
+        && largest[0]!.size === 940 && largest[2]!.size === 5)
+      const smallest = await sortBy('smallest')
+      check('reversing that sort reverses the rows and nothing else',
+        smallest.map(row => row.title).join() === [...largest].reverse().map(row => row.title).join())
+      const ready = await sortBy('ready')
+      check('merge readiness puts the approved and passing request first and the failing one last',
+        ready.map(row => row.title).join() === ['Verify the draft pull request', 'Sorted middling change', 'Sorted large change'].join())
+      await capture('pull-requests-sort-readiness', clonePage)
+      const blocked = await sortBy('blocked')
+      check('the reader sees their own failing request first when they sort by what blocks them',
+        blocked[0]!.title === 'Sorted large change' && blocked.at(-1)!.title === 'Verify the draft pull request')
+    }
+    finally {
+      // Leave the list as it was found: a later check saves a view and reads
+      // the sort back out of it.
+      writeFileSync(github.state, JSON.stringify(beforeSorts))
+      await reviewList.getByRole('searchbox', { name: 'Search pull requests' }).fill(searchBefore)
+      await reviewList.getByRole('combobox', { name: 'Sort' }).selectOption(sortBefore)
+      await reviewList.getByRole('button', { name: 'Search', exact: true }).click()
+      await reviewList.locator('[data-pr-row]').getByText(/Verify the draft pull request/).waitFor()
+    }
+
     const beforeFilters = pullState()
     const filterLabel = { id: 413, node_id: 'LA_fixture_reporting', name: 'Release reporting', color: '298265' }
     writeFileSync(github.state, JSON.stringify({ ...beforeFilters,
