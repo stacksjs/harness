@@ -14,6 +14,7 @@ import { findPullRequestThread } from './pull-request-links'
 import { availableLifecycleActions, behindBase, branchUpdateMethods, deletableSourceBranch, isMergeAction, lifecycleAction, lifecycleActions, lifecycleRevision, lifecycleTargetReached, mergeMethod, mergeMethods, readPullRequestLifecycle, takesMergeMethod, writePullRequestLifecycle } from './pull-request-lifecycle'
 import { readPullRequestListDetails } from './pull-request-list-details'
 import { pullRequestFilterQualifiers, readFilterLookup, readFilterViewer, readRepositoryFilterChoices, readPullRequestListSearch, writePullRequestFilters } from './pull-request-list-filters'
+import { type PullRequestListRole, type PullRequestListSort, pullRequestListQueryOrder, pullRequestListSorts, rankPullRequestList, ranksLoadedPullRequests } from './pull-request-list-sort'
 import { applyPullRequestLabelChanges, parseLabelSelection, pullRequestLabels, readPullRequestLabelEditor } from './pull-request-labels'
 import { anchoredReviewComment, fileAnchor, inlineReviewBody, inlineReviewMarker, matchesInlineReview, readInlineReview } from './pull-request-review'
 import { mergePullRequestReviewers, pullRequestReviewDecision, pullRequestReviewParticipation, readPullRequestReviewOutcomes } from './pull-request-review-outcomes'
@@ -46,9 +47,8 @@ type Activity = { id: string, author: string, time: string, state: string, text:
 type ChangedFile = { path: string, previousPath?: string, status: string, additions: number, deletions: number, patch: string }
 
 const listStates = ['open', 'closed', 'merged', 'all'] as const
-const listSorts = ['updated', 'newest', 'oldest'] as const
 type ListState = typeof listStates[number]
-type ListSort = typeof listSorts[number]
+type ListSort = PullRequestListSort
 const tabs = ['summary', 'timeline', 'code'] as const
 const MAX_LIST_PAGE = 100
 const LIST_PAGE_SIZE = 20
@@ -94,8 +94,11 @@ function readPull(value: unknown, repository: string): Pull | null {
 }
 
 function listQuery(repository: string, state: ListState, search: string, page: number, sort: ListSort, filters: string[], size = LIST_PAGE_SIZE) {
-  const params = new URLSearchParams({ page: String(page), per_page: String(size), sort: sort === 'updated' ? 'updated' : 'created' })
-  const order = sort === 'oldest' ? 'asc' : 'desc'
+  // A sort that ranks the loaded rows takes GitHub's recency listing to rank,
+  // so it reads the same requests the default view would have shown.
+  const { field, ascending } = pullRequestListQueryOrder(sort)
+  const params = new URLSearchParams({ page: String(page), per_page: String(size), sort: field })
+  const order = ascending ? 'asc' : 'desc'
   const useSearch = Boolean(filters.length || search || state === 'merged' || state === 'closed')
   if (!useSearch) {
     params.set('state', state)
@@ -386,7 +389,7 @@ async function readPullRequestWorkspace(state: HarnessState, query: URLSearchPar
   const selection = selectionInProfile ? parsePullRequest((query.get('selectedUrl') ?? '').slice(0, 512)) : null
   const selectionRepo = selection && repositories.get(selection.repository.toLowerCase())
   const filter = listStates.find(value => value === query.get('state')) ?? 'open'
-  const sort = listSorts.find(value => value === query.get('sort')) ?? 'updated'
+  const sort = pullRequestListSorts.find(value => value === query.get('sort')) ?? 'updated'
   const { search, text, filters, menu } = readPullRequestListSearch(query)
   const activeFilterCount = [menu.involvement, filters.draft, menu.review, menu.checks, menu.author, repository,
     filter !== 'open', profiles[0] && profile !== profiles[0].id].filter(Boolean).length + menu.label.length
@@ -547,8 +550,8 @@ async function readPullRequestWorkspace(state: HarnessState, query: URLSearchPar
   const restoreRetry = through > page && (incompleteSearch || partitionsUnavailable || failures.length > 0)
     ? '/pull-requests?' + new URLSearchParams([...params, ...savedViewDetail]) : ''
   rows.sort((a, b) => {
-    const time = sort === 'updated' ? b.updated.localeCompare(a.updated)
-      : sort === 'oldest' ? a.created.localeCompare(b.created) : b.created.localeCompare(a.created)
+    const time = sort === 'oldest' ? a.created.localeCompare(b.created)
+      : sort === 'newest' ? b.created.localeCompare(a.created) : b.updated.localeCompare(a.updated)
     return a.listPage - b.listPage || time || a.repository.localeCompare(b.repository) || b.number - a.number
   })
   const seen = new Set<string>()
@@ -558,8 +561,18 @@ async function readPullRequestWorkspace(state: HarnessState, query: URLSearchPar
     seen.add(key)
     return [marks(row)]
   })
+  // A ranked sort orders each group on its own, because the groups answer
+  // different questions: Review requested is work waiting on the reader, while
+  // Authored is work waiting on them. A typed search is left in GitHub's
+  // relevance order for the two sorts that would otherwise bury the best match
+  // under whatever happens to be nearest to merging.
+  const role = (key: string): PullRequestListRole =>
+    key === 'authored' || key === 'reviewing' ? key : key === 'filtered' ? filters.involvement || 'all' : 'all'
+  const ranked = ranksLoadedPullRequests(sort) && !(search && (sort === 'ready' || sort === 'blocked'))
   const groups = (filters.involvement ? [{ key: 'filtered', label: '', entries }]
-    : listGroups.map(group => ({ ...group, entries: entries.filter(entry => entry.group === group.key) }))).filter(group => group.entries.length)
+    : listGroups.map(group => ({ ...group, entries: entries.filter(entry => entry.group === group.key) })))
+    .filter(group => group.entries.length)
+    .map(group => ranked ? { ...group, entries: rankPullRequestList(group.entries, sort, role(group.key)) } : group)
   return {
     profiles, profile, backHref: profile ? '/?profile=' + profile : '/', repository: repository?.name ?? '',
     repositories: [...repositories.values()].map(item => ({ name: item.name })),

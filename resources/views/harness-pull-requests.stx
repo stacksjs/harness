@@ -9,7 +9,11 @@ export const tab = $props.tab || 'summary'
 export const selectionError = $props.selectionError || ''
 export const hasDetail = Boolean(selected || selectionError)
 export const stateOptions = [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'merged', label: 'Merged' }, { value: 'all', label: 'All states' }]
-export const sortOptions = [{ value: 'updated', label: 'Updated' }, { value: 'newest', label: 'Newest' }, { value: 'oldest', label: 'Oldest' }]
+// The first three are GitHub's own orderings, so they order the whole listing.
+// The rest rank what has already loaded, which is what 'shown' says.
+export const sortOptions = [{ value: 'updated', label: 'Updated' }, { value: 'newest', label: 'Newest' }, { value: 'oldest', label: 'Oldest' },
+  { value: 'ready', label: 'Merge readiness' }, { value: 'blocked', label: 'Blocked on me' },
+  { value: 'largest', label: 'Largest shown' }, { value: 'smallest', label: 'Smallest shown' }]
 export const sort = $props.sort
 export const filters = $props.filters || { involvement: '', draft: '', review: '', checks: '', author: '', label: [] }
 export const draftChoice = $props.draftChoice || ''
