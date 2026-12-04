@@ -12,7 +12,7 @@ import { decode, defaultHostSettings, encode } from '@harness/contract'
 import { ChatGptCredentialStore, CodexDriver, PREVIEW_THREAD_ENV } from '@harness/drivers'
 import { derivedId, reduce, workspaceSettings } from '@harness/engine'
 import { ClaudeInstance } from '../../drivers/src/claude'
-import { addSavedProvider, removeSavedProvider, setSavedProviderEnabled } from '../src/provider-instances'
+import { addSavedProvider, removeSavedProvider, renameSavedProvider, setSavedProviderEnabled } from '../src/provider-instances'
 import { ProviderRuntime } from '../src/runtime'
 import { serve as serveHarness } from '../src/server'
 
@@ -2421,6 +2421,44 @@ describe('a turn drives the provider', () => {
         command: { type: 'session.create', workspaceId, driverKind: 'claude', providerInstanceId: 2, model: 'fixture-model' },
       })
       expect(reopened.events[0]?.payload).toMatchObject({ providerInstanceId: 2 })
+
+      // Renaming changes what the reader calls the account and nothing else.
+      // Threads hold its id, so the thread already running on it keeps running.
+      const setName = (body: unknown, headers: Record<string, string> = {}) =>
+        fetch(`http://127.0.0.1:${port}/providers/name?profile=${profileId}`, {
+          method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+        })
+      expect((await setName({ account: 2, name: 'Blocked' }, { 'sec-fetch-site': 'cross-site' })).status).toBe(403)
+      expect((await fetch(`http://127.0.0.1:${port}/providers/name?profile=${profileId}`)).status).toBe(405)
+      expect((await setName({ account: 2 })).status).toBe(400)
+      expect((await setName({ account: 99, name: 'Nobody' })).status).toBe(404)
+      for (const name of ['', '   ', 'x'.repeat(81)]) {
+        const refused = await setName({ account: 2, name })
+        expect(refused.status).toBe(400)
+        expect(await refused.json()).toMatchObject({ error: 'Enter an account name from 1 to 80 characters.' })
+      }
+      // The name is how an attached account is recognised again, so two
+      // accounts of one driver cannot share it. Another driver can.
+      const clash = await setName({ account: 2, name: 'work' })
+      expect(clash.status).toBe(400)
+      expect(await clash.json()).toMatchObject({ error: 'Another account of this provider already has that name.' })
+      expect(await setName({ account: 4, name: 'Work' }).then(response => response.json())).toEqual({ account: 4, name: 'Work' })
+      expect(renameSavedProvider(databasePath, otherProfileId, 2, 'Elsewhere')).toBe(false)
+
+      expect(await setName({ account: 2, name: '  Personal laptop  ' }).then(response => response.json()))
+        .toEqual({ account: 2, name: 'Personal laptop' })
+      expect((await catalog()).accounts).toEqual([
+        { id: 1, kind: 'claude', name: 'Work', status: 'ready' },
+        { id: 2, kind: 'claude', name: 'Personal laptop', status: 'ready' },
+        { id: 4, kind: 'codex', name: 'Work', status: 'ready' },
+      ])
+      client.send({ t: 'dispatch', envelope: {
+        id: 'renamed-account-turn', at: 8, command: { type: 'session.turn.start', sessionId, text: 'after the rename' },
+      } })
+      expect(await client.waitFor('turn.completed')).toBeTruthy()
+      // The running instance is not restarted for a rename: nothing about how
+      // the account launches changed, only what it is called.
+      expect(launched).toHaveLength(1)
 
       expect(removeSavedProvider(databasePath, profileId, 2)).toBe(true)
       client.send({ t: 'dispatch', envelope: {
