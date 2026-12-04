@@ -1684,6 +1684,25 @@ defineClientPayload({
             Turned on
           </label>
           <p role="alert" :if="providerEnablementError()?.id === account.id" :text="providerEnablementError()?.message" class="mt-1 text-red-700 text-xs dark:text-red-300"></p>
+          {{--
+            The name is what the reader recognises the account by in Providers
+            and in the composer picker. Renaming changes only that: the launch
+            settings, the credentials and every thread already on the account
+            stay as they are.
+          --}}
+          <div :if="canEditProviderAccounts() && account.status !== 'deleted'" data-provider-account-rename-row :data-provider-instance="account.id"
+            class="flex flex-wrap gap-2 items-center mt-1">
+            <input type="text" data-provider-account-name :data-provider-instance="account.id" :value="account.accountName" maxlength="80"
+              :disabled="providerRenameBusy()" :aria-label="'Name for ' + account.name" @keydown="$event.key === 'Enter' && renameProviderAccount(account, $event)"
+              class="flex-1 px-2 max-w-64 min-h-9 text-[13px] bg-white dark:bg-neutral-900 border border-black/10 rounded-md dark:border-white/20" />
+            <button type="button" data-provider-account-rename :data-provider-instance="account.id" :disabled="providerRenameBusy()"
+              :aria-label="'Rename ' + account.name" @click="renameProviderAccount(account, $event)"
+              class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15">Rename</button>
+          </div>
+          <p role="alert" :if="providerRenameFeedback()?.id === account.id && providerRenameFeedback()?.error" data-provider-rename-error
+            class="mt-1 text-red-700 text-xs dark:text-red-300" :text="providerRenameFeedback()?.message"></p>
+          <p role="status" :if="providerRenameFeedback()?.id === account.id && !providerRenameFeedback()?.error" data-provider-rename-status
+            class="mt-1 text-xs" :text="providerRenameFeedback()?.message"></p>
           <div :if="account.auth === 'kiro-key' && canEditProviderAccounts()" class="flex flex-wrap gap-2 mt-1">
             <button type="button" :disabled="kiroKeyBusy()" @click="openKiroKeyForm(account)" class="px-2 py-1 min-h-11 text-xs border border-black/10 rounded-md dark:border-white/15"
               :aria-label="(account.keyConfigured ? 'Replace key for ' : 'Set key for ') + account.name" :text="account.keyConfigured ? 'Replace key' : 'Set key'"></button>
@@ -2531,6 +2550,8 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
   const canEditProviderAccounts = state(false)
   const providerEnablementBusy = state(false)
   const providerEnablementError = state(null)
+  const providerRenameBusy = state(false)
+  const providerRenameFeedback = state(null)
   const kiroKeyEditor = state(null)
   const kiroKeyBusy = state(false)
   const kiroKeyFeedback = state(null)
@@ -7302,7 +7323,9 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
         : driverStateLabel(account.status, account.version)
       const provider = managed ? 'ChatGPT plan' : DRIVER_LABELS[account.kind] ?? account.kind
       const name = `${provider} · ${account.name}`
-      return { ...account, name, stateText, label: `${name} · ${stateText}`, value: `${account.kind}:${account.id}` }
+      // `name` is what the reader sees everywhere, so it carries the
+      // provider. `accountName` is what they typed, and what they edit.
+      return { ...account, accountName: account.name, name, stateText, label: `${name} · ${stateText}`, value: `${account.kind}:${account.id}` }
     }))
     providerCatalog.set('ready')
     if (draftPickerOpen()) void nextTick(positionDraftPicker)
@@ -7362,11 +7385,65 @@ import { diffColorSchemeFromCookie, writeDiffColorScheme } from '../../packages/
     finally { providerEnablementBusy.set(false) }
   }
 
+  async function renameProviderAccount(account, event) {
+    const box = event.currentTarget.closest('[data-provider-account-rename-row]')?.querySelector('[data-provider-account-name]')
+    const name = (box?.value ?? '').trim()
+    if (providerRenameBusy()) return
+    providerRenameFeedback.set(null)
+    if (!name || name.length > 80) {
+      providerRenameFeedback.set({ id: account.id, error: true, message: 'Enter an account name from 1 to 80 characters.' })
+      box?.focus()
+      return
+    }
+    if (name === account.accountName) {
+      providerRenameFeedback.set({ id: account.id, error: false, message: 'That is already its name.' })
+      return
+    }
+    providerRenameBusy.set(true)
+    try {
+      const response = await fetch('/providers/name?profile=' + encodeURIComponent(providerProfileId), {
+        method: 'POST',
+        mode: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ account: account.id, name }),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(result?.error || 'Could not save the provider account on this host.')
+      providerRenameFeedback.set({ id: account.id, error: false, message: 'Renamed to ' + result.name + '.' })
+      // Read the catalog back rather than trusting the box: the picker, the
+      // composer and this row all show the name the host actually saved.
+      await annotateDriverPickers(true)
+    }
+    catch (error) {
+      // Leave what they typed in place, so a refused name can be corrected
+      // rather than retyped.
+      providerRenameFeedback.set({ id: account.id, error: true, message: error.message || 'Could not save the provider account on this host.' })
+    }
+    finally { providerRenameBusy.set(false) }
+  }
+
+  // A confirmation that opens unfocused leaves the keyboard nowhere, so wait
+  // for the control to exist rather than for one tick: how many ticks the row
+  // takes to settle depends on how much else is rendered beside it.
+  async function focusWhenRendered(target) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await nextTick()
+      const element = target.current
+      // The row can render again after the control first appears, which
+      // detaches the element this ref was holding. Keep going until the focus
+      // lands on an element that is actually in the page.
+      if (element?.isConnected) {
+        element.focus()
+        if (element.ownerDocument.activeElement === element) return
+      }
+    }
+  }
+
   function openManagedPlanDisconnect(account) {
     if (managedPlanBusy()) return
     managedPlanFeedback.set(null)
     managedPlanPrompt.set(account.id)
-    void nextTick(() => managedPlanKeep.current?.focus())
+    void focusWhenRendered(managedPlanKeep)
   }
 
   function closeManagedPlanDisconnect() {
