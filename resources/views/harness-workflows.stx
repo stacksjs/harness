@@ -261,7 +261,7 @@ if (workflowCanPoll) {
                 @if(definitionSource.message)
                   <p role="alert" data-workflow-error data-workflow-definition-source-error>{{ definitionSource.message }}</p>
                 @else
-                  <p data-workflow-definition-revision class="text-sm">Loaded revision <code>{{ definitionSource.revision }}</code>. The host runs the source it started with, so an edit to this file takes effect when the host restarts.</p>
+                  <p data-workflow-definition-revision class="text-sm">Loaded revision <code>{{ definitionSource.revision }}</code>. <span data-workflow-definition-source-state="{{ definitionSource.state }}">{{ definitionSource.note }}</span></p>
                   <pre data-workflow-definition-source class="overflow-auto p-3 max-h-80 max-w-full text-xs"><code>{{ definitionSource.source }}</code></pre>
                 @endif
               @endif
