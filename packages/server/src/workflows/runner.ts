@@ -14,7 +14,7 @@ import { PullRequestReplyReceipts } from '../pull-request-reply-receipts'
 import { agentWait } from './agent-store'
 import { cleanupStep, loadWorkflowDefinitions, workflowName } from './definitions'
 import { sleepDuration } from './duration'
-import { scheduleKey } from './schedules'
+import { scheduleKey, schedulePauseKey } from './schedules'
 import { signalValidator } from './signal-schema'
 import { questionRequest, signalAddress, validWaitTimeout, waitName } from './signals'
 import { presentRun, WorkflowStore } from './store'
@@ -121,7 +121,7 @@ export class WorkflowRunner {
   private readonly trackerAbort = new AbortController()
   private activeTrackerPolls = 0
   private readonly webhooks = new Map<string, RegisteredHook>()
-  private readonly schedules: { key: string, definition: LoadedWorkflow, schedule: WorkflowSchedule }[]
+  private readonly schedules: { key: string, pauseKey: string, definition: LoadedWorkflow, schedule: WorkflowSchedule }[]
   private readonly zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   private readonly timer: ReturnType<typeof setInterval>
   private deadlineTimer?: ReturnType<typeof setTimeout>
@@ -136,11 +136,15 @@ export class WorkflowRunner {
     this.recoveryVersions = JSON.stringify([...loaded.definitions.values()].flatMap(versions =>
       [...versions.values()].map(definition => [definition.name, definition.version, definition.revision])))
     const current = [...loaded.definitions.values()].map(versions => this.latest(versions))
+    // A schedule the host paused stays in this list. Whether it fires is asked
+    // at scan time, so turning one off or on takes effect without a restart.
     this.schedules = current.flatMap(definition => definition.schedules.filter(schedule => schedule.enabled !== false)
-      .map(schedule => ({ key: scheduleKey(definition.name, schedule, this.zone), definition, schedule })))
+      .map(schedule => ({ key: scheduleKey(definition.name, schedule, this.zone),
+        pauseKey: schedulePauseKey(definition.name, schedule), definition, schedule })))
     // A read error can hide an existing definition. Keep its cursor until a file loads or is removed.
     const loadedNames = loaded.problems.length ? [...loaded.definitions.keys()] : undefined
     this.store.keepSchedules(this.schedules.map(item => item.key), loadedNames)
+    this.store.keepSchedulePauses(this.schedules.map(item => item.pauseKey), loadedNames)
     this.trackers = current.flatMap(definition => definition.trackerTriggers.map(trigger => ({
       key: trackerKey(definition.name, trigger), definition, trigger, nextAt: 0, status: 'waiting' as const,
     })))
@@ -178,15 +182,20 @@ export class WorkflowRunner {
   }
 
   list(profile: number, includeSkipped = false) {
+    const paused = this.store.pausedSchedules()
     return {
       workflows: [...this.loaded.definitions.values()].map(versions => {
         const current = this.latest(versions)
         const triggers = current.schedules.filter(schedule => schedule.profile === profile).map(schedule => {
           const { id, everyMs, timeOfDay, weekdays } = schedule
-          const enabled = schedule.enabled !== false
+          // A schedule its own definition disabled cannot be turned on from
+          // here: that is the file's decision and the file is where it changes.
+          const inCode = schedule.enabled !== false
+          const held = paused.has(schedulePauseKey(current.name, schedule))
+          const enabled = inCode && !held
           const due = enabled ? this.store.scheduleDue(scheduleKey(current.name, schedule, this.zone)) : undefined
           return {
-            id, enabled, everyMs, timeOfDay, weekdays, timeZone: timeOfDay ? this.zone : undefined,
+            id, enabled, paused: held, pausable: inCode, everyMs, timeOfDay, weekdays, timeZone: timeOfDay ? this.zone : undefined,
             nextAt: due === undefined ? null : new Date(due).toISOString(),
           }
         })
@@ -274,6 +283,22 @@ export class WorkflowRunner {
     return { run: this.runView(started.row), replayed: started.replayed }
   }
 
+  /**
+   * Turns a schedule off or on without editing the workflow file. The
+   * definition stays the source of truth for what the schedule is and when it
+   * runs; this says only whether the host should be running it now.
+   */
+  setSchedulePaused(profile: number, workflow: unknown, schedule: unknown, paused: unknown) {
+    if (typeof workflow !== 'string' || typeof schedule !== 'string' || typeof paused !== 'boolean')
+      return { error: 'invalid' as const }
+    const found = this.schedules.find(item => item.definition.name === workflow
+      && item.schedule.id === schedule && item.schedule.profile === profile)
+    if (!found) return { error: 'missing' as const }
+    this.store.setSchedulePaused(found.pauseKey, found.key, found.definition.name, paused)
+    if (!paused) queueMicrotask(() => this.wake())
+    return { workflow, schedule, paused }
+  }
+
   resume(profile: number, id: string) {
     const row = this.store.run(profile, id)
     if (!row) return { error: 'missing' as const }
@@ -308,8 +333,9 @@ export class WorkflowRunner {
       for (const check of this.waitChecks.values()) check()
       if (this.schedules.length) {
         const { profiles } = this.state()
-        for (const { key, definition, schedule } of this.schedules) {
-          if (profiles.has(schedule.profile)) this.store.scanSchedule(key, definition, schedule, now)
+        const paused = this.store.pausedSchedules()
+        for (const { key, pauseKey, definition, schedule } of this.schedules) {
+          if (profiles.has(schedule.profile) && !paused.has(pauseKey)) this.store.scanSchedule(key, definition, schedule, now)
         }
       }
       this.scanTrackers(now)

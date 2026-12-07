@@ -2,7 +2,7 @@ import type { WorkflowRunner } from './runner'
 import { readRepositoryBody } from '../repository-commit'
 import { workflowRunId } from './signals'
 
-export const workflowRoutes = new Set(['/workflows', '/workflows/hooks', '/workflows/run', '/workflows/questions', '/workflows/signal', '/workflows/start', '/workflows/resume', '/workflows/cancel', '/workflows/view', '/workflows/action', '/workflows/thread'])
+export const workflowRoutes = new Set(['/workflows', '/workflows/hooks', '/workflows/run', '/workflows/questions', '/workflows/signal', '/workflows/start', '/workflows/resume', '/workflows/cancel', '/workflows/schedule', '/workflows/view', '/workflows/action', '/workflows/thread'])
 
 const headers = { 'cache-control': 'private, no-store', 'x-frame-options': 'DENY', 'vary': 'Accept' }
 
@@ -41,6 +41,12 @@ export async function respondWorkflows(runner: WorkflowRunner | null, profile: n
     const status = 'error' in result ? result.error === 'missing' ? 404 : result.error === 'conflict' ? 409 : 400
       : result.status === 'buffered' ? 202 : 200
     return json(result, status)
+  }
+  // Pausing addresses a schedule by workflow and schedule name, not a run id,
+  // so it is answered before the run-id check the rest of these share.
+  if (url.pathname === '/workflows/schedule') {
+    const result = runner.setSchedulePaused(profile, input.workflow, input.schedule, input.paused)
+    return json(result, 'error' in result ? result.error === 'missing' ? 404 : 400 : 200)
   }
   if (typeof input.id !== 'string' || !workflowRunId.test(input.id)) return json({ error: 'invalid' }, 400)
   const reason = url.pathname === '/workflows/cancel' ? input.reason : undefined

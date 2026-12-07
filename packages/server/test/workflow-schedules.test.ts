@@ -160,3 +160,81 @@ it('preserves overdue schedules across restart, scopes runs and resets disabled 
     rmSync(directory, { recursive: true, force: true })
   }
 })
+
+it('pauses a schedule from the host, keeps the pause across an edit, and restarts the clock on resume', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'harness-schedule-pause-'))
+  const path = join(directory, 'state.sqlite')
+  const state = emptyState()
+  state.profiles.set(1, { id: 1, name: 'Profile 1', icon: '', tint: '', position: 1, workspaceIds: [], mcpServers: [] })
+  let now = new Date(2026, 10, 28, 11, 59).getTime()
+  const clock = spyOn(Date, 'now').mockImplementation(() => now)
+  const iso = (value: number) => new Date(value).toISOString()
+  const makeFile = (revision: number, time: string) => {
+    const source = join(directory, 'report-' + revision + '.ts')
+    writeFileSync(source, `export default {
+      name: 'report', version: ${revision}, run: input => input,
+      schedules: [
+        { id: 'minute', profile: 1, everyMs: 60000 },
+        { id: 'daily', profile: 1, timeOfDay: '${time}' },
+        { id: 'off', profile: 1, everyMs: 60000, enabled: false },
+      ],
+    }`)
+    return source
+  }
+  let runner: WorkflowRunner | undefined
+  try {
+    runner = await WorkflowRunner.open(makeFile(1, '12:00'), path, () => state)
+    runner.wake()
+    now += 60_000
+    runner.wake()
+    await Bun.sleep(0)
+    expect(runner.list(1).runs).toHaveLength(2)
+
+    // A schedule the file turned off is not the host's to turn on.
+    expect(runner.list(1).workflows[0]?.triggers).toMatchObject([
+      { id: 'minute', enabled: true, paused: false, pausable: true },
+      { id: 'daily', enabled: true, paused: false, pausable: true },
+      { id: 'off', enabled: false, paused: false, pausable: false },
+    ])
+    expect(runner.setSchedulePaused(1, 'report', 'off', true)).toEqual({ error: 'missing' })
+    expect(runner.setSchedulePaused(1, 'report', 'absent', true)).toEqual({ error: 'missing' })
+    expect(runner.setSchedulePaused(2, 'report', 'minute', true)).toEqual({ error: 'missing' })
+    expect(runner.setSchedulePaused(1, 'report', 'minute', 'yes')).toEqual({ error: 'invalid' })
+
+    expect(runner.setSchedulePaused(1, 'report', 'minute', true)).toEqual({ workflow: 'report', schedule: 'minute', paused: true })
+    expect(runner.list(1).workflows[0]?.triggers[0]).toMatchObject({ enabled: false, paused: true, pausable: true, nextAt: null })
+    for (let minute = 0; minute < 5; minute++) {
+      now += 60_000
+      runner.wake()
+      await Bun.sleep(0)
+    }
+    // The paused schedule fires nothing while its neighbour keeps its place.
+    expect(runner.list(1).runs.filter(run => run.schedule?.id === 'minute')).toHaveLength(1)
+    expect(runner.list(1).workflows[0]?.triggers[1]?.nextAt).toBe(iso(new Date(2026, 10, 29, 12, 0).getTime()))
+
+    // Editing the daily time makes a different firing key, so the pause has to
+    // be addressed by name to survive a restart on the edited file.
+    runner.stop()
+    runner = await WorkflowRunner.open(makeFile(2, '12:30'), path, () => state)
+    runner.wake()
+    await Bun.sleep(0)
+    expect(runner.list(1).workflows[0]?.triggers[0]).toMatchObject({ paused: true, nextAt: null })
+    expect(runner.list(1).runs.filter(run => run.schedule?.id === 'minute')).toHaveLength(1)
+
+    const resumedAt = now
+    expect(runner.setSchedulePaused(1, 'report', 'minute', false)).toEqual({ workflow: 'report', schedule: 'minute', paused: false })
+    await Bun.sleep(0)
+    // Resuming does not fire the five minutes nobody wanted; it starts over.
+    expect(runner.list(1).runs.filter(run => run.schedule?.id === 'minute')).toHaveLength(1)
+    expect(runner.list(1).workflows[0]?.triggers[0]).toMatchObject({ enabled: true, paused: false, nextAt: iso(resumedAt + 60_000) })
+    now += 60_000
+    runner.wake()
+    await Bun.sleep(0)
+    expect(runner.list(1).runs.filter(run => run.schedule?.id === 'minute')).toHaveLength(2)
+  }
+  finally {
+    runner?.stop()
+    clock.mockRestore()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})

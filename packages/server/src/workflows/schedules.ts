@@ -41,6 +41,16 @@ export function readSchedules(input: unknown): WorkflowSchedule[] {
   })
 }
 
+/**
+ * How a pause is addressed. The firing key below carries the schedule's shape
+ * and the host's zone, so editing a daily time makes a different schedule.
+ * A pause is a decision about the named schedule, so it survives that edit and
+ * survives the host moving zone.
+ */
+export function schedulePauseKey(workflow: string, schedule: Pick<WorkflowSchedule, 'id' | 'profile'>) {
+  return JSON.stringify([schedule.profile, workflow, schedule.id])
+}
+
 export function scheduleKey(workflow: string, schedule: WorkflowSchedule, zone: string) {
   return JSON.stringify([schedule.profile, workflow, schedule.id, schedule.everyMs ?? [schedule.timeOfDay, schedule.weekdays, zone]])
 }

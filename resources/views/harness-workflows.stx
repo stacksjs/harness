@@ -254,15 +254,24 @@ if (workflowCanPoll) {
               @if(definition.triggers.length)
                 <ul data-workflow-schedules aria-label="Schedules">
                   @foreach(definition.triggers as trigger)
-                    <li>
-                      <strong>{{ trigger.id }}</strong>
+                    <li data-workflow-schedule>
+                      <strong data-workflow-schedule-id>{{ trigger.id }}</strong>
                       <span>{{ trigger.cadence }}</span>
-                      @if(!trigger.enabled)
-                        <span>Disabled</span>
+                      @if(trigger.state)
+                        <span data-workflow-schedule-state>{{ trigger.state }}</span>
                       @elseif(trigger.nextAt)
                         <span>Next run <time datetime="{{ trigger.nextAt }}">{{ trigger.next }}</time></span>
                       @else
                         <span>Waiting for the host</span>
+                      @endif
+                      @if(trigger.pausable)
+                        <form action="{{ action }}" method="post" data-workflow-schedule-form>
+                          <input type="hidden" name="action" value="schedule">
+                          <input type="hidden" name="workflow" value="{{ definition.name }}">
+                          <input type="hidden" name="schedule" value="{{ trigger.id }}">
+                          <input type="hidden" name="paused" value="{{ trigger.pauseValue }}">
+                          <button type="submit" data-workflow-button data-workflow-schedule-pause aria-label="{{ trigger.pauseLabel }} {{ trigger.id }} of {{ definition.name }}">{{ trigger.pauseLabel }}</button>
+                        </form>
                       @endif
                     </li>
                   @endforeach
