@@ -109,6 +109,9 @@ export class WorkflowStore {
       CREATE TABLE IF NOT EXISTS harness_workflow_schedule_cursors (
         key TEXT PRIMARY KEY, name TEXT NOT NULL, due_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS harness_workflow_schedule_pauses (
+        key TEXT PRIMARY KEY, name TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS harness_workflow_tracker_cursors (
         key TEXT PRIMARY KEY, name TEXT NOT NULL, activated_at INTEGER NOT NULL, since INTEGER NOT NULL, scope TEXT
       );
@@ -222,6 +225,39 @@ export class WorkflowStore {
   keepSchedules(keys: string[], loadedNames?: string[]) {
     const scope = loadedNames ? JSON.stringify(loadedNames) : null
     this.db.query(`DELETE FROM harness_workflow_schedule_cursors
+      WHERE key NOT IN (SELECT value FROM json_each(?))
+        AND (? IS NULL OR name IN (SELECT value FROM json_each(?)))`).run(JSON.stringify(keys), scope, scope)
+  }
+
+  /**
+   * Only pauses are stored. A schedule with no row follows what its definition
+   * says, so a workflow file written before this existed, and one whose author
+   * disabled a schedule in code, both still mean what they meant.
+   */
+  pausedSchedules() {
+    return new Set(this.db.query<{ key: string }, []>('SELECT key FROM harness_workflow_schedule_pauses').all().map(row => row.key))
+  }
+
+  /**
+   * Pausing drops the pending due time with it. Resuming then starts the clock
+   * again from the moment it is resumed, rather than firing everything the
+   * schedule would have run while nobody wanted it to.
+   */
+  setSchedulePaused(pauseKey: string, firingKey: string, name: string, paused: boolean) {
+    this.db.transaction(() => {
+      if (!paused) {
+        this.db.query('DELETE FROM harness_workflow_schedule_pauses WHERE key = ?').run(pauseKey)
+        return
+      }
+      this.db.query('INSERT INTO harness_workflow_schedule_pauses (key, name) VALUES (?, ?) ON CONFLICT (key) DO NOTHING')
+        .run(pauseKey, name)
+      this.db.query('DELETE FROM harness_workflow_schedule_cursors WHERE key = ?').run(firingKey)
+    }).immediate()
+  }
+
+  keepSchedulePauses(keys: string[], loadedNames?: string[]) {
+    const scope = loadedNames ? JSON.stringify(loadedNames) : null
+    this.db.query(`DELETE FROM harness_workflow_schedule_pauses
       WHERE key NOT IN (SELECT value FROM json_each(?))
         AND (? IS NULL OR name IN (SELECT value FROM json_each(?)))`).run(JSON.stringify(keys), scope, scope)
   }
