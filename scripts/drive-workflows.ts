@@ -469,6 +469,26 @@ try {
   // pause dropped, so the minutes nobody wanted do not all fire at once.
   assert.equal(await heldSchedules.locator('time').getAttribute('datetime'), new Date(fixtureTime + 60_000).toISOString())
 
+  // The file is read each time it is asked for, so an edit made on the host after
+  // the load is named as one. What runs is still the revision the host started
+  // with, because Bun keeps a module it has resolved and the page says so.
+  const loadedText = readFileSync(definition, 'utf8')
+  writeFileSync(definition, loadedText + '\n// edited on the host\n')
+  await page.getByRole('link', { name: 'Show the source of check-drafts' }).click()
+  const sourceState = page.locator('[data-workflow-definition-source-state]')
+  await sourceState.waitFor()
+  assert.equal(await sourceState.getAttribute('data-workflow-definition-source-state'), 'changed')
+  await sourceState.getByText(/restart it to pick the edit up/u).waitFor()
+  await noOverflow()
+  await capture('definitions-source-changed')
+  // Putting the file back settles the notice: no restart is owed after all.
+  writeFileSync(definition, loadedText)
+  await page.reload()
+  await sourceState.waitFor()
+  assert.equal(await sourceState.getAttribute('data-workflow-definition-source-state'), 'loaded')
+  await page.getByRole('link', { name: 'Hide the source of check-drafts' }).click()
+  await page.locator('[data-workflow-definition-source]').waitFor({ state: 'detached' })
+
   fixtureTime += 1000
   const questionRun = await start('draft-decision', 'draft-answer', 'Review prompt')
   await wait(questionRun, 'waiting')
