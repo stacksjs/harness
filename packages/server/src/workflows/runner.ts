@@ -7,6 +7,7 @@ import type { WorkflowSchedule } from './schedules'
 import type { WorkflowWebhook, WorkflowWebhookRequest } from './webhooks'
 import type { TrackerStatus, WorkflowTrackerItem, WorkflowTrackerTrigger } from './tracker-triggers'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { rename, unlink } from 'node:fs/promises'
 import { hashesMatch, hashToken } from '../access'
 import { createIssue, issueCreationScope } from '../issue-create'
 import { trustedIssueProjects } from '../issue-repositories'
@@ -28,7 +29,11 @@ const maxDefinitionSource = 400_000
 
 export type DefinitionSourceResult =
   | { error: 'invalid' | 'missing' | 'unreadable' }
-  | { workflow: string, file: string, revision: string, changed: boolean, source: string }
+  | { workflow: string, file: string, revision: string, changed: boolean, truncated: boolean, baseline: string, source: string }
+
+export type DefinitionSaveResult =
+  | { error: 'invalid' | 'missing' | 'stale' | 'unwritable' }
+  | { workflow: string, file: string }
 const scanInterval = 2_000
 const concurrency = 4
 const trackerInterval = 60_000
@@ -306,7 +311,45 @@ export class WorkflowRunner {
     // one, so the host runs the source it started with however the file changes.
     // Comparing the file against the load is how the app can say a restart is owed.
     const changed = workflowSourceHash(source) !== current.contentHash
-    return { workflow, file: current.file, revision: current.revision, changed, source: source.slice(0, maxDefinitionSource) }
+    // The baseline is the whole file, not the slice shown, so a save is checked
+    // against what is really there even when the view had to cut it short.
+    return { workflow, file: current.file, revision: current.revision, changed,
+      truncated: source.length > maxDefinitionSource, baseline: workflowSourceHash(source),
+      source: source.slice(0, maxDefinitionSource) }
+  }
+
+  /**
+   * Write a definition back to the file the host loaded it from. The path is the
+   * host's own: a request names a workflow, which is resolved against what is
+   * loaded, so it can never reach a file this host does not already run.
+   *
+   * The baseline is the file as the editor was handed it. A file that has moved
+   * on since is refused rather than overwritten, so an edit made outside the app
+   * is not quietly lost to one made inside it.
+   */
+  async saveDefinitionSource(workflow: unknown, source: unknown, baseline: unknown): Promise<DefinitionSaveResult> {
+    if (typeof workflow !== 'string' || !workflowName.test(workflow) || typeof source !== 'string'
+      || source.length > maxDefinitionSource || typeof baseline !== 'string') return { error: 'invalid' as const }
+    const versions = this.loaded.definitions.get(workflow)
+    if (!versions) return { error: 'missing' as const }
+    const current = this.latest(versions)
+    const onDisk = await Bun.file(current.path).text().catch(() => null)
+    // A file that has gone is also not the file the editor was shown, so it is
+    // refused the same way rather than written back into existence.
+    if (onDisk === null || workflowSourceHash(onDisk) !== baseline) return { error: 'stale' as const }
+    // Written beside the file and renamed over it, so a write that fails part way
+    // leaves no half-saved definition for the next host start to load. The
+    // temporary name does not end in .ts, which is all a load looks at.
+    const scratch = current.path + '.harness-save'
+    try {
+      await Bun.write(scratch, source)
+      await rename(scratch, current.path)
+    }
+    catch {
+      await unlink(scratch).catch(() => {})
+      return { error: 'unwritable' as const }
+    }
+    return { workflow, file: current.file }
   }
 
   /**

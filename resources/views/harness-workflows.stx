@@ -262,7 +262,23 @@ if (workflowCanPoll) {
                   <p role="alert" data-workflow-error data-workflow-definition-source-error>{{ definitionSource.message }}</p>
                 @else
                   <p data-workflow-definition-revision class="text-sm">Loaded revision <code>{{ definitionSource.revision }}</code>. <span data-workflow-definition-source-state="{{ definitionSource.state }}">{{ definitionSource.note }}</span></p>
-                  <pre data-workflow-definition-source class="overflow-auto p-3 max-h-80 max-w-full text-xs"><code>{{ definitionSource.source }}</code></pre>
+                  @if(definitionSource.editable)
+                    <form action="{{ action }}" method="post" data-workflow-definition-form class="flex flex-col gap-2">
+                      <input type="hidden" name="action" value="definition">
+                      <input type="hidden" name="workflow" value="{{ definition.name }}">
+                      <input type="hidden" name="baseline" value="{{ definitionSource.baseline }}">
+                      <label class="text-sm" for="source-{{ definition.name }}">Source of {{ definitionSource.file }}</label>
+                      <textarea id="source-{{ definition.name }}" name="source" rows="16" spellcheck="false"
+                        data-workflow-definition-source class="overflow-auto p-3 max-h-80 max-w-full font-mono text-xs">{{ definitionSource.source }}</textarea>
+                      <div class="flex gap-2 items-center">
+                        <button type="submit" data-workflow-button data-workflow-definition-save
+                          aria-label="Save the source of {{ definition.name }}">Save source</button>
+                      </div>
+                    </form>
+                  @else
+                    <pre data-workflow-definition-source class="overflow-auto p-3 max-h-80 max-w-full text-xs"><code>{{ definitionSource.source }}</code></pre>
+                    <p data-workflow-definition-source-readonly class="text-sm">This file is too long to edit here. Change it on the host.</p>
+                  @endif
                 @endif
               @endif
               @if(definition.triggers.length)
