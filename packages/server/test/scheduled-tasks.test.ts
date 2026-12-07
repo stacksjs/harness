@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { respondWorkflows } from '../src/workflows/http'
 import { WorkflowRunner } from '../src/workflows/runner'
+import { workflowForm, workflowWorkspace } from '../src/workflows/workspace'
 import {
   nextScheduledTaskAt,
   readLocalDateTime,
@@ -264,5 +265,90 @@ it('fires a due task into a thread carrying its prompt, and only once', async ()
     runner.wake()
     await settle(() => agents.prepared.length > 1)
     expect(agents.prepared).toHaveLength(1)
+  })
+})
+
+it('saves, edits, pauses and removes a task from the Tasks page', async () => {
+  await withRunner(async (runner) => {
+    const state = profileState()
+    const query = new URLSearchParams({ view: 'workspace', profile: '1', page: 'tasks' })
+    const empty = workflowWorkspace(runner, state, 1, query)
+    expect(empty.mode).toBe('tasks')
+    expect(empty.tasks).toEqual([])
+    expect(empty.taskForm).toMatchObject({ id: '', mode: 'fixed', timeOfDay: '09:00', enabled: true })
+    // Every day starts checked, which is the same schedule as naming no day.
+    expect(empty.taskWeekdays.filter(day => day.checked)).toHaveLength(7)
+    expect(empty.taskSubmit).toBe('Add task')
+
+    const post = (values: Record<string, string>) => workflowForm(runner, 1, new Request('http://127.0.0.1/workflows/action', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(values).toString(),
+    }), query)
+
+    const saved = await post({ action: 'task', title: 'Morning triage', prompt: 'Summarise overnight.', mode: 'fixed', timeOfDay: '09:05', enabled: '1' })
+    expect(saved.response?.status).toBe(303)
+    expect(saved.response?.headers.get('location')).toContain('notice=task-saved')
+
+    const listed = workflowWorkspace(runner, state, 1, query)
+    expect(listed.tasks).toHaveLength(1)
+    const row = listed.tasks[0]!
+    expect(row).toMatchObject({ title: 'Morning triage', prompt: 'Summarise overnight.', state: '', editLabel: 'Edit' })
+    // A fixed time says which clock it is read against, because the field that
+    // sent it carried no zone.
+    expect(row.cadence).toBe('Daily at 09:05 (' + listed.taskZone + ')')
+    expect(row.next).not.toBe('')
+    // Nothing has fired yet, so there is no thread to open.
+    expect(row.threadHref).toBe('')
+
+    // Opening a task for editing fills the form from what was stored.
+    const editing = workflowWorkspace(runner, state, 1, new URLSearchParams({ ...Object.fromEntries(query), task: row.id }))
+    expect(editing.taskForm).toMatchObject({ id: row.id, title: 'Morning triage', mode: 'fixed', timeOfDay: '09:05' })
+    expect(editing.taskSubmit).toBe('Save task')
+    expect(editing.tasks[0]).toMatchObject({ editing: true, editLabel: 'Stop editing' })
+
+    // An edited task is the same task, and a chosen set of days is kept.
+    const edited = await post({ action: 'task', task: row.id, title: 'Morning triage', prompt: 'Summarise overnight and open the diffs.',
+      mode: 'fixed', timeOfDay: '09:05', weekdays: '1', enabled: '1' })
+    expect(edited.response?.headers.get('location')).toContain('notice=task-saved')
+    const after = workflowWorkspace(runner, state, 1, query)
+    expect(after.tasks).toHaveLength(1)
+    expect(after.tasks[0]).toMatchObject({ id: row.id, prompt: 'Summarise overnight and open the diffs.' })
+    expect(after.tasks[0]!.cadence).toBe('Mon at 09:05 (' + after.taskZone + ')')
+
+    // A refused save comes back as the page with the fields still in it, so a
+    // long prompt is not lost to a validation message.
+    const refused = await post({ action: 'task', title: 'Single run', prompt: 'Run once.', mode: 'once', runAt: 'tomorrow' })
+    expect(refused.response).toBeUndefined()
+    expect(refused.page).toBe('tasks')
+    expect(refused.taskDraft).toMatchObject({ title: 'Single run', prompt: 'Run once.', mode: 'once', runAt: 'tomorrow' })
+    const shown = workflowWorkspace(runner, state, 1, query, undefined, undefined, refused.taskDraft)
+    expect(shown.taskForm.message).toBe('Enter a date and time for the single run.')
+    expect(shown.taskForm.prompt).toBe('Run once.')
+    expect(shown.tasks).toHaveLength(1)
+
+    // An unchecked box sends nothing, which saves a task that is paused.
+    const paused = await post({ action: 'task', title: 'Later', prompt: 'Not yet.', mode: 'interval', everyMinutes: '30' })
+    expect(paused.response?.headers.get('location')).toContain('notice=task-saved')
+    const withPaused = workflowWorkspace(runner, state, 1, query)
+    const later = withPaused.tasks.find(task => task.title === 'Later')!
+    expect(later).toMatchObject({ state: 'Paused', cadence: 'Every 30 minutes', next: '', enableLabel: 'Resume task' })
+
+    const resumed = await post({ action: 'task-enable', task: later.id, enabled: '1' })
+    expect(resumed.response?.headers.get('location')).toContain('notice=task-resumed')
+    expect(workflowWorkspace(runner, state, 1, query).tasks.find(task => task.id === later.id))
+      .toMatchObject({ state: '', enableLabel: 'Pause task' })
+    const stopped = await post({ action: 'task-enable', task: later.id, enabled: '' })
+    expect(stopped.response?.headers.get('location')).toContain('notice=task-paused')
+
+    const removed = await post({ action: 'task-remove', task: later.id })
+    expect(removed.response?.headers.get('location')).toContain('notice=task-removed')
+    expect(workflowWorkspace(runner, state, 1, query).tasks).toHaveLength(1)
+    // A task that is already gone says so rather than reading as removed again.
+    const gone = await post({ action: 'task-remove', task: later.id })
+    expect(gone.response?.headers.get('location')).toContain('notice=task-missing')
+    expect(workflowWorkspace(runner, state, 1, new URLSearchParams({ ...Object.fromEntries(query), notice: 'task-missing' })).message)
+      .toBe('That task is no longer here. Check the list for this profile.')
+    // A task addressed with something that is not a task id is a bad request.
+    expect((await post({ action: 'task-remove', task: 'report' })).response?.status).toBe(400)
   })
 })
