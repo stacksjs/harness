@@ -4183,6 +4183,106 @@ describe('harness serve — HTTP', () => {
     }
   }, 30_000)
 
+  it.skipIf(process.platform === 'win32')('ranks the loaded pull requests by readiness, by what blocks the reader, and by diff size', async () => {
+    const { project, cli, url, readState } = seedPullRequestLifecycle('Ready to merge', false)
+    const fixture = readState()
+    const original = fixture.pulls[0]
+    const at = (day: number) => '2026-11-' + String(day).padStart(2, '0') + 'T12:00:00Z'
+    Object.assign(original, { filterReview: 'approved', filterChecks: 'success', additions: 5, deletions: 1, updated_at: at(20) })
+    const authored = (number: number, title: string, day: number, fields: Record<string, unknown>) =>
+      ({ ...original, number, html_url: url.replace(/1$/u, String(number)), title, updated_at: at(day),
+        filterReview: undefined, filterChecks: undefined, ...fields })
+    fixture.pulls.push(
+      authored(2, 'Conflicting work', 19, { listConflict: true, additions: 200, deletions: 10 }),
+      authored(3, 'Failing checks', 18, { filterChecks: 'failure', additions: 30, deletions: 0 }),
+      authored(4, 'Draft work', 17, { draft: true, additions: 3, deletions: 0 }),
+      authored(5, 'Changes requested', 16, { filterReview: 'changes_requested', additions: 70, deletions: 5 }),
+      authored(6, 'Waiting on review', 15, { filterChecks: 'pending', additions: 12, deletions: 2 }),
+      // Someone else's work, with and without this reader's review requested.
+      authored(7, 'Review the ledger', 10, { user: { login: 'alix' }, requested_reviewers: [{ login: 'fixture-user' }], filterChecks: 'failure' }),
+      authored(8, 'Review the index', 11, { user: { login: 'alix' }, requested_reviewers: [{ login: 'fixture-user' }], listConflict: true }),
+      authored(9, 'Someone else work', 8, { user: { login: 'casey' }, requested_reviewers: [], filterChecks: 'success', filterReview: 'approved',
+        additions: 400, deletions: 0 }),
+      authored(10, 'Another else work', 9, { user: { login: 'casey' }, requested_reviewers: [], listConflict: true }),
+    )
+    writeFileSync(cli.state, JSON.stringify(fixture))
+    const path = process.env.PATH
+    const cwd = process.cwd()
+    process.env.PATH = cli.bin + delimiter + path
+    try {
+      process.chdir(join(import.meta.dir, '../../..'))
+      await harness.engine.dispatch({ id: 'pull-request-sort-project', at: Date.now(),
+        command: { type: 'workspace.register', path: realpathSync(project), trusted: true } })
+      const host = 'http://127.0.0.1:' + port
+      const list = (params: Record<string, string>) => fetch(host + '/pull-requests?' + new URLSearchParams(params))
+      const numbers = (page: string) => [...page.matchAll(/data-pr-entry="[^"]*\/pull\/(\d+)"/gu)].map(match => Number(match[1]))
+      const read = async (params: Record<string, string>) => {
+        const response = await list(params)
+        expect(response.status).toBe(200)
+        return await response.text()
+      }
+      const groups = (page: string) => page.split(/data-pr-group="/u).slice(1)
+        .map(section => [section.slice(0, section.indexOf('"')), numbers(section)] as const)
+
+      // Every option the reader can choose is in the control, and the three
+      // GitHub answers itself stay first.
+      const control = await read({})
+      expect([...control.matchAll(/<option value="(\w+)"[^>]*>([^<]+)<\/option>/gu)]
+        .filter(match => ['updated', 'newest', 'oldest', 'ready', 'blocked', 'largest', 'smallest'].includes(match[1]!))
+        .map(match => match[1] + ':' + match[2])).toEqual(['updated:Updated', 'newest:Newest', 'oldest:Oldest',
+        'ready:Merge readiness', 'blocked:Blocked on me', 'largest:Largest shown', 'smallest:Smallest shown'])
+      expect(groups(control)).toEqual([['authored', [1, 2, 3, 4, 5, 6]], ['reviewing', [8, 7]], ['other', [10, 9]]])
+
+      // Readiness is a fact about the request, so it ranks every group the
+      // same way: approved and passing first, conflicts last, and a tie inside
+      // a tier goes to the smaller review.
+      expect(groups(await read({ sort: 'ready' })))
+        .toEqual([['authored', [1, 4, 6, 3, 5, 2]], ['reviewing', [7, 8]], ['other', [9, 10]]])
+
+      // What blocks the reader depends on which group they are reading. In
+      // their own work it is the next thing they have to do.
+      expect(groups(await read({ sort: 'blocked', involvement: 'authored' })))
+        .toEqual([['filtered', [2, 5, 3, 4, 6, 1]]])
+      // In someone else's, only whether the request is still open: its failing
+      // checks and its conflicts are the author's work, not the reviewer's.
+      expect(groups(await read({ sort: 'blocked', involvement: 'reviewing' }))).toEqual([['filtered', [8, 7]]])
+      // Requests the reader is neither author nor reviewer of keep the listing
+      // order, because there is nothing there that blocks them.
+      expect(groups(await read({ sort: 'blocked' })))
+        .toEqual([['authored', [2, 5, 3, 4, 6, 1]], ['reviewing', [8, 7]], ['other', [10, 9]]])
+
+      expect(groups(await read({ sort: 'largest', involvement: 'authored' }))).toEqual([['filtered', [2, 5, 3, 6, 1, 4]]])
+      expect(groups(await read({ sort: 'smallest', involvement: 'authored' }))).toEqual([['filtered', [4, 1, 6, 3, 5, 2]]])
+
+      // A typed search is answered by GitHub's own ranking. Size still sorts
+      // what came back, but readiness and blocking would bury the best match
+      // under whatever happens to be nearest to merging.
+      const searched = { q: 'work' }
+      expect(numbers(await read({ ...searched, sort: 'updated' }))).toEqual([2, 4, 10, 9])
+      expect(numbers(await read({ ...searched, sort: 'ready' }))).toEqual([2, 4, 10, 9])
+      expect(numbers(await read({ ...searched, sort: 'blocked' }))).toEqual([2, 4, 10, 9])
+      // Size reorders what the search returned: the 400-line request now leads
+      // its group where recency had put the newer one first.
+      expect(numbers(await read({ ...searched, sort: 'largest' }))).toEqual([2, 4, 9, 10])
+
+      // A merged request is no longer a readiness question, so it ranks after
+      // the open work rather than above it.
+      fixture.pulls[5].state = 'closed'
+      fixture.pulls[5].merged_at = at(15)
+      writeFileSync(cli.state, JSON.stringify(fixture))
+      const everything = groups(await read({ sort: 'ready', state: 'all', involvement: 'authored' }))
+      expect(everything).toEqual([['filtered', [1, 4, 3, 5, 6, 2]]])
+
+      // A sort the reader cannot have chosen falls back to the listing order.
+      expect(numbers(await read({ sort: 'constructor' }))).toEqual(numbers(await read({})))
+    }
+    finally {
+      process.chdir(cwd)
+      if (path === undefined) delete process.env.PATH
+      else process.env.PATH = path
+    }
+  }, 30_000)
+
   it.skipIf(process.platform === 'win32')('commits and pushes reviewed changes, recovering a rejected publication without repeating Git commit', async () => {
     const fixture = fixtureGitRepository(dir)
     const project = realpathSync(join(dir, 'seed'))
