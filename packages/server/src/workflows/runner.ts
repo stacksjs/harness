@@ -12,7 +12,7 @@ import { createIssue, issueCreationScope } from '../issue-create'
 import { trustedIssueProjects } from '../issue-repositories'
 import { PullRequestReplyReceipts } from '../pull-request-reply-receipts'
 import { agentWait } from './agent-store'
-import { cleanupStep, loadWorkflowDefinitions, workflowName } from './definitions'
+import { cleanupStep, loadWorkflowDefinitions, workflowName, workflowSourceHash } from './definitions'
 import { sleepDuration } from './duration'
 import { scheduleKey, schedulePauseKey } from './schedules'
 import { signalValidator } from './signal-schema'
@@ -28,7 +28,7 @@ const maxDefinitionSource = 400_000
 
 export type DefinitionSourceResult =
   | { error: 'invalid' | 'missing' | 'unreadable' }
-  | { workflow: string, file: string, revision: string, source: string }
+  | { workflow: string, file: string, revision: string, changed: boolean, source: string }
 const scanInterval = 2_000
 const concurrency = 4
 const trackerInterval = 60_000
@@ -302,7 +302,11 @@ export class WorkflowRunner {
     const current = this.latest(versions)
     const source = await Bun.file(current.path).text().catch(() => null)
     if (source === null) return { error: 'unreadable' as const }
-    return { workflow, file: current.file, revision: current.revision, source: source.slice(0, maxDefinitionSource) }
+    // Bun resolves a module by its path and keeps it, and offers no way to drop
+    // one, so the host runs the source it started with however the file changes.
+    // Comparing the file against the load is how the app can say a restart is owed.
+    const changed = workflowSourceHash(source) !== current.contentHash
+    return { workflow, file: current.file, revision: current.revision, changed, source: source.slice(0, maxDefinitionSource) }
   }
 
   /**
