@@ -69,7 +69,7 @@ import { featureBranchDestination, RepositorySyncError, repositorySyncPreview, s
 import type { RepositorySyncAction } from './repository-sync'
 import { providerCompatibility } from './provider-compatibility'
 import { accountThreads, disconnectManagedChatGpt } from './managed-chatgpt'
-import { chatGptCredentialDirectory, providerLaunchConfig, sameCodexSessionHome, SavedProviderInstances, setSavedProviderEnabled, turnedOffAccount } from './provider-instances'
+import { chatGptCredentialDirectory, providerLaunchConfig, renameSavedProvider, sameCodexSessionHome, SavedProviderInstances, setSavedProviderEnabled, turnedOffAccount } from './provider-instances'
 import type { LaunchSleepInhibitor } from './keep-awake'
 import { hostSleepInhibitor, keepAwake } from './keep-awake'
 import { ProviderModelNames } from './provider-model-names'
@@ -3415,6 +3415,38 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
           return Response.json({ error: 'Could not save the provider account on this host.' }, { status: 500, headers })
         }
         return Response.json({ account: accountId, enabled }, { headers })
+      }
+
+      // Renaming a saved account. Host-only for the same reason the toggle
+      // is: the name decides which account the host launches when one is
+      // attached again, so a paired client reads it and does not set it.
+      if (url.pathname === '/providers/name') {
+        const site = request.headers.get('sec-fetch-site')
+        const headers = { 'cache-control': 'private, no-store' }
+        if (site === 'cross-site' || site === 'same-site' || !canUseHostPrivileges(request, url)
+          || !isLoopbackHost(srv.requestIP(request)?.address ?? ''))
+          return new Response(null, { status: 403, headers })
+        if (request.method !== 'POST') return new Response(null, { status: 405, headers: { ...headers, allow: 'POST' } })
+        const profileId = Number(url.searchParams.get('profile'))
+        if (!engine.current.profiles.has(profileId))
+          return Response.json({ error: 'Choose a Harness profile.' }, { status: 404, headers })
+        const body = await readRepositoryInput(request, 1024)
+        const accountId = Number(body?.account)
+        const requested = body?.name
+        if (!Number.isSafeInteger(accountId) || accountId <= 0 || typeof requested !== 'string')
+          return Response.json({ error: 'Choose a saved provider account to rename.' }, { status: 400, headers })
+        try {
+          if (!renameSavedProvider(databasePath, profileId, accountId, requested))
+            return Response.json({ error: 'That provider account is no longer saved in this profile.' }, { status: 404, headers })
+        }
+        catch (error) {
+          // The store states what is wrong with the name it was given; only an
+          // unexpected failure is reported as the host's.
+          const message = error instanceof Error && error.message ? error.message : 'Could not save the provider account on this host.'
+          const refused = message.startsWith('Enter an account name') || message.startsWith('Another account')
+          return Response.json({ error: message }, { status: refused ? 400 : 500, headers })
+        }
+        return Response.json({ account: accountId, name: requested.trim() }, { headers })
       }
 
       // Disconnecting a managed ChatGPT plan. Host-only for the same reason

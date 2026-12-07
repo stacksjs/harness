@@ -264,6 +264,39 @@ export function setSavedProviderEnabled(databasePath: string, profileId: number,
   }).immediate()
 }
 
+/**
+ * Renames a saved account from Providers settings. The name is what the reader
+ * recognises the account by in the picker and the composer, and it is also how
+ * `addSavedProvider` decides whether an account already exists, so two
+ * accounts of one driver cannot answer to the same name. Threads hold the
+ * account's id, so a rename reaches every thread already using it and breaks
+ * none of them.
+ */
+export function renameSavedProvider(databasePath: string, profileId: number, accountId: number, requested: string): boolean {
+  const name = requested.trim()
+  if (!name || name.length > 80) throw new Error('Enter an account name from 1 to 80 characters.')
+  using db = new Database(databasePath, { readwrite: true })
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000')
+  if (!hasProviderTable(db)) return false
+  return db.transaction(() => {
+    const row = db.query<Pick<ListedProviderRow, 'config' | 'driver_kind'>, [number, number]>(
+      'SELECT config, driver_kind FROM provider_instances WHERE id = ? AND profile_id = ?',
+    ).get(accountId, profileId)
+    if (!row) return false
+    const taken = db.query<ListedProviderRow, [number, DriverKind, number]>(`
+      SELECT id, driver_kind, config, binary_path, resolved_home FROM provider_instances
+      WHERE profile_id = ? AND driver_kind = ? AND id != ? ORDER BY id
+    `).all(profileId, row.driver_kind, accountId).some(other => accountName(other).toLowerCase() === name.toLowerCase())
+    if (taken) throw new Error('Another account of this provider already has that name.')
+
+    // Write the whole envelope back, the way the toggle does, so a row keeps
+    // the shape the host CLI and older Harness versions wrote.
+    const settings = providerSettings(row)
+    return db.query('UPDATE provider_instances SET config = ? WHERE id = ? AND profile_id = ?')
+      .run(JSON.stringify({ ...settings, name }), accountId, profileId).changes === 1
+  }).immediate()
+}
+
 export function removeSavedProvider(databasePath: string, profileId: number, accountId: number): boolean {
   using db = new Database(databasePath, { readwrite: true })
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000')

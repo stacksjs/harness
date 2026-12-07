@@ -2304,6 +2304,46 @@ await workAccountToggle.check()
 await workAccountRow.getByText('ready').waitFor()
 check('turning it back on restores the same saved account', await workAccountToggle.isChecked())
 
+// Renaming a saved account. The name is what the reader recognises it by, so
+// it has to follow into the composer picker, and two accounts of one provider
+// cannot share it: the name is how an attached account is recognised again.
+const workNameBox = page.locator('[data-provider-account-name][data-provider-instance="1"]')
+const renameWork = page.getByLabel('Rename Claude Code · Work')
+await workNameBox.fill('personal')
+await renameWork.click()
+const renameError = page.locator('[data-provider-rename-error]')
+await renameError.waitFor()
+check('a name another account of the same provider holds is refused, whatever its case',
+  (await renameError.textContent())?.includes('Another account of this provider already has that name.') === true
+  && await workNameBox.inputValue() === 'personal'
+  && await workAccountRow.locator('summary').textContent().then(text => text?.includes('Work')) === true)
+await workNameBox.fill('  Work laptop  ')
+await renameWork.click()
+const renameStatus = page.locator('[data-provider-rename-status]')
+await renameStatus.waitFor()
+await workAccountRow.getByText('Work laptop', { exact: false }).waitFor()
+check('renaming a saved account trims the name and shows it on the row',
+  (await renameStatus.textContent())?.includes('Renamed to Work laptop.') === true
+  && await page.getByLabel('Turned on for Claude Code · Work laptop').isChecked())
+await capture('settings-provider-account-renamed')
+await page.keyboard.press('Escape')
+await settingsDialog.waitFor({ state: 'hidden', timeout: 4000 })
+await page.getByRole('button', { name: 'Choose agent and model' }).click()
+const renamedPickerOption = page.locator('[data-draft-model-account]').filter({ hasText: 'Claude Code · Work laptop' })
+await renamedPickerOption.waitFor()
+check('the composer picker offers the account under its new name',
+  await renamedPickerOption.isEnabled()
+  && await page.locator('[data-draft-model-account]').filter({ hasText: 'Claude Code · Work' }).count() === 1)
+await page.keyboard.press('Escape')
+await page.locator('#draft-model-picker').waitFor({ state: 'hidden' })
+await page.click('[data-account-button]:visible')
+await settingsNavigation.getByRole('button', { name: 'Providers' }).click()
+await page.waitForURL(url => url.pathname === '/settings/providers')
+await workNameBox.fill('Work')
+await page.getByLabel('Rename Claude Code · Work laptop').click()
+await workAccountRow.getByText('Work', { exact: false }).waitFor()
+check('renaming it back restores the original name', await workAccountToggle.isChecked())
+
 await page.click('[data-agent-row="codex"] [data-agent-login]')
 await settingsDialog.waitFor({ state: 'hidden', timeout: 4000 })
 await page.waitForFunction(() => document.querySelector('[data-terminal]')?.hasAttribute('hidden') === false, undefined, { timeout: 4000 })
