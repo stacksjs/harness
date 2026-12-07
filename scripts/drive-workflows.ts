@@ -343,7 +343,7 @@ try {
   await page.getByRole('link', { name: 'Show the source of check-drafts' }).click()
   const loadedSource = definitions.locator('[data-workflow-definition-source]')
   await loadedSource.waitFor()
-  assert.ok((await loadedSource.textContent())?.includes('Check draft integrity'), 'Loaded source shown')
+  assert.ok((await loadedSource.inputValue()).includes('Check draft integrity'), 'Loaded source shown')
   await definitions.locator('[data-workflow-definition-revision]').getByText(/takes effect when the host restarts/u).waitFor()
   // Only the definition that was asked for opens.
   assert.equal(await page.locator('[data-workflow-definition-source]').count(), 1)
@@ -482,6 +482,36 @@ try {
   await noOverflow()
   await capture('definitions-source-changed')
   // Putting the file back settles the notice: no restart is owed after all.
+  writeFileSync(definition, loadedText)
+  await page.reload()
+  await sourceState.waitFor()
+  assert.equal(await sourceState.getAttribute('data-workflow-definition-source-state'), 'loaded')
+  await page.getByRole('link', { name: 'Hide the source of check-drafts' }).click()
+  await page.locator('[data-workflow-definition-source]').waitFor({ state: 'detached' })
+
+  // The source can be edited and written back to the file on the host.
+  await page.getByRole('link', { name: 'Show the source of check-drafts' }).click()
+  const editor = page.locator('textarea[data-workflow-definition-source]')
+  await editor.waitFor()
+  await editor.fill(await editor.inputValue() + '\n// saved from the app\n')
+  await page.getByRole('button', { name: 'Save the source of check-drafts' }).click()
+  await sourceState.waitFor()
+  assert.equal(await page.locator('[data-workflow-notice]').textContent(), 'Saved to the file on the host.')
+  assert.ok(readFileSync(definition, 'utf8').includes('// saved from the app'), 'Save reached the file')
+  // Saving does not change what runs, so the page asks for a restart.
+  assert.equal(await sourceState.getAttribute('data-workflow-definition-source-state'), 'changed')
+  await noOverflow()
+  await capture('definitions-source-saved')
+
+  // An edit made on the host after the page was handed its baseline is not
+  // overwritten by the save: the page is told to reopen and apply it again.
+  writeFileSync(definition, readFileSync(definition, 'utf8') + '\n// edited on the host again\n')
+  await page.getByRole('button', { name: 'Save the source of check-drafts' }).click()
+  await page.locator('[data-workflow-notice]').getByText(/nothing was written/u).waitFor()
+  assert.ok(readFileSync(definition, 'utf8').includes('// edited on the host again'), 'Host edit kept')
+  await noOverflow()
+  await capture('definitions-source-stale')
+  // Put the fixture back as the host loaded it.
   writeFileSync(definition, loadedText)
   await page.reload()
   await sourceState.waitFor()
