@@ -335,7 +335,7 @@ try {
   const schedules = page.getByRole('list', { name: 'Schedules' })
   await schedules.getByText('Every 1 minute', { exact: true }).waitFor()
   await schedules.getByText(/Mon, Tue, Wed, Thu, Fri at 09:30/u).waitFor()
-  await schedules.getByText('Disabled', { exact: true }).waitFor()
+  await schedules.getByText('Off in the workflow file', { exact: true }).waitFor()
   assert.equal(await schedules.locator('time').getAttribute('datetime'), '2026-11-28T12:01:00.000Z')
   for (const [width, height] of dimensions) {
     await page.setViewportSize({ width, height })
@@ -437,6 +437,22 @@ try {
   await trackerList.getByText('New issue', { exact: true }).waitFor()
   await noOverflow()
   await capture('tracker-definitions')
+
+  // A schedule can be held and released from the page, without editing its file.
+  const heldSchedules = page.getByRole('list', { name: 'Schedules' })
+  await heldSchedules.getByRole('button', { name: 'Pause schedule draft-check of check-drafts' }).click()
+  await heldSchedules.getByText('Paused', { exact: true }).waitFor()
+  assert.equal(await page.locator('[data-workflow-notice]').textContent(), 'Schedule paused. It will not run until you resume it.')
+  assert.equal(await heldSchedules.locator('time').count(), 0)
+  await noOverflow()
+  await capture('definitions-schedule-paused')
+  await heldSchedules.getByRole('button', { name: 'Resume schedule draft-check of check-drafts' }).click()
+  await heldSchedules.locator('time').waitFor()
+  assert.equal(await page.locator('[data-workflow-notice]').textContent(), 'Schedule resumed. Its next run is timed from now.')
+  assert.equal(await heldSchedules.getByText('Paused', { exact: true }).count(), 0)
+  // Releasing times the next run from the release, not from the due time the
+  // pause dropped, so the minutes nobody wanted do not all fire at once.
+  assert.equal(await heldSchedules.locator('time').getAttribute('datetime'), new Date(fixtureTime + 60_000).toISOString())
 
   fixtureTime += 1000
   const questionRun = await start('draft-decision', 'draft-answer', 'Review prompt')
