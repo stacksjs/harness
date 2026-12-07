@@ -159,6 +159,8 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
   const messages: Record<string, string> = {
     resumed: 'Run resumed.', 'cleanup-resumed': 'Cleanup queued.', answered: 'Answer recorded.',
     'answer-unavailable': 'This question changed or closed. Check the current run before answering again.', cancelled: 'Run cancelled.', reused: 'This start key already has a run.',
+    'schedule-paused': 'Schedule paused. It will not run until you resume it.', 'schedule-resumed': 'Schedule resumed. Its next run is timed from now.',
+    'schedule-missing': 'That schedule is no longer loaded for this project. Check the workflow file on the host.',
     conflict: 'The run changed or its original definition is unavailable. Refresh and check its status.',
     missing: 'This run is unavailable in the selected profile.',
   }
@@ -191,6 +193,11 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
           : (trigger.weekdays?.length ? trigger.weekdays.map(day => weekdays[day]).join(', ') : 'Daily')
           + ' at ' + trigger.timeOfDay + ' (' + trigger.timeZone + ')',
         next: trigger.nextAt ? date.format(new Date(trigger.nextAt)) : '',
+        // A schedule the workflow file disabled carries no button: that is the
+        // file's decision, so the page says where it changes instead.
+        pauseLabel: trigger.paused ? 'Resume schedule' : 'Pause schedule',
+        pauseValue: trigger.paused ? '' : '1',
+        state: !trigger.pausable ? 'Off in the workflow file' : trigger.paused ? 'Paused' : '',
       })),
     })),
     problems: snapshot.problems,
@@ -297,6 +304,14 @@ export async function workflowForm(runner: WorkflowRunner, profile: number, requ
       value: { choice, ...(reason && { reason }) },
     }, true)
     return redirect({ run: id, notice: 'error' in result ? 'answer-unavailable' : 'answered' })
+  }
+  if (action === 'schedule') {
+    const paused = form.get('paused') === '1'
+    const result = runner.setSchedulePaused(profile, form.get('workflow') ?? '', form.get('schedule') ?? '', paused)
+    if ('error' in result && result.error === 'invalid') return { response: new Response(null, { status: 400 }) }
+    return redirect({ page: 'definitions',
+      notice: 'error' in result ? 'schedule-missing' : paused ? 'schedule-paused' : 'schedule-resumed',
+    })
   }
   if ((action !== 'resume' && action !== 'cancel') || !workflowRunId.test(id)) return { response: new Response(null, { status: 400 }) }
   const result = action === 'resume' ? runner.resume(profile, id) : runner.cancel(profile, id)
