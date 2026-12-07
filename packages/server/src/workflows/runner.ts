@@ -23,6 +23,12 @@ import { sleepWait, stepRetryWait } from './wait-store'
 import { webhookDeliveryKey, workflowHookId, workflowHookPrefix } from './webhooks'
 
 const leaseMs = 30_000
+/** A definition is a hand-written file, so this only guards against a pathological one. */
+const maxDefinitionSource = 400_000
+
+export type DefinitionSourceResult =
+  | { error: 'invalid' | 'missing' | 'unreadable' }
+  | { workflow: string, file: string, revision: string, source: string }
 const scanInterval = 2_000
 const concurrency = 4
 const trackerInterval = 60_000
@@ -202,7 +208,7 @@ export class WorkflowRunner {
         const trackerTriggers = this.trackers
           .filter(item => item.definition === current && item.trigger.profile === profile)
           .map(({ trigger, status }) => ({ id: trigger.id, kind: trigger.kind, status }))
-        return { name: current.name, version: current.version, triggers, trackerTriggers }
+        return { name: current.name, version: current.version, file: current.file, revision: current.revision, triggers, trackerTriggers }
       }),
       runs: this.store.list(profile, includeSkipped).map(row => this.runView(row)),
       problems: this.loaded.problems,
@@ -281,6 +287,22 @@ export class WorkflowRunner {
     const started = this.store.start(profile, definition, input.key, payload, Date.now())
     queueMicrotask(() => this.wake())
     return { run: this.runView(started.row), replayed: started.replayed }
+  }
+
+  /**
+   * The source the host loaded for a workflow, read from disk at the moment it
+   * is asked for. The revision is the one in force, so a file edited since the
+   * host started reads back as changed on disk: Bun caches a module by its
+   * filename, so the host runs the source it started with until it restarts.
+   */
+  async definitionSource(workflow: unknown): Promise<DefinitionSourceResult> {
+    if (typeof workflow !== 'string' || !workflowName.test(workflow)) return { error: 'invalid' as const }
+    const versions = this.loaded.definitions.get(workflow)
+    if (!versions) return { error: 'missing' as const }
+    const current = this.latest(versions)
+    const source = await Bun.file(current.path).text().catch(() => null)
+    if (source === null) return { error: 'unreadable' as const }
+    return { workflow, file: current.file, revision: current.revision, source: source.slice(0, maxDefinitionSource) }
   }
 
   /**

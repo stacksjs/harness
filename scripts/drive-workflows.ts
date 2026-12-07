@@ -336,6 +336,21 @@ try {
   await schedules.getByText('Every 1 minute', { exact: true }).waitFor()
   await schedules.getByText(/Mon, Tue, Wed, Thu, Fri at 09:30/u).waitFor()
   await schedules.getByText('Off in the workflow file', { exact: true }).waitFor()
+  // The page names the file the host loaded and reads it back on request.
+  const definitions = page.locator('[data-workflow-definitions] > li').filter({ hasText: 'check-drafts' })
+  await definitions.locator('[data-workflow-definition-file]').getByText('review.ts', { exact: true }).waitFor()
+  assert.equal(await page.locator('[data-workflow-definition-source]').count(), 0)
+  await page.getByRole('link', { name: 'Show the source of check-drafts' }).click()
+  const loadedSource = definitions.locator('[data-workflow-definition-source]')
+  await loadedSource.waitFor()
+  assert.ok((await loadedSource.textContent())?.includes('Check draft integrity'), 'Loaded source shown')
+  await definitions.locator('[data-workflow-definition-revision]').getByText(/takes effect when the host restarts/u).waitFor()
+  // Only the definition that was asked for opens.
+  assert.equal(await page.locator('[data-workflow-definition-source]').count(), 1)
+  await noOverflow()
+  await capture('definitions-source')
+  await page.getByRole('link', { name: 'Hide the source of check-drafts' }).click()
+  await loadedSource.waitFor({ state: 'detached' })
   assert.equal(await schedules.locator('time').getAttribute('datetime'), '2026-11-28T12:01:00.000Z')
   for (const [width, height] of dimensions) {
     await page.setViewportSize({ width, height })
