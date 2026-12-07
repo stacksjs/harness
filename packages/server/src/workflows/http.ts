@@ -2,7 +2,7 @@ import type { WorkflowRunner } from './runner'
 import { readRepositoryBody } from '../repository-commit'
 import { workflowRunId } from './signals'
 
-export const workflowRoutes = new Set(['/workflows', '/workflows/hooks', '/workflows/run', '/workflows/questions', '/workflows/source', '/workflows/signal', '/workflows/start', '/workflows/resume', '/workflows/cancel', '/workflows/schedule', '/workflows/view', '/workflows/action', '/workflows/thread'])
+export const workflowRoutes = new Set(['/workflows', '/workflows/hooks', '/workflows/run', '/workflows/questions', '/workflows/source', '/workflows/definition', '/workflows/signal', '/workflows/start', '/workflows/resume', '/workflows/cancel', '/workflows/schedule', '/workflows/view', '/workflows/action', '/workflows/thread'])
 
 const headers = { 'cache-control': 'private, no-store', 'x-frame-options': 'DENY', 'vary': 'Accept' }
 
@@ -45,6 +45,14 @@ export async function respondWorkflows(runner: WorkflowRunner | null, profile: n
     const status = 'error' in result ? result.error === 'missing' ? 404 : result.error === 'conflict' ? 409 : 400
       : result.status === 'buffered' ? 202 : 200
     return json(result, status)
+  }
+  // A save addresses a workflow by name, like the read it answers, so it comes
+  // before the run-id check too.
+  if (url.pathname === '/workflows/definition') {
+    const result = await runner.saveDefinitionSource(input.workflow, input.source, input.baseline)
+    return json(result, 'error' in result
+      ? result.error === 'missing' ? 404 : result.error === 'stale' ? 409 : result.error === 'unwritable' ? 503 : 400
+      : 200)
   }
   // Pausing addresses a schedule by workflow and schedule name, not a run id,
   // so it is answered before the run-id check the rest of these share.
