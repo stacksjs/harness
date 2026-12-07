@@ -23,7 +23,7 @@ it('reads the source the host loaded for a workflow and refuses anything else', 
   try {
     runner = await WorkflowRunner.open(file, join(directory, 'state.sqlite'), () => state)
     const read = await runner.definitionSource('report')
-    expect(read).toMatchObject({ workflow: 'report', file: 'report.ts', source: body })
+    expect(read).toMatchObject({ workflow: 'report', file: 'report.ts', source: body, changed: false })
     expect('revision' in read && read.revision).toMatch(/^[\da-f]{64}$/u)
     expect(await runner.definitionSource('absent')).toEqual({ error: 'missing' })
     expect(await runner.definitionSource('not a name')).toEqual({ error: 'invalid' })
@@ -39,6 +39,17 @@ it('reads the source the host loaded for a workflow and refuses anything else', 
     // A read is a GET, like the other workflow reads beside it.
     const post = new Request(url('?workflow=report'), { method: 'POST' })
     expect((await respondWorkflows(runner, 1, post, url('?workflow=report'))).status).toBe(405)
+
+    // Bun keeps a module it has resolved, so the host still runs what it loaded.
+    // An edit reads back as changed, against the revision that is still in force.
+    writeFileSync(file, body + '// reviewed\n')
+    const edited = await runner.definitionSource('report')
+    expect(edited).toMatchObject({ changed: true, source: body + '// reviewed\n' })
+    expect('revision' in edited && edited.revision).toBe('revision' in read ? read.revision : '')
+    expect((await get('?workflow=report')).status).toBe(200)
+    // Putting the file back as it was settles the notice again.
+    writeFileSync(file, body)
+    expect(await runner.definitionSource('report')).toMatchObject({ changed: false })
 
     // The file going away is told apart from a workflow this host never had.
     rmSync(file)
@@ -76,12 +87,20 @@ it('opens one definition’s source on the Definitions page and closes it again'
 
     const asked = query({ page: 'definitions', source: 'report' })
     const open = workflowWorkspace(runner, state, 1, asked, undefined, await runner.definitionSource('report'))
-    expect(open.definitionSource).toMatchObject({ source: body, message: '' })
+    expect(open.definitionSource).toMatchObject({ source: body, message: '', state: 'loaded',
+      note: 'Editing the file takes effect when the host restarts.' })
     expect(open.definitions[0]).toMatchObject({ sourceOpen: true })
     expect(open.definitions[0]?.sourceHref).not.toContain('source=')
 
+    // An edited file is named as changed, so the page does not promise the host
+    // is running what the reader is looking at.
+    writeFileSync(file, body + 'export const note = 1\n')
+    const drifted = workflowWorkspace(runner, state, 1, asked, undefined, await runner.definitionSource('report'))
+    expect(drifted.definitionSource).toMatchObject({ state: 'changed',
+      note: 'This file has changed since the host loaded it. The host still runs the revision above, so restart it to pick the edit up.' })
+
     const gone = workflowWorkspace(runner, state, 1, asked, undefined, { error: 'unreadable' })
-    expect(gone.definitionSource).toMatchObject({ workflow: 'report', source: '', message: 'The file could not be read. Check it is still on the host.' })
+    expect(gone.definitionSource).toMatchObject({ workflow: 'report', source: '', state: '', note: '', message: 'The file could not be read. Check it is still on the host.' })
   }
   finally {
     runner?.stop()

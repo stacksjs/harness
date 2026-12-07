@@ -106,6 +106,17 @@ function sourceProblem(error: 'invalid' | 'missing' | 'unreadable') {
     : 'This host has no workflow by that name.'
 }
 
+/**
+ * What the file on disk means for what is running. The notice is only worth
+ * reading when it is specific, so it says a restart is owed when the file really
+ * has changed, rather than warning about an edit nobody made.
+ */
+function sourceNote(changed: boolean) {
+  return changed
+    ? 'This file has changed since the host loaded it. The host still runs the revision above, so restart it to pick the edit up.'
+    : 'Editing the file takes effect when the host restarts.'
+}
+
 export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, profile: number, query: URLSearchParams, draft?: StartDraft, read?: DefinitionSourceResult) {
   const { filter, workflow, run, requested, skipped } = selection(query)
   const mode = modeFromQuery(query)
@@ -200,8 +211,9 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       href: workflowHref(profile, { ...queryFields({ filter: 'all', workflow, skipped: !skipped }), ...(run && { run }) }),
     } : null,
     profiles: [...state.profiles.values()].map(item => ({ id: item.id, name: item.name })),
-    definitionSource: read && 'error' in read ? { workflow: requestedDefinitionSource(query), file: '', revision: '', source: '', message: sourceProblem(read.error) }
-      : read ? { ...read, message: '' }
+    definitionSource: read && 'error' in read
+      ? { workflow: requestedDefinitionSource(query), file: '', revision: '', source: '', changed: false, state: '', note: '', message: sourceProblem(read.error) }
+      : read ? { ...read, state: read.changed ? 'changed' : 'loaded', note: sourceNote(read.changed), message: '' }
       : null,
     definitions: snapshot.workflows.map(definition => ({
       ...definition,

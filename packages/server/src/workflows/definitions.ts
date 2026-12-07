@@ -94,6 +94,8 @@ export type LoadedWorkflow = WorkflowDefinition & {
   /** Where the host read it from, so the app can show the source it loaded. */
   path: string
   file: string
+  /** The file as it was when the host loaded it, so a later edit can be told apart. */
+  contentHash: string
   schedules: WorkflowSchedule[]
   webhooks: WorkflowWebhook[]
   trackerTriggers: WorkflowTrackerTrigger[]
@@ -103,6 +105,21 @@ export type LoadedWorkflow = WorkflowDefinition & {
 const defaultResumeAfterMs = [5, 20, 80].map(minutes => minutes * 60_000)
 
 class DefinitionProblem extends Error {}
+
+/**
+ * Both sides of the comparison hash the file the same way, through here, so the
+ * source the app reads back can never look changed only because it was measured
+ * differently from the source the host loaded.
+ */
+export function workflowSourceHash(source: string) {
+  return createHash('sha256').update(source).digest('hex')
+}
+
+async function readWorkflowSource(path: string) {
+  const source = await Bun.file(path).text().catch(() => null)
+  if (source === null) throw new DefinitionProblem('The workflow file could not be read.')
+  return workflowSourceHash(source)
+}
 
 async function readWorkflowModule(path: string) {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -132,6 +149,9 @@ export async function loadWorkflowDefinitions(location: string) {
 
   for (const path of files) {
     try {
+      // Read before importing: the hash is of the file this load is about to
+      // evaluate, and a file that cannot be read has nothing to evaluate.
+      const contentHash = await readWorkflowSource(path)
       const loaded = (await readWorkflowModule(path)).default as unknown
       const exported = Array.isArray(loaded) ? loaded : [loaded]
       const byName = new Map<string, Set<number>>()
@@ -158,7 +178,7 @@ export async function loadWorkflowDefinitions(location: string) {
         if (definition.resumeAfterMs !== undefined) hash.update('\0resume-after:').update(JSON.stringify(resumeAfterMs))
         const revision = hash.digest('hex')
         try {
-          validated.push({ ...definition as WorkflowDefinition, revision, path, file: basename(path), resumeAfterMs: [...resumeAfterMs], schedules: readSchedules(definition.schedules),
+          validated.push({ ...definition as WorkflowDefinition, revision, path, file: basename(path), contentHash, resumeAfterMs: [...resumeAfterMs], schedules: readSchedules(definition.schedules),
             webhooks: readWebhooks(definition.webhooks), trackerTriggers: readTrackerTriggers(definition.trackerTriggers),
           })
         }
