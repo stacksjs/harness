@@ -2,7 +2,7 @@ import type { WorkflowRunner } from './runner'
 import { readRepositoryBody } from '../repository-commit'
 import { workflowRunId } from './signals'
 
-export const workflowRoutes = new Set(['/workflows', '/workflows/hooks', '/workflows/run', '/workflows/questions', '/workflows/signal', '/workflows/start', '/workflows/resume', '/workflows/cancel', '/workflows/schedule', '/workflows/view', '/workflows/action', '/workflows/thread'])
+export const workflowRoutes = new Set(['/workflows', '/workflows/hooks', '/workflows/run', '/workflows/questions', '/workflows/source', '/workflows/signal', '/workflows/start', '/workflows/resume', '/workflows/cancel', '/workflows/schedule', '/workflows/view', '/workflows/action', '/workflows/thread'])
 
 const headers = { 'cache-control': 'private, no-store', 'x-frame-options': 'DENY', 'vary': 'Accept' }
 
@@ -10,7 +10,7 @@ export async function respondWorkflows(runner: WorkflowRunner | null, profile: n
   const json = (value: unknown, status = 200) => Response.json(value, { status, headers })
   if (!runner) return json({ error: 'workflows-disabled' }, 404)
   if (profile === null) return json({ error: 'missing-profile' }, 404)
-  const read = ['/workflows', '/workflows/run', '/workflows/hooks', '/workflows/questions'].includes(url.pathname)
+  const read = ['/workflows', '/workflows/run', '/workflows/hooks', '/workflows/questions', '/workflows/source'].includes(url.pathname)
   const method = read ? 'GET' : 'POST'
   if (request.method !== method)
     return new Response(null, { status: 405, headers: { ...headers, allow: method } })
@@ -19,6 +19,10 @@ export async function respondWorkflows(runner: WorkflowRunner | null, profile: n
     : json({ error: 'blocked_by_policy' }, 403)
   if (url.pathname === '/workflows') return json(runner.list(profile, url.searchParams.get('skipped') === '1'))
   if (url.pathname === '/workflows/questions') return json({ questions: runner.questions(profile) })
+  if (url.pathname === '/workflows/source') {
+    const result = await runner.definitionSource(url.searchParams.get('workflow'))
+    return json(result, 'error' in result ? result.error === 'invalid' ? 400 : result.error === 'missing' ? 404 : 409 : 200)
+  }
   if (url.pathname === '/workflows/run') {
     const id = url.searchParams.get('id')
     const detail = id && workflowRunId.test(id) ? runner.show(profile, id) : null

@@ -91,6 +91,9 @@ export interface WorkflowDefinition {
 
 export type LoadedWorkflow = WorkflowDefinition & {
   revision: string
+  /** Where the host read it from, so the app can show the source it loaded. */
+  path: string
+  file: string
   schedules: WorkflowSchedule[]
   webhooks: WorkflowWebhook[]
   trackerTriggers: WorkflowTrackerTrigger[]
@@ -155,7 +158,7 @@ export async function loadWorkflowDefinitions(location: string) {
         if (definition.resumeAfterMs !== undefined) hash.update('\0resume-after:').update(JSON.stringify(resumeAfterMs))
         const revision = hash.digest('hex')
         try {
-          validated.push({ ...definition as WorkflowDefinition, revision, resumeAfterMs: [...resumeAfterMs], schedules: readSchedules(definition.schedules),
+          validated.push({ ...definition as WorkflowDefinition, revision, path, file: basename(path), resumeAfterMs: [...resumeAfterMs], schedules: readSchedules(definition.schedules),
             webhooks: readWebhooks(definition.webhooks), trackerTriggers: readTrackerTriggers(definition.trackerTriggers),
           })
         }
