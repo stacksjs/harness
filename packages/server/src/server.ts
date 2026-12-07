@@ -101,7 +101,7 @@ import { loadWorkspaceReviewComments, pullRequestWorkspace, renderPullRequestMar
 import type { PullRequestLabelDraft, PullRequestLabelEditor, PullRequestLifecycleDraft, PullRequestReplyDraft, PullRequestReviewerDraft, PullRequestReviewerEditor } from './pull-request-workspace'
 import { TerminalHistoryStore } from './terminal-history'
 import { WorkspaceTerminals } from './workspace-terminals'
-import { workflowForm, workflowThreadId, workflowWorkspace } from './workflows/workspace'
+import { requestedDefinitionSource, workflowForm, workflowThreadId, workflowWorkspace } from './workflows/workspace'
 import { respondWorkflows, workflowRoutes } from './workflows/http'
 import { workflowRunId } from './workflows/signals'
 import { respondWorkflowWebhook, workflowHookPrefix } from './workflows/webhooks'
@@ -3672,7 +3672,9 @@ export async function serve(options: ServeOptions = {}): Promise<HarnessServer> 
               return new Response(html, { status: 422, headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
             }
             if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, allow: 'GET' } })
-            const view = workflowWorkspace(workflows, engine.current, selectedProfile, query)
+            const requested = requestedDefinitionSource(query)
+            const view = workflowWorkspace(workflows, engine.current, selectedProfile, query,
+              undefined, requested ? await workflows.definitionSource(requested) : undefined)
             if (url.pathname === '/workflows/view') return Response.json(view, { headers })
             const html = await renderHarnessTemplate(join(process.cwd(), 'resources/views/harness-workflows.stx'), { ...view, attentionCodecUrl: (await loadBrowserAssets()).codecUrl })
             return new Response(html, { status: view.missingRun ? 404 : 200, headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })

@@ -7,6 +7,7 @@ export const workflowChoices = $props.workflowChoices
 export const workflow = $props.workflow
 export const skipped = $props.skipped
 export const definitions = $props.definitions
+export const definitionSource = $props.definitionSource
 export const problems = $props.problems
 export const workspaceHref = $props.workspaceHref
 export const listHref = $props.listHref
@@ -251,6 +252,19 @@ if (workflowCanPoll) {
                 <span class="font-semibold">{{ definition.name }}</span>
                 <span class="text-sm">Version {{ definition.version }}</span>
               </div>
+              <div class="flex flex-wrap gap-2 items-center justify-between">
+                <span data-workflow-definition-file class="text-sm"><code>{{ definition.file }}</code> on the host</span>
+                <a href="{{ definition.sourceHref }}" data-workflow-button data-workflow-definition-source-link
+                  aria-label="{{ definition.sourceAria }}">{{ definition.sourceLabel }}</a>
+              </div>
+              @if(definition.sourceOpen)
+                @if(definitionSource.message)
+                  <p role="alert" data-workflow-error data-workflow-definition-source-error>{{ definitionSource.message }}</p>
+                @else
+                  <p data-workflow-definition-revision class="text-sm">Loaded revision <code>{{ definitionSource.revision }}</code>. The host runs the source it started with, so an edit to this file takes effect when the host restarts.</p>
+                  <pre data-workflow-definition-source class="overflow-auto p-3 max-h-80 max-w-full text-xs"><code>{{ definitionSource.source }}</code></pre>
+                @endif
+              @endif
               @if(definition.triggers.length)
                 <ul data-workflow-schedules aria-label="Schedules">
                   @foreach(definition.triggers as trigger)

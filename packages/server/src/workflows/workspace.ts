@@ -1,5 +1,5 @@
 import type { HarnessState } from '@harness/engine'
-import type { WorkflowRunner } from './runner'
+import type { DefinitionSourceResult, WorkflowRunner } from './runner'
 import { issueRepositoryKey, parseForgejoIssueUrl, parseIssueUrl } from '@harness/contract'
 import { readRepositoryBody } from '../repository-commit'
 import { workflowName } from './definitions'
@@ -88,7 +88,25 @@ function modeFromQuery(query: URLSearchParams) {
   return page === 'definitions' || page === 'start' ? page : 'runs'
 }
 
-export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, profile: number, query: URLSearchParams, draft?: StartDraft) {
+/**
+ * Which definition's source the page is asking to read, if any. The caller
+ * resolves it, because reading the file is the one part of this view that
+ * touches the disk and the rest of it answers from memory.
+ */
+export function requestedDefinitionSource(query: URLSearchParams) {
+  const workflow = query.get('source') ?? ''
+  return modeFromQuery(query) === 'definitions' && workflowName.test(workflow) ? workflow : ''
+}
+
+export type { DefinitionSourceResult as DefinitionSource } from './runner'
+
+function sourceProblem(error: 'invalid' | 'missing' | 'unreadable') {
+  if (error === 'invalid') return 'That is not a workflow name.'
+  return error === 'unreadable' ? 'The file could not be read. Check it is still on the host.'
+    : 'This host has no workflow by that name.'
+}
+
+export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, profile: number, query: URLSearchParams, draft?: StartDraft, read?: DefinitionSourceResult) {
   const { filter, workflow, run, requested, skipped } = selection(query)
   const mode = modeFromQuery(query)
   const fields = queryFields({ filter, workflow, skipped })
@@ -182,8 +200,18 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
       href: workflowHref(profile, { ...queryFields({ filter: 'all', workflow, skipped: !skipped }), ...(run && { run }) }),
     } : null,
     profiles: [...state.profiles.values()].map(item => ({ id: item.id, name: item.name })),
+    definitionSource: read && 'error' in read ? { workflow: requestedDefinitionSource(query), file: '', revision: '', source: '', message: sourceProblem(read.error) }
+      : read ? { ...read, message: '' }
+      : null,
     definitions: snapshot.workflows.map(definition => ({
       ...definition,
+      sourceOpen: definition.name === requestedDefinitionSource(query),
+      sourceLabel: definition.name === requestedDefinitionSource(query) ? 'Hide source' : 'Show source',
+      sourceAria: (definition.name === requestedDefinitionSource(query) ? 'Hide' : 'Show')
+        + ' the source of ' + definition.name,
+      sourceHref: workflowHref(profile, { ...fields, page: 'definitions',
+        ...(definition.name === requestedDefinitionSource(query) ? {} : { source: definition.name }),
+      }),
       trackerTriggers: definition.trackerTriggers.map(trigger => ({ ...trigger, status: trackerStates[trigger.status],
         kind: trigger.kind === 'issue' ? 'New issue' : 'New pull request',
       })),
