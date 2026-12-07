@@ -8775,18 +8775,20 @@ try {
       new URL(clonePage.url()).searchParams.get('q') === 'draft pull request'
       && await reviewList.getByRole('combobox', { name: 'Sort' }).inputValue() === 'oldest')
 
-    // Typing alone searches, without reaching the Search button. A marker set
-    // on the window would not survive a form submission, so its surviving the
-    // list changing is what tells the debounced path from a navigation.
-    await reviewList.getByRole('searchbox', { name: 'Search pull requests' }).fill('')
-    await reviewList.getByRole('button', { name: 'Search', exact: true }).click()
-    await reviewList.locator('[data-pr-row]').first().waitFor()
+    // Typing alone searches, without reaching the Search button. A marker set on
+    // the window would not survive a form submission, so its surviving a changed
+    // list is what tells the debounced path from a navigation. The search above
+    // settled this page through a real submission, so nothing is in flight here
+    // that could wipe the marker and leave that conclusion to timing.
     await clonePage.evaluate(() => { (globalThis as { liveSearchMarker?: number }).liveSearchMarker = 1 })
-    await reviewList.getByRole('searchbox', { name: 'Search pull requests' }).fill('draft pull request')
-    await reviewList.locator('[data-pr-row]').getByText(/Verify the draft pull request/).waitFor()
+    await reviewList.getByRole('searchbox', { name: 'Search pull requests' }).fill('unmatched review')
+    await reviewList.getByText('No pull requests match these filters.', { exact: true }).waitFor()
     check('typing in the pull request search updates the list and its address without submitting the form',
       await clonePage.evaluate(() => (globalThis as { liveSearchMarker?: number }).liveSearchMarker === 1)
-      && new URL(clonePage.url()).searchParams.get('q') === 'draft pull request')
+      && new URL(clonePage.url()).searchParams.get('q') === 'unmatched review')
+    // Put the query back the way the checks below expect to find it.
+    await reviewList.getByRole('searchbox', { name: 'Search pull requests' }).fill('draft pull request')
+    await reviewList.locator('[data-pr-row]').getByText(/Verify the draft pull request/).waitFor()
 
     // Merge readiness and diff size are not orderings GitHub can be asked
     // for, so the drive has to watch the page reorder the rows it already has
