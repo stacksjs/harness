@@ -190,6 +190,10 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     'answer-unavailable': 'This question changed or closed. Check the current run before answering again.', cancelled: 'Run cancelled.', reused: 'This start key already has a run.',
     'schedule-paused': 'Schedule paused. It will not run until you resume it.', 'schedule-resumed': 'Schedule resumed. Its next run is timed from now.',
     'schedule-missing': 'That schedule is no longer loaded for this project. Check the workflow file on the host.',
+    'definition-saved': 'Saved to the file on the host.',
+    'definition-stale': 'The file changed on the host since you opened it, so nothing was written. Reopen the source and apply your edit to the current file.',
+    'definition-unwritable': 'The file could not be written. Check its permissions on the host.',
+    'definition-missing': 'This host has no workflow by that name.',
     conflict: 'The run changed or its original definition is unavailable. Refresh and check its status.',
     missing: 'This run is unavailable in the selected profile.',
   }
@@ -212,8 +216,12 @@ export function workflowWorkspace(runner: WorkflowRunner, state: HarnessState, p
     } : null,
     profiles: [...state.profiles.values()].map(item => ({ id: item.id, name: item.name })),
     definitionSource: read && 'error' in read
-      ? { workflow: requestedDefinitionSource(query), file: '', revision: '', source: '', changed: false, state: '', note: '', message: sourceProblem(read.error) }
-      : read ? { ...read, state: read.changed ? 'changed' : 'loaded', note: sourceNote(read.changed), message: '' }
+      ? { workflow: requestedDefinitionSource(query), file: '', revision: '', source: '', changed: false, truncated: false,
+          baseline: '', editable: false, state: '', note: '', message: sourceProblem(read.error) }
+      // A file too long to show whole is read-only here: saving back what the
+      // page could display would cut the rest of the file off.
+      : read ? { ...read, editable: !read.truncated, state: read.changed ? 'changed' : 'loaded',
+          note: sourceNote(read.changed), message: '' }
       : null,
     definitions: snapshot.workflows.map(definition => ({
       ...definition,
@@ -351,6 +359,16 @@ export async function workflowForm(runner: WorkflowRunner, profile: number, requ
     if ('error' in result && result.error === 'invalid') return { response: new Response(null, { status: 400 }) }
     return redirect({ page: 'definitions',
       notice: 'error' in result ? 'schedule-missing' : paused ? 'schedule-paused' : 'schedule-resumed',
+    })
+  }
+  if (action === 'definition') {
+    const workflow = form.get('workflow') ?? ''
+    const result = await runner.saveDefinitionSource(workflow, form.get('source') ?? '', form.get('baseline') ?? '')
+    if ('error' in result && result.error === 'invalid') return { response: new Response(null, { status: 400 }) }
+    // The source stays open either way: a save shows the file it just wrote, and
+    // a refusal shows the file as it now is, which is what the edit has to meet.
+    return redirect({ page: 'definitions', source: workflow,
+      notice: 'error' in result ? 'definition-' + result.error : 'definition-saved',
     })
   }
   if ((action !== 'resume' && action !== 'cancel') || !workflowRunId.test(id)) return { response: new Response(null, { status: 400 }) }
