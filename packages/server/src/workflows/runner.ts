@@ -389,9 +389,13 @@ export class WorkflowRunner {
     return { workflow, schedule, paused }
   }
 
-  /** Every task saved in this profile, newest firing state included. */
+  /**
+   * Every task saved in this profile, newest firing state included. The host's
+   * zone comes with them, because a fixed time is stored without one: the clock
+   * it is read against is the host's, and only the host can say which that is.
+   */
   listScheduledTasks(profile: number) {
-    return { tasks: this.store.tasks.list(profile).map(presentScheduledTask) }
+    return { tasks: this.store.tasks.list(profile).map(presentScheduledTask), timeZone: this.zone }
   }
 
   /**
