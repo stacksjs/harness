@@ -17,6 +17,7 @@ import type { HarnessState, SessionState } from '@harness/engine'
 import { checkpointReviewRepositories, claudeIdleCompaction, conversationRewindPoint, isForkableResponse, isolatedRewindScope, providerConversation } from '@harness/engine'
 import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import process from 'node:process'
 import type { DiffColorScheme } from './diff-colors'
 import type { KeybindingCommand } from './keybindings'
 import { ariaKeyshortcuts, formatChord, keybindingCommands, parseChord } from './keybindings'
@@ -583,7 +584,14 @@ export async function renderHarnessView(props: ViewProps): Promise<string | null
   }).transform(html)
 }
 
+let managedStxDir: string | undefined
+
 export async function renderHarnessTemplate(path: string, props: Record<string, unknown>, options: { autoShell?: boolean, externalizePageSetup?: boolean } = {}) {
+  const stateDir = join(dataRoot(), 'storage/framework/stx')
+  if (!process.env.STX_DIR?.trim() || process.env.STX_DIR === managedStxDir) {
+    process.env.STX_DIR = stateDir
+    managedStxDir = stateDir
+  }
   if (!cachedRenderer) {
     // Socket-only hosts never need the renderer. Web requests load its STX
     // subpath directly so rendering does not also load the other SDK features.
@@ -599,7 +607,7 @@ export async function renderHarnessTemplate(path: string, props: Record<string, 
   return cachedRenderer.renderView(path, props, {
     ...cachedRenderer.ui,
     ...options,
-    stateDir: join(dataRoot(), 'storage/framework/stx'),
+    stateDir,
     buildMode: 'serve',
     componentsDir: cachedRenderer.componentsDir,
   })

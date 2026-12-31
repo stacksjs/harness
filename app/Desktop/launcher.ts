@@ -51,6 +51,10 @@ async function start(): Promise<number> {
     env: {
       ...process.env,
       HARNESS_DATA_DIR: dataDir,
+      // STX's process-wide caches (analysis memos, CSS assets) read STX_DIR even
+      // when views render without loading config/ui.ts. Keep them in dataDir so
+      // nothing writes inside the signed app bundle.
+      STX_DIR: join(dataDir, 'storage/framework/stx'),
       // The same port each time, because the window keeps drafts per address.
       HARNESS_PORT: String(pickAgentPort({ port: Number(process.env.HARNESS_PORT) || undefined, portFile: join(dataDir, 'host.port') })),
       CRAFT_BIN: join(dirname(process.execPath), 'craft-runtime'),
