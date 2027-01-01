@@ -9,6 +9,7 @@ export const emails = {
   'email-verification': '@stacksjs/defaults/resources/emails/email-verification.stx',
   'license': '@stacksjs/defaults/resources/emails/license.stx',
   'notification': '@stacksjs/defaults/resources/emails/notification.stx',
+  'order-confirmation': '@stacksjs/defaults/resources/emails/order-confirmation.stx',
   'password-changed': '@stacksjs/defaults/resources/emails/password-changed.stx',
   'password-reset': '@stacksjs/defaults/resources/emails/password-reset.stx',
   'subscription-confirm': '@stacksjs/defaults/resources/emails/subscription-confirm.stx',

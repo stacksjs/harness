@@ -6,16 +6,16 @@
       "name": "harness",
       "dependencies": {
         "@harness/ansi": "workspace:*",
-        "@stacksjs/components": "^0.2.986",
-        "@stacksjs/stx": "^0.2.986",
-        "bun-plugin-stx": "^0.2.986",
-        "stacks": "^0.75.755",
+        "@stacksjs/components": "^0.2.1121",
+        "@stacksjs/stx": "^0.2.1121",
+        "bun-plugin-stx": "^0.2.1121",
+        "stacks": "^0.76.51",
         "ts-qr-codes": "0.1.9"
       },
       "devDependencies": {
         "better-dx": "^0.2.17",
-        "craft-native": "0.0.555",
-        "pickier": "0.1.50",
+        "craft-native": "0.0.625",
+        "pickier": "^0.4.6",
         "playwright-core": "^1.62.1"
       },
       "system": {
@@ -70,10 +70,14 @@
       "name": "@harness/server",
       "version": "0.0.0",
       "dependencies": {
+        "@anthropic-ai/sdk": "^0.122.0",
+        "@buddysh/buddy": "^0.13.1",
         "@harness/ansi": "workspace:*",
         "@harness/contract": "workspace:*",
         "@harness/engine": "workspace:*",
-        "@stacksjs/stx": "^0.2.961",
+        "@stacksjs/components": "^0.2.1121",
+        "@stacksjs/path": "^0.76.51",
+        "@stacksjs/stx": "^0.2.1121",
         "ajv": "^8.20.0",
         "ajv-formats": "^3.0.1",
         "highlight.js": "^11.12.0",
@@ -120,11 +124,11 @@
       "source": "pantry",
       "resolved": "registry:facebook.com/zstd@1.5.7.2"
     },
-    "git-scm.org@2.53.0": {
+    "git-scm.org@2.53.0.1": {
       "name": "git-scm.org",
-      "version": "2.53.0",
+      "version": "2.53.0.1",
       "source": "pantry",
-      "resolved": "registry:git-scm.org@2.53.0"
+      "resolved": "registry:git-scm.org@2.53.0.1"
     },
     "github.com/google/brotli@1.2.0.1": {
       "name": "github.com/google/brotli",
@@ -138,11 +142,29 @@
       "source": "pantry",
       "resolved": "registry:gnome.org/libxml2@2.13.9"
     },
+    "gnu.org/binutils@2.46.0.1": {
+      "name": "gnu.org/binutils",
+      "version": "2.46.0.1",
+      "source": "pantry",
+      "resolved": "registry:gnu.org/binutils@2.46.0.1"
+    },
+    "gnu.org/gcc/libstdcxx@14.3.0": {
+      "name": "gnu.org/gcc/libstdcxx",
+      "version": "14.3.0",
+      "source": "pantry",
+      "resolved": "registry:gnu.org/gcc/libstdcxx@14.3.0"
+    },
     "gnu.org/gettext@0.21.1": {
       "name": "gnu.org/gettext",
       "version": "0.21.1",
       "source": "pantry",
       "resolved": "registry:gnu.org/gettext@0.21.1"
+    },
+    "gnu.org/gmp@6.3.0.1": {
+      "name": "gnu.org/gmp",
+      "version": "6.3.0.1",
+      "source": "pantry",
+      "resolved": "registry:gnu.org/gmp@6.3.0.1"
     },
     "gnu.org/libiconv@1.19.0.2": {
       "name": "gnu.org/libiconv",
@@ -162,17 +184,29 @@
       "source": "pantry",
       "resolved": "registry:gnu.org/libunistring@1.4.2.2"
     },
-    "gnu.org/readline@8.3.0": {
-      "name": "gnu.org/readline",
-      "version": "8.3.0",
+    "gnu.org/mpc@1.3.1": {
+      "name": "gnu.org/mpc",
+      "version": "1.3.1",
       "source": "pantry",
-      "resolved": "registry:gnu.org/readline@8.3.0"
+      "resolved": "registry:gnu.org/mpc@1.3.1"
     },
-    "invisible-island.net/ncurses@6.6.0": {
-      "name": "invisible-island.net/ncurses",
-      "version": "6.6.0",
+    "gnu.org/mpfr@4.2.2": {
+      "name": "gnu.org/mpfr",
+      "version": "4.2.2",
       "source": "pantry",
-      "resolved": "registry:invisible-island.net/ncurses@6.6.0"
+      "resolved": "registry:gnu.org/mpfr@4.2.2"
+    },
+    "gnu.org/readline@8.3.0.1": {
+      "name": "gnu.org/readline",
+      "version": "8.3.0.1",
+      "source": "pantry",
+      "resolved": "registry:gnu.org/readline@8.3.0.1"
+    },
+    "invisible-island.net/ncurses@6.6.0.1": {
+      "name": "invisible-island.net/ncurses",
+      "version": "6.6.0.1",
+      "source": "pantry",
+      "resolved": "registry:invisible-island.net/ncurses@6.6.0.1"
     },
     "libexpat.github.io@2.7.5": {
       "name": "libexpat.github.io",
@@ -216,11 +250,11 @@
       "source": "pantry",
       "resolved": "registry:tukaani.org/xz@5.8.2.1"
     },
-    "zlib.net@1.3.2": {
+    "zlib.net@1.3.2.1": {
       "name": "zlib.net",
-      "version": "1.3.2",
+      "version": "1.3.2.1",
       "source": "pantry",
-      "resolved": "registry:zlib.net@1.3.2"
+      "resolved": "registry:zlib.net@1.3.2.1"
     }
   }
 }
