@@ -38,9 +38,9 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Setup Pantry
-        uses: pantry-pm/pantry/packages/action@82fae27ff9ee25fbf7fb4906be071c3477b4ee99
+        uses: pantry-pm/pantry/packages/action@e9b3c9baf80a75c2650f0bb5dbf509158d874811 # v0.11.240
         with:
-          version: '0.11.239'
+          version: '0.11.240'
           install: 'false'
 
       - name: Verify Release Version
@@ -63,12 +63,19 @@ jobs:
       - name: Install and Open It
         run: bun --config=/dev/null scripts/check-macos-installer.ts
 
+      - name: Archive Mac App for Pantry
+        run: |
+          version=$(bun -p "require('./package.json').version")
+          tar -czf "storage/framework/desktop-dmg/Buddy-${version}-darwin-arm64.tar.gz" \
+            -C storage/framework/desktop-dist Buddy.app
+
       - name: Keep the Installer
         uses: actions/upload-artifact@v4
         with:
           name: release-macos
           path: |
             storage/framework/desktop-dmg/Buddy-*.dmg
+            storage/framework/desktop-dmg/Buddy-*-darwin-arm64.tar.gz
             storage/framework/desktop-dmg/update.json
           if-no-files-found: error
           retention-days: 7
@@ -92,9 +99,9 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Pantry
-        uses: pantry-pm/pantry/packages/action@82fae27ff9ee25fbf7fb4906be071c3477b4ee99
+        uses: pantry-pm/pantry/packages/action@e9b3c9baf80a75c2650f0bb5dbf509158d874811 # v0.11.240
         with:
-          version: '0.11.239'
+          version: '0.11.240'
           install: 'false'
 
       - name: Verify Release Version
@@ -117,9 +124,9 @@ jobs:
 
       - name: Setup Signing
         id: pantry
-        uses: pantry-pm/pantry/packages/action@82fae27ff9ee25fbf7fb4906be071c3477b4ee99
+        uses: pantry-pm/pantry/packages/action@e9b3c9baf80a75c2650f0bb5dbf509158d874811 # v0.11.240
         with:
-          version: '0.11.239'
+          version: '0.11.240'
           install: 'false'
           apple-signing: 'true'
           apple-signing-application-certificate: ${{ steps.keys.outputs.APPLE_IOS_CERTIFICATE_BASE64 }}
@@ -174,9 +181,9 @@ jobs:
           echo "ipa=$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -1)" >> "$GITHUB_OUTPUT"
 
       - name: Deliver to TestFlight
-        uses: pantry-pm/pantry/packages/action@82fae27ff9ee25fbf7fb4906be071c3477b4ee99
+        uses: pantry-pm/pantry/packages/action@e9b3c9baf80a75c2650f0bb5dbf509158d874811 # v0.11.240
         with:
-          version: '0.11.239'
+          version: '0.11.240'
           install: 'false'
           release-tag: v${{ steps.version.outputs.version }}
           release-app-store: 'true'
@@ -215,15 +222,46 @@ jobs:
           name: release-macos
           path: release
 
-      - name: Publish the Release
-        uses: pantry-pm/pantry/packages/action@82fae27ff9ee25fbf7fb4906be071c3477b4ee99
+      - name: Setup Pantry
+        uses: pantry-pm/pantry/packages/action@e9b3c9baf80a75c2650f0bb5dbf509158d874811 # v0.11.240
         with:
-          version: '0.11.239'
+          version: '0.11.240'
           install: 'false'
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Read Optional Pantry Token from .env.production
+        id: pantry-key
+        env:
+          DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
+        run: bun scripts/release-keys.ts --optional PANTRY_TOKEN
+
+      - name: Resolve Release Metadata
+        id: meta
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          artifact="release/Buddy-${version}-darwin-arm64.tar.gz"
+          test -s "release/Buddy-${version}.dmg"
+          test -s "$artifact"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the Release
+        uses: pantry-pm/pantry/packages/action@e9b3c9baf80a75c2650f0bb5dbf509158d874811 # v0.11.240
+        with:
+          version: '0.11.240'
+          install: 'false'
+          token: ${{ steps.pantry-key.outputs.PANTRY_TOKEN }}
           release: 'true'
           release-tag: ${{ github.ref_name }}
           release-files: release/*
           release-checksums: 'true'
           release-changelog: auto
           release-attach-changelog: section
+          release-pantry: 'true'
+          release-pantry-domain: github.com/stacksjs/harness
+          release-pantry-artifact: ${{ steps.meta.outputs.artifact }}
+          release-pantry-platform: darwin-arm64
+          release-source-revision: ${{ steps.meta.outputs.revision }}
           release-token: ${{ secrets.GITHUB_TOKEN }}

@@ -884,6 +884,7 @@ const config: CloudConfig = {
     'APP_STORE_CONNECT_API_KEY_ID',
     'APP_STORE_CONNECT_ISSUER_ID',
     'APP_STORE_CONNECT_PRIVATE_KEY',
+    'PANTRY_TOKEN',
   ],
 }
 

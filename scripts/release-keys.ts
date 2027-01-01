@@ -18,6 +18,10 @@ export const RELEASE_KEYS = [
   'APP_STORE_CONNECT_PRIVATE_KEY',
 ] as const
 
+export const OPTIONAL_RELEASE_KEYS = [
+  'PANTRY_TOKEN',
+] as const
+
 type Values = Record<string, string>
 
 export function readReleaseKeys(file = '.env.production', cwd?: string): Values {
@@ -40,6 +44,23 @@ export function readReleaseKeys(file = '.env.production', cwd?: string): Values 
   return found
 }
 
+export function readOptionalReleaseKeys(
+  names: readonly string[] = OPTIONAL_RELEASE_KEYS,
+  file = '.env.production',
+  cwd?: string,
+): Values {
+  const all = getEnv(undefined, { file, cwd, format: 'json' })
+  if (!all.success || !all.output) return {}
+  const values = JSON.parse(all.output) as Values
+  const found: Values = {}
+  for (const name of names) {
+    const value = values[name]?.replaceAll('\\n', '\n').trim()
+    if (!value || value.startsWith('encrypted:')) continue
+    found[name] = value
+  }
+  return found
+}
+
 /** GitHub hides whole lines only, so each line of a key is hidden on its own. */
 export function maskCommands(values: Values): string[] {
   return Object.values(values).flatMap(value => value.split(/\r?\n/)).filter(line => line.trim()).map(line => `::add-mask::${line}`)
@@ -54,11 +75,27 @@ if (import.meta.main) {
     const output = process.env.GITHUB_OUTPUT
     if (!output)
       throw new Error('GITHUB_OUTPUT is not set. This runs in a GitHub job.')
-    const values = readReleaseKeys()
-    for (const command of maskCommands(values))
-      console.log(command)
-    appendFileSync(output, outputLines(values))
-    console.log(`Read from .env.production: ${Object.keys(values).join(', ')}`)
+    const args = process.argv.slice(2)
+    if (args[0] === '--optional') {
+      const requested = args.slice(1).filter(Boolean)
+      const values = readOptionalReleaseKeys(requested.length ? requested : OPTIONAL_RELEASE_KEYS)
+      for (const command of maskCommands(values))
+        console.log(command)
+      if (Object.keys(values).length) {
+        appendFileSync(output, outputLines(values))
+        console.log(`Read optional release key(s) from .env.production: ${Object.keys(values).join(', ')}`)
+      }
+      else {
+        console.log('No optional release keys present in .env.production.')
+      }
+    }
+    else {
+      const values = readReleaseKeys()
+      for (const command of maskCommands(values))
+        console.log(command)
+      appendFileSync(output, outputLines(values))
+      console.log(`Read from .env.production: ${Object.keys(values).join(', ')}`)
+    }
   }
   catch (error) {
     console.log(`::error::${error instanceof Error ? error.message : error}`)

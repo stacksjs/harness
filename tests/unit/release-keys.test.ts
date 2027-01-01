@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import process from 'node:process'
 import { setEnv } from '@stacksjs/env'
 import cloud from '../../config/cloud'
-import { maskCommands, outputLines, readReleaseKeys, RELEASE_KEYS } from '../../scripts/release-keys'
+import { maskCommands, OPTIONAL_RELEASE_KEYS, outputLines, readOptionalReleaseKeys, readReleaseKeys, RELEASE_KEYS } from '../../scripts/release-keys'
 
 const ROOT = resolve(import.meta.dir, '../..')
 const SCRIPT = join(ROOT, 'scripts/release-keys.ts')
@@ -33,11 +33,11 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-function run(key?: string) {
+function run(key?: string, args: string[] = []) {
   const output = join(dir, 'output')
   writeFileSync(output, '')
   const { DOTENV_PRIVATE_KEY_PRODUCTION: _, DOTENV_PRIVATE_KEY: __, ...env } = process.env
-  const done = Bun.spawnSync([process.execPath, SCRIPT], { cwd: dir, env: { ...env, GITHUB_OUTPUT: output, ...(key ? { DOTENV_PRIVATE_KEY_PRODUCTION: key } : {}) } })
+  const done = Bun.spawnSync([process.execPath, SCRIPT, ...args], { cwd: dir, env: { ...env, GITHUB_OUTPUT: output, ...(key ? { DOTENV_PRIVATE_KEY_PRODUCTION: key } : {}) } })
   return { code: done.exitCode, log: done.stdout.toString() + done.stderr.toString(), output: readFileSync(output, 'utf8') }
 }
 
@@ -71,6 +71,16 @@ describe('the keys that sign a release', () => {
     expect(outputLines({ A: 'one\ntwo' }, 'END')).toBe('A<<END\none\ntwo\nEND\n')
     expect(maskCommands({ A: 'one\n\ntwo' })).toEqual(['::add-mask::one', '::add-mask::two'])
   })
+
+  test('optional release keys are masked when present and skipped cleanly when absent', () => {
+    const absent = run(privateKey, ['--optional', 'PANTRY_TOKEN'])
+    expect(absent.code).toBe(0)
+    expect(absent.output).toBe('')
+    expect(readOptionalReleaseKeys(['PANTRY_TOKEN'], '.env.production', dir)).toEqual({})
+
+    writeFileSync(join(dir, '.env.pantry'), 'PANTRY_TOKEN="pantry-secret-token"\n')
+    expect(readOptionalReleaseKeys(['PANTRY_TOKEN'], '.env.pantry', dir)).toEqual({ PANTRY_TOKEN: 'pantry-secret-token' })
+  })
 })
 
 describe('where the signing keys go', () => {
@@ -83,7 +93,7 @@ describe('where the signing keys go', () => {
   })
 
   test('no deploy sends them to a server', () => {
-    expect([...(cloud.deployOnlyEnv as string[])].sort()).toEqual([...RELEASE_KEYS].sort())
+    expect([...(cloud.deployOnlyEnv as string[])].sort()).toEqual([...RELEASE_KEYS, ...OPTIONAL_RELEASE_KEYS].sort())
   })
 
   test('.env.production, which anybody can read, holds nothing unencrypted', () => {
