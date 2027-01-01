@@ -1,15 +1,15 @@
 import type { MobileConfig } from '@stacksjs/types'
-import pkg from '../package.json'
 
 /**
  * The phone app: native screens, no web view. It has no site of its own. It
  * talks to the computers its owner pairs it with (`/companion` on a host).
+ *
+ * Version, nativeScreensDir, renderer, appearance, and default orientations are
+ * inferred by Stacks from package.json and resources/native/mobile.
  */
-const app = {
+export default {
   appName: 'Buddy',
-  version: pkg.version,
-  renderer: 'native' as const,
-  nativeScreensDir: 'resources/native/mobile',
+  bundleId: 'sh.buddy.mobile',
   nativeScreens: {
     '/': 'Threads',
     '/settings': 'Settings',
@@ -22,30 +22,18 @@ const app = {
     { id: '/', title: 'Threads', symbol: 'bubble.left.and.bubble.right' },
     { id: '/settings', title: 'Settings', symbol: 'gearshape' },
   ],
-  appearance: 'system' as const,
   backgroundColor: '#fafaf9',
   backgroundColorDark: '#121316',
   appIcon: 'resources/assets/images/mobile-icon.png',
-}
-
-const capabilities = { localNetwork: true, secureStorage: true, localNotifications: true, clipboard: true, haptics: true, qrScanner: true }
-
-export default {
+  backgroundRefresh: { enabled: true, minimumIntervalMinutes: 15 },
+  capabilities: { localNetwork: true, secureStorage: true, localNotifications: true, clipboard: true, haptics: true, qrScanner: true },
   ios: {
-    ...app,
-    bundleId: 'sh.buddy.mobile',
-    // The App Store takes an iPad app that shares the screen only if it turns every way.
-    orientations: ['portrait', 'landscape-left', 'landscape-right', 'portrait-upside-down'],
-    backgroundRefresh: { enabled: true },
-    capabilities,
     usageDescriptions: {
       NSCameraUsageDescription: 'Buddy uses the camera to scan the QR code that pairs this device with your computer.',
       NSLocalNetworkUsageDescription: 'Buddy connects to your own computers on this network.',
     },
   },
   android: {
-    ...app,
-    packageName: 'sh.buddy.mobile',
     // iOS has these symbols built in. Android draws the same ones from Hugeicons, as the rest of Buddy does.
     nativeIcons: {
       collection: 'hugeicons',
@@ -69,7 +57,5 @@ export default {
         'xmark': 'cancel-01',
       },
     },
-    backgroundRefresh: { enabled: true, minimumIntervalMinutes: 15 },
-    capabilities,
   },
 } satisfies MobileConfig
