@@ -266,9 +266,10 @@ async function readFileChanges(workspacePath: string, range: string[], againstTr
   if (!status.ok || (againstTree && !numstat.ok)) return null
   const counts = parseNumstat(numstat.out)
   const listed = againstTree ? parseNameStatus(status.out) : parseStatus(status.out)
-  // When listing against the index, Git status still includes whitespace-only
-  // modifications. Untracked and structural changes must remain reviewable.
-  const files = ignoreWhitespace && !againstTree && numstat.ok
+  // `git status` and Git < 2.51 `git diff --ignore-all-space --name-status`
+  // still list whitespace-only modifications. `--numstat` omits them while
+  // keeping binary, mode-only, renamed, and structural changes reviewable.
+  const files = ignoreWhitespace && numstat.ok
     ? listed.filter(file => file.status !== 'modified' || counts.has(file.path))
     : listed
   return files.map(file => ({ ...file, ...(counts.get(file.path) ?? {}) }))
