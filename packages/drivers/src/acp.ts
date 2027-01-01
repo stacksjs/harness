@@ -999,7 +999,7 @@ class AcpInstance implements ProviderInstance {
     if (trailing) queue.push({ type: 'assistant-delta', text: trailing })
     this.cancelInputs()
     if (done.error) {
-      queue.finish({ type: 'error', message: readableAcpError(done.error) })
+      queue.finish({ type: 'error', message: this.sessionError(done.error) })
       // The next turn starts a process that loads the same conversation.
       if (this.queue === queue && this.behavior.needsNewProcess?.(done.error)) await this.closeProcess()
       return
@@ -1180,12 +1180,16 @@ export const CursorDriver: Driver = createAcpDriver({
 export const OpenCodeDriver: Driver = createAcpDriver({
   kind: 'opencode',
   binary: 'opencode',
-  // `opencode acp` is documented and takes no model flag — the agent applies
+  // `opencode acp` is documented and takes no model flag; the agent applies
   // its own configured default, offered back as a `configOptions` entry on
-  // `session/new`. No auth check either: a turn completes on the free tier
-  // with `opencode auth list` reporting 0 credentials (verified live), so
-  // credentials are optional and the probe must not claim otherwise.
+  // `session/new`. Credentials remain optional on hosts where free-tier models
+  // work with zero saved keys, so the probe does not require them; when a
+  // provider refuses an unauthenticated prompt with -32000, `loginHint` tells
+  // the user how to sign in.
   acpArgs: () => ['acp'],
+  sessionBehavior: {
+    loginHint: 'Run `opencode auth login`, or set OPENCODE_API_KEY on this host.',
+  },
 })
 
 export const GrokDriver: Driver = createAcpDriver({

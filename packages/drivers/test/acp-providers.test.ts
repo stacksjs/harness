@@ -12,7 +12,7 @@ import { resolveDriver } from '../src/registry'
  * Supports `--version`, auth probes (`status`, `models`, `login --status`),
  * `initialize`, `session/new`, `session/prompt`, `session/cancel`, and tool calls.
  */
-function makeAcpFixture(dir: string, options: { signedOut?: boolean } = {}): string {
+function makeAcpFixture(dir: string, options: { signedOut?: boolean, promptAuthError?: boolean } = {}): string {
   const scriptPath = join(dir, 'fake-acp-cli.mjs')
   const code = `#!${process.execPath}
 const args = process.argv.slice(2)
@@ -61,6 +61,10 @@ rl.on('line', (line) => {
     return
   }
   if (msg.method === 'session/prompt') {
+    if (${Boolean(options.promptAuthError)}) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required: provider authentication required' } })
+      return
+    }
     const promptText = (msg.params?.prompt ?? []).map(p => p.text ?? '').join(' ')
     if (/slow|cancel/i.test(promptText)) {
       activePromptId = msg.id
@@ -110,7 +114,7 @@ rl.on('line', (line) => {
 }
 
 describe('ACP provider conformance and custom ACP registry', () => {
-  const withFixture = async (options: { signedOut?: boolean }, run: (binaryPath: string, workspacePath: string) => Promise<void>) => {
+  const withFixture = async (options: { signedOut?: boolean, promptAuthError?: boolean }, run: (binaryPath: string, workspacePath: string) => Promise<void>) => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-acp-providers-'))
     try { await run(makeAcpFixture(dir, options), dir) }
     finally { rmSync(dir, { recursive: true, force: true }) }
@@ -150,6 +154,19 @@ describe('ACP provider conformance and custom ACP registry', () => {
           { type: 'tool-call-end', callId: 'late', ok: true },
           { type: 'tool-call-begin', callId: 'never', toolName: 'edit', args: {} },
         ])
+      }
+      finally { await instance.stop() }
+    }))
+
+  it('appends the OpenCode login hint when a prompt returns ACP auth required (-32000)', () =>
+    withFixture({ promptAuthError: true }, async (binaryPath, workspacePath) => {
+      const instance = await OpenCodeDriver.create({ workspacePath, binaryPath })
+      try {
+        const events = await Array.fromAsync(instance.startTurn({ text: 'hello' }))
+        expect(events.at(-1)).toEqual({
+          type: 'error',
+          message: 'Authentication required: provider authentication required. Run `opencode auth login`, or set OPENCODE_API_KEY on this host.',
+        })
       }
       finally { await instance.stop() }
     }))

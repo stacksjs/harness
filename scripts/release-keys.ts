@@ -20,6 +20,7 @@ export const RELEASE_KEYS = [
 
 export const OPTIONAL_RELEASE_KEYS = [
   'PANTRY_TOKEN',
+  'OPENCODE_API_KEY',
 ] as const
 
 type Values = Record<string, string>

@@ -875,8 +875,9 @@ const config: CloudConfig = {
     'zigutils',
   ],
 
-  // These sit in .env.production for the release workflow. No server signs an
-  // app, so a deploy leaves them out of the environment it writes there.
+  // These sit in .env.production for the release and conformance workflows.
+  // No server signs an app or runs provider conformance, so a deploy leaves
+  // them out of the environment it writes there.
   deployOnlyEnv: [
     'APPLE_IOS_CERTIFICATE_BASE64',
     'APPLE_IOS_CERTIFICATE_PASSWORD',
@@ -885,6 +886,7 @@ const config: CloudConfig = {
     'APP_STORE_CONNECT_ISSUER_ID',
     'APP_STORE_CONNECT_PRIVATE_KEY',
     'PANTRY_TOKEN',
+    'OPENCODE_API_KEY',
   ],
 }
 

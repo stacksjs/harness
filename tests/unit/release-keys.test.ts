@@ -73,13 +73,16 @@ describe('the keys that sign a release', () => {
   })
 
   test('optional release keys are masked when present and skipped cleanly when absent', () => {
-    const absent = run(privateKey, ['--optional', 'PANTRY_TOKEN'])
+    const absent = run(privateKey, ['--optional', 'PANTRY_TOKEN', 'OPENCODE_API_KEY'])
     expect(absent.code).toBe(0)
     expect(absent.output).toBe('')
-    expect(readOptionalReleaseKeys(['PANTRY_TOKEN'], '.env.production', dir)).toEqual({})
+    expect(readOptionalReleaseKeys(['PANTRY_TOKEN', 'OPENCODE_API_KEY'], '.env.production', dir)).toEqual({})
 
-    writeFileSync(join(dir, '.env.pantry'), 'PANTRY_TOKEN="pantry-secret-token"\n')
-    expect(readOptionalReleaseKeys(['PANTRY_TOKEN'], '.env.pantry', dir)).toEqual({ PANTRY_TOKEN: 'pantry-secret-token' })
+    writeFileSync(join(dir, '.env.pantry'), 'PANTRY_TOKEN="pantry-secret-token"\nOPENCODE_API_KEY="opencode-secret-key"\n')
+    expect(readOptionalReleaseKeys(['PANTRY_TOKEN', 'OPENCODE_API_KEY'], '.env.pantry', dir)).toEqual({
+      PANTRY_TOKEN: 'pantry-secret-token',
+      OPENCODE_API_KEY: 'opencode-secret-key',
+    })
   })
 })
 
@@ -90,6 +93,11 @@ describe('where the signing keys go', () => {
     expect([...new Set([...workflow.matchAll(/secrets\.(\w+)/g)].map(match => match[1]!))].sort()).toEqual(['DOTENV_PRIVATE_KEY_PRODUCTION', 'GITHUB_TOKEN'])
     const used = [...new Set([...workflow.matchAll(/steps\.keys\.outputs\.(\w+)/g)].map(match => match[1]!))]
     expect(used.sort()).toEqual([...RELEASE_KEYS].sort())
+  })
+
+  test('conformance reads optional provider keys from .env.production, not extra GitHub secrets', () => {
+    const conformance = readFileSync(join(ROOT, '.github/workflows/conformance.yml'), 'utf8')
+    expect([...new Set([...conformance.matchAll(/secrets\.(\w+)/g)].map(match => match[1]!))].sort()).toEqual(['DOTENV_PRIVATE_KEY_PRODUCTION'])
   })
 
   test('no deploy sends them to a server', () => {
