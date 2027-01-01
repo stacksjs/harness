@@ -88,6 +88,8 @@ describe('conformance suite', () => {
     ] }), WORKSPACE)
     expect(report.passed).toBe(false)
     expect(failing(report)).toEqual(['a ready provider completes the sample turn with a reply'])
+    const reply = report.cases.find(c => c.name === 'a ready provider completes the sample turn with a reply')
+    expect(reply?.detail).toContain('fixture model unavailable')
   })
 
   it('catches two terminal events', async () => {

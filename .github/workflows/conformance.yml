@@ -30,6 +30,7 @@ jobs:
       - name: Setup Pantry
         uses: pantry-pm/pantry/packages/action@485c7b102fe14f8af00b57441a13dc3daa1505e7 # v0.10.39
         with:
+          version: '0.11.240'
           install: 'false'
 
       - name: Assert Bun Version
